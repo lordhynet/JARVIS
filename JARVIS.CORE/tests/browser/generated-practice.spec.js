@@ -3,10 +3,10 @@ const { randomUUID } = require('node:crypto');
 
 // AI-generated practice in the guided view: labelled, never crashes while waiting for a question, and answered by voice only.
 // Drill reads are stubbed with synthetic generated drills; nothing is generated or sent to a provider.
-function generatedView(sessionId, { awaiting }) {
+function generatedView(sessionId, { awaiting, removed = false }) {
   const drillId = randomUUID(); const questionId = randomUUID();
   const step = { index: 0, questionId, questionVersion: 1, title: 'Clarifying requirements', prompt: 'What do you clarify first?',
-    reference: 'Scale, latency and durability.', sourceUrl: '', generatedQuestionId: questionId };
+    reference: removed ? '' : 'Scale, latency and durability.', sourceUrl: '', generatedQuestionId: questionId };
   const drill = { id: drillId, sessionId, mode: 'RapidDrill', revision: 2, status: 'Active', createdAt: new Date().toISOString(),
     steps: awaiting ? [step] : [step], attemptIds: awaiting ? [randomUUID()] : [], requestedTopic: 'SystemDesign',
     generated: { topic: 'SystemDesign', pending: awaiting ? { drillRevision: 2, stepIndex: 1, outlineKey: 'data-ownership', outlineVersion: 1 } : null, questionsPrepared: 1 } };
@@ -49,3 +49,18 @@ test('a generated question is shown for voice answering without a text form', as
   await expect(panel.getByRole('button', { name: 'Save guided stage', exact: true })).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+for (const removed of [false, true]) {
+  test(`reviewing a saved generated answer shows its ${removed ? 'removed' : 'AI-written'} reference without AI feedback or errors`, async ({ page }) => {
+    const errors = []; page.on('pageerror', e => errors.push(e.message));
+    const panel = await openWith(page, generatedView(randomUUID(), { awaiting: true, removed }));
+    await panel.getByText('Saved stage 1 · unrated', { exact: true }).click();
+    await panel.getByRole('button', { name: 'Review this guided answer', exact: true }).click();
+    await expect(panel).toContainText(removed ? 'Reference unavailable' : 'Compare with AI-written reference (not verified)');
+    if (!removed) { await panel.getByText('Compare with AI-written reference (not verified)', { exact: true }).click(); await expect(panel).toContainText('Scale, latency and durability.'); }
+    await expect(panel.getByRole('button', { name: 'Save self-assessment', exact: true })).toBeVisible();
+    await expect(panel.getByRole('button', { name: 'Save corrected answer from editor', exact: true })).toBeVisible();
+    await expect(panel.getByText(/AI feedback/i)).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+}
