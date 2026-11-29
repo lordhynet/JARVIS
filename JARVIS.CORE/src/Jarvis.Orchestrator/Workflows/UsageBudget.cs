@@ -3,6 +3,10 @@ using Jarvis.Orchestrator.Runtime;
 
 namespace Jarvis.Orchestrator.Workflows;
 
+// Inputs to the shared reservation decision (see UsageBudget.Reserve).
+public sealed record UsageReservationRequest(Guid Id, Guid RunId, string Model, decimal Maximum, BudgetLimits Limits, UsageLane Lane,
+    string Provider, VoiceMode? Mode, ModelRoute? Route, decimal? ConfirmedWindowGbp, string? Programme);
+
 public sealed record BudgetLimits(decimal DailyUsd, decimal MonthlyUsd, decimal BackgroundUsd, decimal VoiceUsd = 30,
     decimal InteractiveUsd = 5, decimal? VoiceSeriousDailyGbp = null, decimal? ForgeMonthlyGbp = null);
 
@@ -30,7 +34,14 @@ public sealed class UsageBudget(IRuntimeStore store, TimeProvider clock, IBudget
     private Task<UsageReservation> ReserveCoreAsync(Guid id, Guid runId, string model, decimal maximum,
         BudgetLimits limits, CancellationToken ct, UsageLane lane, string provider, VoiceMode? mode, ModelRoute? route,
         decimal? confirmedWindowGbp, string? programme) => store.UpdateAsync(s =>
+        Reserve(s, new(id, runId, model, maximum, limits, lane, provider, mode, route, confirmedWindowGbp, programme), policies.Read(s), clock.GetUtcNow()), ct);
+
+    // The shared reservation decision over runtime state: every global, lane, Serious, Forge, FX and reconciliation rule, and
+    // the reservation, GBP commitment and provider-attempt records it writes. Ordinary reservations run it in their own store
+    // update; a composite transaction (for example Forge admission) runs it under its own lock. It never opens a store itself.
+    public static UsageReservation Reserve(RuntimeState s, UsageReservationRequest request, GbpBudgetPolicy policy, DateTimeOffset now)
     {
+        var (id, runId, model, maximum, limits, lane, provider, mode, route, confirmedWindowGbp, programme) = request;
         Guard.Require(maximum > 0 && limits.DailyUsd > 0 && limits.MonthlyUsd > 0,
             503, "Configure positive paid AI budgets and token rates before enabling the provider.");
         Guard.Require(programme is null or UsageProgrammes.Forge, 400, "Unknown usage programme attribution.");
@@ -39,8 +50,7 @@ public sealed class UsageBudget(IRuntimeStore store, TimeProvider clock, IBudget
         Guard.Require(route is null || !s.ProviderAttempts.ContainsKey(id), 409, "This voice provider attempt already exists.");
         Guard.Require(!s.UsageReservations.Values.Any(x => x.ReconciliationRequired), 503,
             "A provider rate or usage mismatch requires reconciliation before further paid work.");
-        var now = clock.GetUtcNow();
-        var policy = policies.Read(s); GbpBudgetRules.Validate(policy, now); GbpBudgetRules.BindScope(s, policy);
+        GbpBudgetRules.Validate(policy, now); GbpBudgetRules.BindScope(s, policy);
         Guard.Require(GbpBudgetRules.Unclassified(s, now) == 0, 503, "Legacy AI charges require explicit owner classification before new paid dispatch.");
         var gbp = GbpBudgetRules.Convert(maximum, policy);
         Guard.Require(mode is null || Enum.IsDefined(mode.Value), 400, "Unknown voice reservation mode.");
@@ -85,7 +95,7 @@ public sealed class UsageBudget(IRuntimeStore store, TimeProvider clock, IBudget
         if (route is not null)
             s.ProviderAttempts.Add(id, new(id, runId, "", route, id, ProviderAttemptOutcome.Preparing, now, VoiceMode: mode));
         return reservation;
-    }, ct);
+    }
 
     // Current global paid-AI pause, for dispatch boundaries that occur after a reservation was admitted.
     // Uses the existing bounded controls read (PostgreSQL reads only the controls JSON under the privacy gate) rather than
