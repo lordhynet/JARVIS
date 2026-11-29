@@ -56,11 +56,11 @@ for (const removed of [false, true]) {
     const panel = await openWith(page, generatedView(randomUUID(), { awaiting: true, removed }));
     await panel.getByText('Saved stage 1 · unrated', { exact: true }).click();
     await panel.getByRole('button', { name: 'Review this guided answer', exact: true }).click();
-    await expect(panel).toContainText(removed ? 'Reference unavailable' : 'Compare with AI-written reference (not verified)');
+    await expect(panel).toContainText(removed ? 'AI-generated question removed' : 'Compare with AI-written reference (not verified)');
     if (!removed) { await panel.getByText('Compare with AI-written reference (not verified)', { exact: true }).click(); await expect(panel).toContainText('Scale, latency and durability.'); }
     await expect(panel.getByRole('button', { name: 'Save self-assessment', exact: true })).toBeVisible();
     await expect(panel.getByRole('button', { name: 'Save corrected answer from editor', exact: true })).toBeVisible();
-    await expect(panel.getByText(/AI feedback/i)).toHaveCount(0);
+    await expect(panel.getByRole('button', { name: 'Request AI feedback', exact: true })).toHaveCount(0);
     expect(errors).toEqual([]);
   });
 }

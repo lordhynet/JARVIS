@@ -296,7 +296,7 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
       const source = el('a', 'Primary reference', reference); source.href = question.sourceUrl; source.target = '_blank'; source.rel = 'noopener noreferrer';
     } else {
       // Not in the authored bank: an AI-generated question (trusted step context), or one that is no longer available.
-      el('summary', generated ? 'Compare with AI-written reference (not verified)' : 'Reference unavailable', reference);
+      el('summary', generated ? (generated.reference ? 'Compare with AI-written reference (not verified)' : 'AI-generated question removed') : 'Reference unavailable', reference);
       el('p', generated?.reference || 'This question was removed or is unavailable.', reference);
     }
     el('h3', 'Self-assessment · technical accuracy', drillResult); el('small', '0 missed · 1 limited · 2 partial · 3 strong · 4 complete. Strong ratings need an exact answer excerpt.', drillResult);
