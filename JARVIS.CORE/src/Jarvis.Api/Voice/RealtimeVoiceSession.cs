@@ -14,7 +14,8 @@ namespace Jarvis.Api.Voice;
 internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, AudioLease lease, VoiceWindowLimits window,
     int number, bool continuous, bool negotiateMode, AudioOwnership ownership, IRealtimeConnectionFactory connections,
     ManagedAi ai, UsageBudget budget, IRuntimeStore runtime, ISessionStore sessions, TimeProvider clock,
-    CoreVoiceTools tools, VoiceTranscriptService transcripts, AudioFenceChanges fenceChanges, Jarvis.Orchestrator.Forge.VoiceWindowDispatch dispatch)
+    CoreVoiceTools tools, VoiceTranscriptService transcripts, AudioFenceChanges fenceChanges, Jarvis.Orchestrator.Forge.VoiceWindowDispatch dispatch,
+    Jarvis.Orchestrator.Forge.VoiceWindowReservation reservations)
 {
     private enum Phase { Starting, Ready, EndingBeforeReady, Ending }
 
@@ -214,8 +215,9 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
         var mode = SelectedMode(preparedMode);
         try
         {
-            reservation = await budget.ReserveAsync(Guid.NewGuid(), sessionId, route, mode, maximum, ai.Limits, ct,
-                preparedMode?.ConfirmedGbpForTenMinutes / RealtimeWindowCost.WindowsInTenMinutes(window));
+            // Reserved with the attribution the conversation currently wants (Forge or ordinary), in one composite transaction.
+            reservation = (await reservations.ReserveAsync(new(Guid.NewGuid(), sessionId, route.Model, maximum, ai.Limits, UsageLane.Voice,
+                route.Provider, mode, route, preparedMode?.ConfirmedGbpForTenMinutes / RealtimeWindowCost.WindowsInTenMinutes(window), null), ct)).Reservation;
         }
         catch (DomainException error) when (mode == VoiceMode.Serious)
         {
@@ -232,7 +234,11 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
         var voiceRates = ReadRates(selection);
         var bytes = Encoding.UTF8.GetByteCount(instructions);
         var routeChanged = voiceRates.Route != route || voiceRates.Pricing != pricing;
-        if (bytes <= reservedPromptBytes && selection == preparedMode && !routeChanged) return;
+        // A prepared candidate is reused only while its frozen attribution still equals the conversation's desired binding;
+        // otherwise it is discarded below (known undispatched) and a correctly attributed window is reserved. Never relabelled.
+        var prepared = reservation;
+        var attributionCurrent = await runtime.ReadAsync(s => Jarvis.Orchestrator.Forge.ForgeRealtimeAdmission.AttributionCurrent(s, prepared), ct);
+        if (bytes <= reservedPromptBytes && selection == preparedMode && !routeChanged && attributionCurrent) return;
         // Prewarm has sent no instructions, audio or response request.
         if (routeChanged)
         {

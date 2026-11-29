@@ -54,6 +54,19 @@ public sealed class ForgeRealtimeAdmission(ICoreTransaction transaction, IForgeA
     public static async Task<UsageReservation> AdmitWindowAsync(ICoreTransactionWrites writes, IForgeAvailability feature, Guid sessionId,
         UsageReservationRequest request)
     {
+        var binding = await RequireAdmissibleAsync(writes, feature, sessionId, request);
+        var reservation = writes.ReserveUsage(request);
+        // The prepared candidate's frozen attribution: fixed with its reservation, separate from the conversation's desired
+        // binding, and never changed afterwards.
+        writes.Runtime.ForgeWindowAttributions[reservation.Id] = binding;
+        return reservation;
+    }
+
+    // The read-only Forge eligibility part of admission (no accounting writes), so a caller can tell a Forge refusal apart from
+    // a global budget refusal and fall back to an ordinary window only for the former.
+    public static async Task<ForgeRealtimeBinding> RequireAdmissibleAsync(ICoreTransactionWrites writes, IForgeAvailability feature, Guid sessionId,
+        UsageReservationRequest request)
+    {
         Guard.Require(request.Programme == UsageProgrammes.Forge, 400, "A Forge window must be reserved with Forge attribution.");
         // The charged conversation is the admitted conversation: the reservation and prepared voice attempt carry this session's
         // identity, never another conversation's, and nothing is rewritten or relabelled.
@@ -64,14 +77,24 @@ public sealed class ForgeRealtimeAdmission(ICoreTransaction transaction, IForgeA
         // Current canonical device lock, in the reservation transaction: a binding made before a lock never admits work after it.
         Guard.Require(!VoiceAccessRules.Restricted(writes.Runtime, sessionId), 403, "Unlock before continuing Forge practice.");
         await RequireCurrentAsync(writes, feature, binding);
-        var reservation = writes.ReserveUsage(request);
-        // The prepared candidate's frozen attribution: fixed with its reservation, separate from the conversation's desired
-        // binding, and never changed afterwards.
-        writes.Runtime.ForgeWindowAttributions[reservation.Id] = binding;
-        return reservation;
+        Guard.Require(request.Limits.ForgeMonthlyGbp is > 0 and <= 200, 503,
+            "Configure a positive Forge monthly GBP allowance before paid Forge practice. Offline and unpaid practice remain available.");
+        return binding;
     }
 
     public const string WindowMismatch = "forge_window_mismatch";
+
+    // Whether a prepared candidate's frozen attribution still equals the conversation's desired binding: a Forge candidate needs
+    // the same programme, owner scope and configuration; a global candidate needs no desired Forge practice. Used to decide
+    // reuse of a prepared window; a false result means discard (known undispatched) and reserve a correctly attributed window.
+    public static bool AttributionCurrent(RuntimeState s, UsageReservation prepared)
+    {
+        var desired = s.ForgeRealtimeBindings.GetValueOrDefault(prepared.RunId);
+        return prepared.Programme == UsageProgrammes.Forge
+            ? desired is not null && s.ForgeWindowAttributions.GetValueOrDefault(prepared.Id) is { } frozen && frozen.ProgrammeId == desired.ProgrammeId &&
+              frozen.OwnerScope == desired.OwnerScope && frozen.ConfigurationVersion == desired.ConfigurationVersion
+            : desired is null;
+    }
 
     // Run inside the same composite transaction as prepared activation or provider dispatch. A Forge-attributed candidate starts
     // only while the conversation still wants exactly that programme and configuration, Forge is available, the programme is
