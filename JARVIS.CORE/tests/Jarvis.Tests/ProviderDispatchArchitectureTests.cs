@@ -19,7 +19,11 @@ public sealed class ProviderDispatchArchitectureTests
             if (adapter == "RealtimeGateway.cs")
             {
                 var session = File.ReadAllText(Path.Combine(root, "Voice", "RealtimeVoiceSession.cs"));
-                Assert.Contains("await budget.ReserveAsync(", session, StringComparison.Ordinal);
+                // Windows reserve through VoiceWindowReservation, which runs the shared reservation decision (ReserveUsage) in the
+                // composite transaction for both ordinary and Forge-attributed windows.
+                Assert.Contains("await reservations.ReserveAsync(", session, StringComparison.Ordinal);
+                var windows = File.ReadAllText(Path.Combine(root, "..", "Jarvis.Orchestrator", "Forge", "VoiceWindowReservation.cs"));
+                Assert.Contains("writes.ReserveUsage(", windows, StringComparison.Ordinal);
                 AssertReservationBeforeConnect("await PrepareWindowAsync(timeout.Token)", "await ConnectReservedAsync(timeout.Token)");
                 AssertReservationBeforeConnect("await PrepareWindowAsync(ct)", "await ConnectReservedAsync(ct)");
                 AssertReservationBeforeConnect("Guard.Require(reservation is not null", "connections.ConnectAsync(");

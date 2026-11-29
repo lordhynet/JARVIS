@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Jarvis.Api;
 using Jarvis.Api.Voice;
 using Jarvis.Contracts;
 using Jarvis.Orchestrator.Forge;
@@ -11,19 +12,20 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Jarvis.Tests;
 
-// The live realtime path enforces attribution at dispatch: while Forge practice is wanted, an ordinary global window reaches the
-// dispatch guard and stops there, before any provider configuration. Fixture provider socket; no paid call.
+// The live realtime path reserves each window with the attribution the conversation wants and enforces it at dispatch.
+// Fixture provider socket and test-only settings; no paid call, no live configuration.
 public sealed partial class RealtimeProtocolTests
 {
-    private sealed record ForgeVoiceRun(JsonElement Final, ProviderSocket Provider, string[] Outcomes);
+    private sealed record ForgeVoiceRun(JsonElement Final, ProviderSocket Provider, (string Outcome, string? Programme)[] Windows, bool StillBound);
 
-    private static async Task<ForgeVoiceRun> RunVoiceWithForge(bool wantForge)
+    private static async Task<ForgeVoiceRun> RunVoiceWithForge(bool wantForge, string? allowance)
     {
         using var factory = new ProviderFactory(_ => throw new InvalidOperationException("No HTTP provider call expected."));
         var provider = new ProviderSocket();
         using var host = factory.WithWebHostBuilder(b =>
         {
             b.UseSetting("Forge:Enabled", "true");
+            if (allowance is not null) b.UseSetting(ConfigKeys.ForgeMonthlyAllowanceGbp, allowance);
             b.ConfigureServices(s => s.AddSingleton<IRealtimeConnectionFactory>(provider));
         });
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -43,28 +45,39 @@ public sealed partial class RealtimeProtocolTests
         // Unexpected timeouts or socket errors fail the test rather than satisfying it.
         var final = await RealtimeGateway.ReadAsync(socket, 4096, timeout.Token);
         if (final.GetProperty("type").GetString() == "ready") await Send(socket, new { type = "stop" }, timeout.Token);
-        var outcomes = await host.Services.GetRequiredService<IRuntimeStore>().ReadAsync(s => s.ProviderAttempts.Values.Select(a => a.Outcome).ToArray());
-        return new(final.Clone(), provider, outcomes);
+        var store = host.Services.GetRequiredService<IRuntimeStore>();
+        var windows = await store.ReadAsync(s => s.ProviderAttempts.Values.Select(a => (a.Outcome, s.UsageReservations[a.Id].Programme)).ToArray());
+        var bound = await store.ReadAsync(s => s.ForgeRealtimeBindings.ContainsKey(id));
+        return new(final.Clone(), provider, windows, bound);
     }
 
     [Fact]
-    public async Task A_global_window_stops_at_the_dispatch_guard_while_the_conversation_wants_Forge_practice()
+    public async Task A_conversation_that_wants_Forge_dispatches_a_Forge_attributed_window()
     {
-        var run = await RunVoiceWithForge(wantForge: true);
-        Assert.Equal("error", run.Final.GetProperty("type").GetString());
-        Assert.Equal(ForgeRealtimeAdmission.WindowMismatch, run.Final.GetProperty("code").GetString());
-        Assert.True(run.Provider.Connections >= 1);   // the window reached the provider connect immediately before dispatch
-        Assert.DoesNotContain(run.Provider.Sent, x => x.GetProperty("type").ValueEquals("session.update"));
-        Assert.NotEmpty(run.Outcomes);                // a reserved attempt exists and was never dispatched
-        Assert.DoesNotContain(ProviderAttemptOutcome.Dispatched, run.Outcomes);
+        var run = await RunVoiceWithForge(wantForge: true, allowance: "5");
+        Assert.Equal("ready", run.Final.GetProperty("type").GetString());
+        Assert.Contains(run.Provider.Sent, x => x.GetProperty("type").ValueEquals("session.update"));
+        Assert.Contains((ProviderAttemptOutcome.Dispatched, (string?)UsageProgrammes.Forge), run.Windows);
+        Assert.DoesNotContain(run.Windows, w => w.Programme is null);
+        Assert.True(run.StillBound);
+    }
+
+    [Fact]
+    public async Task When_Forge_cannot_be_admitted_the_window_falls_back_to_ordinary_voice_and_clears_the_desired_practice()
+    {
+        var run = await RunVoiceWithForge(wantForge: true, allowance: null);   // no Forge allowance configured
+        Assert.Equal("ready", run.Final.GetProperty("type").GetString());
+        Assert.Contains((ProviderAttemptOutcome.Dispatched, (string?)null), run.Windows);
+        Assert.DoesNotContain(run.Windows, w => w.Programme == UsageProgrammes.Forge);
+        Assert.False(run.StillBound);   // a global window never coexists with desired Forge practice
     }
 
     [Fact]
     public async Task Ordinary_global_voice_without_Forge_reaches_ready_and_configures_the_provider()
     {
-        var run = await RunVoiceWithForge(wantForge: false);
+        var run = await RunVoiceWithForge(wantForge: false, allowance: null);
         Assert.Equal("ready", run.Final.GetProperty("type").GetString());
         Assert.Contains(run.Provider.Sent, x => x.GetProperty("type").ValueEquals("session.update"));
-        Assert.Contains(ProviderAttemptOutcome.Dispatched, run.Outcomes);
+        Assert.Contains((ProviderAttemptOutcome.Dispatched, (string?)null), run.Windows);
     }
 }
