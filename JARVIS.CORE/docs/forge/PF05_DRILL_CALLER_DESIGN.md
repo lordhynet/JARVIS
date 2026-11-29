@@ -102,3 +102,56 @@ Grounded in current source: `RealtimeVoiceSession.ReserveWindowAsync` (one reser
 - No paid provider call anywhere; fixture sockets only.
 
 S3 (languages) is unchanged by this revision and stays blocked.
+
+## Revision after admission review (FA1, FA2 and the three answers)
+These decisions replace the open questions above.
+- **Staleness key.** Bind `ProgrammeId`, trusted `OwnerScope` and `ConfigurationVersion`. `AdmittedAt` is audit metadata only. `ConfigurationVersion` is a configuration identity, **not** a revocation token: current `Paused`, `DeletedAt`, Forge availability and privacy/audio authority are re-read at every boundary below.
+  - Correction to the earlier rationale: current source bumps `Revision` on pause and delete, and no ordinary check-in path bumps it. `ConfigurationVersion` is created as 1, and future changes to practice-relevant configuration must increment it. `Revision` stays the optimistic-edit token.
+- **Where admission runs.** Inside the existing composite transaction (`ICoreTransaction`: privacy, then runtime lock, then PostgreSQL context). The `UsageBudget.ReserveCoreAsync` decision is extracted into a pure step over `RuntimeState`. Ordinary callers and the composite admission call that same decision, writing the same `UsageReservations`, `GbpCommitments` and `ProviderAttempts`, and keeping every global, lane, Serious, Forge, FX and reconciliation rule.
+  - It never calls the store-opening `ReserveAsync` from inside another root transaction. Provider I/O stays outside. There is no admission-token store.
+- **Prompt boundary.** Starting or stopping Forge practice requests a window boundary straight away through the existing drain/settle/successor protocol. It doesn't wait out the window. Until the correctly attributed successor is live, Core returns `forge_admission_pending` and Forge dispatch stops in the old window. There is no extra retry, allowance, prompt or voice engine.
+
+### FA1: a prepared candidate carries its own frozen binding
+- **Two bindings.** The conversation's **desired** binding (`ForgeBinding?`, changed by start, stop, pause and delete) is separate from each prepared window candidate's **frozen** binding (`Attribution`: global, or Forge plus `ProgrammeId`, `OwnerScope`, `ConfigurationVersion`). The frozen binding is fixed with its reservation, and the reservation's `Programme` label never changes.
+- **Reuse rule** (`RefreshPreparedPromptAsync`): a prepared reservation is reused only when prompt bytes fit, mode and route are unchanged, **and the frozen attribution equals the current desired binding**. Otherwise the candidate is replaced.
+- **Activation and dispatch hook.** At successor activation, and again immediately before provider dispatch, the existing checks (audio, global pause, reconciliation and `Preparing` state in `MarkVoiceDispatchedAsync`) run in one transaction with:
+  - for a Forge-attributed candidate: Forge availability (`ForgeProgrammePolicy.RequireEnabled`), the programme exists for the owner, isn't paused or deleted, has the same `ConfigurationVersion`, and the desired binding still equals the frozen binding;
+  - for a global candidate: the desired binding must be null.
+
+  A mismatch refuses activation. The candidate is never relabelled.
+- **Discarding a mismatched candidate.** A known-undispatched candidate (still `Preparing`, no provider attempt sent) is cancelled through the existing undispatched-cancellation accounting, which releases its hold. Then a replacement is admitted normally.
+  - An uncertain outcome (dispatch may have happened) keeps its maximum charge, and is never released or relabelled.
+  - The replacement goes through full admission under the same owner-operation identity. A fresh request ID can't bypass a refusal.
+- **Global fallback reset.** When Forge admission fails and ordinary voice continues, the global successor's prompt is rebuilt without Forge practice state or instructions. The Forge drill ends with its recorded reason, and Forge tools stay unavailable in that window.
+- **Matrix:**
+
+  | Sequence | Outcome |
+  |---|---|
+  | Global candidate prepared, then Forge starts | Candidate discarded (undispatched); Forge successor admitted; the global reservation keeps its label |
+  | Forge candidate prepared, then Forge stops | Candidate discarded; global successor admitted; nothing relabelled |
+  | Forge candidate admitted, then pause, delete, config change or disable before activation | Activation refused; candidate discarded if undispatched, otherwise its uncertain hold is kept; global fallback with prompt reset |
+  | Admission fails, global continues | Prompt reset; no Forge state or tools in the new window |
+
+### FA2: Forge availability is part of every boundary
+- **Where it's checked.** Current `IForgeAvailability.Enabled`, through the existing `ForgeProgrammePolicy.RequireEnabled`, is required at:
+  - admission;
+  - prepared activation;
+  - provider dispatch;
+  - every canonical Forge effect (answers, generated questions, programme writes), inside their transactions.
+- **When Forge is disabled:**
+  - Forge admission and effects refuse, and the conversation falls back to global voice with the prompt reset.
+  - Persisted programme configuration and existing budget holds are retained.
+  - Global paid controls, ordinary technical practice and the interview programme are unchanged.
+  - Re-enabling doesn't resurrect or retry stale work: a new Forge start goes through fresh admission. There's no new feature-control service.
+
+### Tests required before slice 4 (added to the list above)
+- Both classification-switch directions with a prepared candidate.
+- Prepare, then pause, delete, configuration change or disable, then activate, including the change made by another host, and disable racing a canonical write.
+- In every case:
+  - labels stay fixed;
+  - there's no wrong-labelled or stale Forge dispatch;
+  - there are no duplicate charges, refunds or orphan work;
+  - known-undispatched cancellation is distinguished from an uncertain outcome;
+  - re-enabling resurrects nothing;
+  - ordinary JARVIS and interview behaviour stay available.
+- Fixtures only; no provider smoke.
