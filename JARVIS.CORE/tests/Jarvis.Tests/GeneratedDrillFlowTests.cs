@@ -166,4 +166,10 @@ public sealed class GeneratedDrillFlowTests
         Assert.Equal(1, drill.Generated!.QuestionsPrepared);
         Assert.DoesNotContain(typeof(GeneratedDrillState).GetProperties(), p => p.Name.Contains("Present") || p.Name.Contains("Heard") || p.Name.Contains("Delivered"));
     }
+
+    [Fact]
+    public void The_drill_flow_and_the_question_writer_share_one_follow_up_bound()
+    {
+        Assert.Equal(GeneratedQuestionUnit.MaximumFollowUps, GeneratedDrillFlow.MaximumFollowUps);
+    }
 }
