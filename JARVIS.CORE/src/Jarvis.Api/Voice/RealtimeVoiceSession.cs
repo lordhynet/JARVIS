@@ -290,7 +290,18 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
             Guard.Require(await fence.RefreshAsync(timeout.Token), 409, "Audio lease expired while connecting.");
             if (downstream.IsCompleted) return await StopBeforeDispatchAsync(downstream);
             // Dispatch and its attribution check commit together; a mismatch leaves the window undispatched.
-            await dispatch.MarkDispatchedAsync(lease, reservation.Id, timeout.Token);
+            try { await dispatch.MarkDispatchedAsync(lease, reservation.Id, timeout.Token); }
+            catch (DomainException refused) when (Jarvis.Orchestrator.Forge.VoiceWindowDispatch.IsReplaceable(refused))
+            {
+                // Forge attribution or eligibility changed after this window was prepared. Its attempt is still Preparing and
+                // nothing was sent, so discard it at zero (known undispatched) and reserve a correctly attributed replacement:
+                // Forge again, or an ordinary window with the desired practice cleared. Dispatch once more; any further
+                // refusal, or any audio/session authority refusal, ends the window as before. Nothing is relabelled.
+                await budget.SettleAsync(reservation.Id, 0, 0, 0, timeout.Token);
+                reservation = null!;
+                await ReserveWindowAsync(reservedPromptBytes, timeout.Token);
+                await dispatch.MarkDispatchedAsync(lease, reservation.Id, timeout.Token);
+            }
             if (!fence.IsCurrent())
                 Guard.Require(await fence.RefreshAsync(timeout.Token), 409, "Audio lease expired before provider dispatch.");
             if (downstream.IsCompleted) return await StopBeforeDispatchAsync(downstream);

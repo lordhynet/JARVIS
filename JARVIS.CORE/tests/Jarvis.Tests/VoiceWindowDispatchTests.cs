@@ -105,4 +105,22 @@ public sealed class VoiceWindowDispatchTests
         await w.Dispatch(id);   // the held lease's own expiry is not used; the current canonical lease governs
         Assert.Equal(ProviderAttemptOutcome.Dispatched, await w.Outcome(id));
     }
+
+    [Fact]
+    public async Task Forge_eligibility_refusals_are_replaceable_and_authority_refusals_are_not()
+    {
+        using var root = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
+        var w = await Build(root);
+        await w.Admission.BindAsync(w.Session, w.Programme.Id);
+        var forge = Guid.NewGuid(); await w.ForgeWindow(forge);
+        await w.Services.GetRequiredService<ForgeProgrammeService>().PauseAsync(w.Programme.Id, new(w.Programme.Revision, true));
+        var paused = await Assert.ThrowsAsync<DomainException>(() => w.Dispatch(forge));
+        Assert.Equal(VoiceWindowDispatch.AttributionRefused, paused.Code); Assert.True(VoiceWindowDispatch.IsReplaceable(paused));
+        await w.Admission.ClearAsync(w.Session);
+        var global = Guid.NewGuid(); await w.GlobalWindow(global);
+        await w.Store.UpdateAsync(s => { s.AudioLease = s.AudioLease! with { ExpiresAt = DateTimeOffset.UtcNow.AddSeconds(-1) }; return true; });
+        var expired = await Assert.ThrowsAsync<DomainException>(() => w.Dispatch(global));
+        Assert.False(VoiceWindowDispatch.IsReplaceable(expired));   // lost audio authority ends the window; it is never retried
+        Assert.Equal(ProviderAttemptOutcome.Preparing, await w.Outcome(forge)); Assert.Equal(ProviderAttemptOutcome.Preparing, await w.Outcome(global));
+    }
 }
