@@ -105,7 +105,11 @@ public sealed class UsageBudget(IRuntimeStore store, TimeProvider clock, IBudget
     public Task<UsageReservation> SettleAsync(Guid id, decimal actual, int input, int output, CancellationToken ct) =>
         store.SettleUsageAsync(id, actual, input, output, ct, completedAt: clock.GetUtcNow());
 
-    public Task MarkVoiceDispatchedAsync(Guid id, CancellationToken ct) => store.UpdateAsync(s =>
+    public Task MarkVoiceDispatchedAsync(Guid id, CancellationToken ct) => store.UpdateAsync(s => { MarkVoiceDispatched(s, id); return true; }, ct);
+
+    // The shared dispatch decision over runtime state (global pause, reconciliation, initial unsettled Preparing attempt), so a
+    // composite transaction can run it with other dispatch-time checks under one lock. It never opens a store itself.
+    public static void MarkVoiceDispatched(RuntimeState s, Guid id)
     {
         Guard.Require(!s.AgentControls.EffectivePaidAiPaused, 503, "Paid AI is globally paused.");
         Guard.Require(!s.UsageReservations.Values.Any(entry => entry.ReconciliationRequired), 503,
@@ -114,8 +118,7 @@ public sealed class UsageBudget(IRuntimeStore store, TimeProvider clock, IBudget
             attempt.Outcome == ProviderAttemptOutcome.Preparing && s.UsageReservations.GetValueOrDefault(id) is { ActualUsd: null },
             409, "An initial unsettled voice reservation is required before provider dispatch.");
         s.ProviderAttempts[id] = attempt with { Outcome = ProviderAttemptOutcome.Dispatched };
-        return true;
-    }, ct);
+    }
 
     public Task MarkVoiceUncertainAsync(Guid id, CancellationToken ct) => store.UpdateAsync(s =>
     {

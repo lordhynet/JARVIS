@@ -22,7 +22,8 @@ public sealed class RealtimeConnectionFactory(IConfiguration config) : IRealtime
 }
 public sealed class RealtimeGateway(AudioOwnership ownership, IRealtimeConnectionFactory connections, ManagedAi ai,
     UsageBudget budget, IRuntimeStore runtime, ISessionStore sessions, IPrivacyReader privacy, TimeProvider clock, CoreVoiceTools tools,
-    VoiceTranscriptService transcripts, AudioFenceChanges fenceChanges, OpenAiProvider transcription, CoreRequestLimits limits)
+    VoiceTranscriptService transcripts, AudioFenceChanges fenceChanges, OpenAiProvider transcription, CoreRequestLimits limits,
+    Jarvis.Orchestrator.Forge.VoiceWindowDispatch dispatch)
 {
     public async Task RunAsync(HttpContext context)
     {
@@ -51,7 +52,7 @@ public sealed class RealtimeGateway(AudioOwnership ownership, IRealtimeConnectio
             var window = new VoiceWindowLimits(ticket.WindowSeconds);
             var negotiation = new RealtimeVoiceNegotiation(client, lease, ownership, runtime, transcription, transcripts, clock);
             RealtimeVoiceSession CreateWindow(int number) => new(client, ticket.Lease, window, number, continuous, negotiateMode,
-                ownership, connections, ai, budget, runtime, sessions, clock, tools, transcripts, fenceChanges);
+                ownership, connections, ai, budget, runtime, sessions, clock, tools, transcripts, fenceChanges, dispatch);
             RealtimeVoiceSession? current = CreateWindow(1);
             string? ending = null;
             var lastQuoteWindow = 0;
