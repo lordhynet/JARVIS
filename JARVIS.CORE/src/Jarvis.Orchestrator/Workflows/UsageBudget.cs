@@ -120,6 +120,21 @@ public sealed class UsageBudget(IRuntimeStore store, TimeProvider clock, IBudget
         s.ProviderAttempts[id] = attempt with { Outcome = ProviderAttemptOutcome.Dispatched };
     }
 
+    // Atomic known-undispatched discard: only an unsettled reservation whose voice attempt is still Preparing (nothing was sent)
+    // is released at zero and its attempt marked Refused, through the existing settlement. If dispatch, uncertainty or
+    // settlement won first, nothing changes and the authoritative state keeps its maximum hold; the caller must not replace it.
+    // Provider-reported settlement (including a genuine zero-usage result) stays on SettleAsync.
+    public Task<bool> DiscardUndispatchedAsync(Guid id, CancellationToken ct) =>
+        store.UpdateAsync(s => DiscardUndispatched(s, id, clock.GetUtcNow()), ct);
+
+    public static bool DiscardUndispatched(RuntimeState s, Guid id, DateTimeOffset now)
+    {
+        if (s.UsageReservations.GetValueOrDefault(id) is not { ActualUsd: null } ||
+            s.ProviderAttempts.GetValueOrDefault(id) is not { VoiceMode: not null, Outcome: ProviderAttemptOutcome.Preparing }) return false;
+        UsageAccounting.Settle(s, id, 0, 0, 0, now);
+        return true;
+    }
+
     public Task MarkVoiceUncertainAsync(Guid id, CancellationToken ct) => store.UpdateAsync(s =>
     {
         if (s.ProviderAttempts.GetValueOrDefault(id) is { VoiceMode: not null, Outcome: ProviderAttemptOutcome.Dispatched } attempt)

@@ -28,9 +28,22 @@ public sealed class VoiceWindowDispatch(ICoreTransaction transaction, IForgeAvai
                 "Audio ownership changed before provider dispatch.");
             Guard.Require(s.AudioLease is { } current && AudioFenceChanges.Matches(held, current) && current.ExpiresAt > clock.GetUtcNow(), 409,
                 "Audio lease expired before provider dispatch.");
-            await ForgeRealtimeAdmission.RequireDispatchableAsync(writes, feature, reservationId);
+            // Forge attribution and eligibility refusals carry a code so the caller can replace the prepared window; audio,
+            // session and identity refusals above do not, and must end the window instead.
+            try { await ForgeRealtimeAdmission.RequireDispatchableAsync(writes, feature, reservationId); }
+            catch (DomainException refused) when (refused.Code != ForgeRealtimeAdmission.WindowMismatch)
+            {
+                throw new DomainException(refused.StatusCode, refused.Message, AttributionRefused);
+            }
             UsageBudget.MarkVoiceDispatched(s, reservationId);
             return true;
         }, ct);
     }
+
+    public const string AttributionRefused = "forge_attribution_refused";
+
+    // A refusal that a correctly attributed replacement window can resolve: the frozen attribution no longer matches the desired
+    // binding, or the bound programme/availability/lock no longer admits Forge work.
+    public static bool IsReplaceable(DomainException error) =>
+        error.Code is ForgeRealtimeAdmission.WindowMismatch or AttributionRefused;
 }
