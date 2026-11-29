@@ -64,7 +64,37 @@ public sealed class ForgeRealtimeAdmission(ICoreTransaction transaction, IForgeA
         // Current canonical device lock, in the reservation transaction: a binding made before a lock never admits work after it.
         Guard.Require(!VoiceAccessRules.Restricted(writes.Runtime, sessionId), 403, "Unlock before continuing Forge practice.");
         await RequireCurrentAsync(writes, feature, binding);
-        return writes.ReserveUsage(request);
+        var reservation = writes.ReserveUsage(request);
+        // The prepared candidate's frozen attribution: fixed with its reservation, separate from the conversation's desired
+        // binding, and never changed afterwards.
+        writes.Runtime.ForgeWindowAttributions[reservation.Id] = binding;
+        return reservation;
+    }
+
+    public const string WindowMismatch = "forge_window_mismatch";
+
+    // Run inside the same composite transaction as prepared activation or provider dispatch. A Forge-attributed candidate starts
+    // only while the conversation still wants exactly that programme and configuration, Forge is available, the programme is
+    // current and the device is unlocked. A global candidate starts only while no Forge practice is desired. A mismatch refuses
+    // with WindowMismatch so the caller discards or replaces the candidate; its reservation label is never changed here.
+    public static async Task RequireDispatchableAsync(ICoreTransactionWrites writes, IForgeAvailability feature, Guid reservationId)
+    {
+        var s = writes.Runtime;
+        Guard.Require(s.UsageReservations.TryGetValue(reservationId, out var reservation), 409, "This prepared window has no reservation.");
+        var session = reservation.RunId;
+        var desired = s.ForgeRealtimeBindings.GetValueOrDefault(session);
+        if (reservation.Programme != UsageProgrammes.Forge)
+        {
+            Guard.Require(desired is null, 409, "Forge practice is active, so this prepared window can't start unattributed.", WindowMismatch);
+            return;
+        }
+        Guard.Require(s.ForgeWindowAttributions.TryGetValue(reservationId, out var frozen) && frozen.SessionId == session, 409,
+            "This prepared Forge window has no admitted attribution.", WindowMismatch);
+        Guard.Require(desired is not null && desired.ProgrammeId == frozen.ProgrammeId && desired.OwnerScope == frozen.OwnerScope &&
+            desired.ConfigurationVersion == frozen.ConfigurationVersion, 409, "Forge practice changed, so this prepared window can't start.", WindowMismatch);
+        Guard.Require(!s.RetiredSessions.Contains(session), 409, "This session was retired by retention.");
+        Guard.Require(!VoiceAccessRules.Restricted(s, session), 403, "Unlock before continuing Forge practice.");
+        await RequireCurrentAsync(writes, feature, frozen);
     }
 
     private static async Task<ForgeProgramme> CurrentProgrammeAsync(ICoreTransactionWrites writes, IForgeAvailability feature, string ownerScope, Guid programmeId)

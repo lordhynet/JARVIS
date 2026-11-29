@@ -137,6 +137,104 @@ public sealed class ForgeRealtimeAdmissionTests
         await w.Admit(matching);   // control: the matching conversation commits once
         Assert.Equal(1, await w.Store.ReadAsync(s => s.UsageReservations.Values.Count(r => r.Id == matching && r.RunId == w.Session)));
     }
+
+    private static Task<bool> Dispatchable(World w, Guid reservation) =>
+        w.Services.GetRequiredService<ICoreTransaction>().ExecuteAsync(async x =>
+        {
+            await ForgeRealtimeAdmission.RequireDispatchableAsync(x, w.Services.GetRequiredService<IForgeAvailability>(), reservation);
+            return true;
+        });
+
+    private static async Task<Guid> GlobalCandidate(World w)
+    {
+        var id = Guid.NewGuid();
+        await w.Services.GetRequiredService<UsageBudget>().ReserveAsync(id, w.Session, "fixture", 0.01m, Limits, default, UsageLane.Voice, ProviderIds.OpenAi);
+        return id;
+    }
+
+    private static async Task<string?> Refusal(Func<Task> attempt)
+    {
+        var error = await Assert.ThrowsAsync<DomainException>(attempt);
+        return error.Code;
+    }
+
+    [Fact]
+    public async Task An_admitted_Forge_candidate_and_a_global_candidate_without_Forge_are_dispatchable()
+    {
+        using var root = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
+        var (w, _) = await BoundWithLease(root);
+        var forge = Guid.NewGuid(); await w.Admit(forge);
+        Assert.True(await Dispatchable(w, forge));
+        Assert.Equal(w.Programme.Id, await w.Store.ReadAsync(s => s.ForgeWindowAttributions[forge].ProgrammeId));
+        await w.Admission.ClearAsync(w.Session);
+        Assert.True(await Dispatchable(w, await GlobalCandidate(w)));
+    }
+
+    [Fact]
+    public async Task A_global_candidate_prepared_before_Forge_started_cannot_start_and_keeps_its_label()
+    {
+        using var root = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
+        var (w, _) = await BoundWithLease(root);
+        await w.Admission.ClearAsync(w.Session);
+        var global = await GlobalCandidate(w);
+        await w.Admission.BindAsync(w.Session, w.Programme.Id);   // Forge starts before rollover
+        Assert.Equal(ForgeRealtimeAdmission.WindowMismatch, await Refusal(() => Dispatchable(w, global)));
+        Assert.Null(await w.Store.ReadAsync(s => s.UsageReservations[global].Programme));
+    }
+
+    [Fact]
+    public async Task A_Forge_candidate_prepared_before_Forge_stopped_cannot_start_and_keeps_its_label()
+    {
+        using var root = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
+        var (w, _) = await BoundWithLease(root);
+        var forge = Guid.NewGuid(); await w.Admit(forge);
+        await w.Admission.ClearAsync(w.Session);   // Forge stops before rollover
+        Assert.Equal(ForgeRealtimeAdmission.WindowMismatch, await Refusal(() => Dispatchable(w, forge)));
+        Assert.Equal(UsageProgrammes.Forge, await w.Store.ReadAsync(s => s.UsageReservations[forge].Programme));
+    }
+
+    public static TheoryData<string> ChangesBeforeActivation => new() { "paused", "deleted", "configuration", "disabled", "locked", "rebound-other" };
+
+    [Theory]
+    [MemberData(nameof(ChangesBeforeActivation))]
+    public async Task A_change_after_preparing_a_Forge_window_refuses_its_activation_without_relabelling(string change)
+    {
+        using var root = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
+        var (w, lease) = await BoundWithLease(root);
+        var forge = Guid.NewGuid(); await w.Admit(forge);
+        var programmes = w.Services.GetRequiredService<ForgeProgrammeService>();
+        switch (change)
+        {
+            case "paused": await programmes.PauseAsync(w.Programme.Id, new(w.Programme.Revision, true)); break;
+            case "deleted": await programmes.DeleteAsync(w.Programme.Id, w.Programme.Revision); break;
+            case "configuration": await w.Store.UpdateAsync(s => { s.ForgeRealtimeBindings[w.Session] = s.ForgeRealtimeBindings[w.Session] with { ConfigurationVersion = 2 }; return true; }); break;
+            case "disabled": w.Services.GetRequiredService<IConfiguration>()["Forge:Enabled"] = "false"; break;
+            case "locked": await w.Services.GetRequiredService<AudioOwnership>().RenewAsync(lease, default, locked: true); break;
+            default:
+                var other = await programmes.CreateAsync(new(Guid.NewGuid(), ForgeCalendar.DefaultStart.ToString("yyyy-MM-dd"),
+                    ForgeCalendar.DefaultGraduation.ToString("yyyy-MM-dd"), ForgeCalendar.DefaultTimeZone));
+                await w.Admission.BindAsync(w.Session, other.Id); break;
+        }
+        await Assert.ThrowsAsync<DomainException>(() => Dispatchable(w, forge));
+        Assert.Equal(UsageProgrammes.Forge, await w.Store.ReadAsync(s => s.UsageReservations[forge].Programme));
+        Assert.True(await w.Reserved(forge));   // the hold is kept; discarding an undispatched candidate is the caller's next step
+    }
+
+    [Fact]
+    public async Task Retention_removes_a_retired_conversation_s_binding_and_frozen_window_attributions()
+    {
+        using var root = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
+        var w = await Build(root); var now = DateTimeOffset.UtcNow;
+        var old = w with { Session = Guid.NewGuid() };
+        await w.Services.GetRequiredService<Jarvis.Orchestrator.Sessions.ISessionStore>().AddAsync(new(old.Session, ActivityType.General, "Old practice",
+            SessionStatus.Ended, null, null, now.AddDays(-30), now.AddDays(-30), []));
+        await old.Admission.BindAsync(old.Session, old.Programme.Id);
+        var forge = Guid.NewGuid(); await old.Admit(forge);
+        var privacy = w.Services.GetRequiredService<IPrivacyStore>(); var policy = new RetentionPolicy(Enabled: true, SessionDays: 7);
+        var preview = await privacy.PreviewAsync(policy, now);
+        await privacy.RetainAsync(new(Guid.NewGuid(), now, preview.PolicyFingerprint, PrivacyData.RetentionPhrase), policy, now);
+        Assert.False(await w.Store.ReadAsync(s => s.ForgeWindowAttributions.ContainsKey(forge) || s.ForgeRealtimeBindings.ContainsKey(old.Session)));
+    }
 }
 
 
