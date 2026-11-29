@@ -14,7 +14,7 @@ namespace Jarvis.Api.Voice;
 internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, AudioLease lease, VoiceWindowLimits window,
     int number, bool continuous, bool negotiateMode, AudioOwnership ownership, IRealtimeConnectionFactory connections,
     ManagedAi ai, UsageBudget budget, IRuntimeStore runtime, ISessionStore sessions, TimeProvider clock,
-    CoreVoiceTools tools, VoiceTranscriptService transcripts, AudioFenceChanges fenceChanges)
+    CoreVoiceTools tools, VoiceTranscriptService transcripts, AudioFenceChanges fenceChanges, Jarvis.Orchestrator.Forge.VoiceWindowDispatch dispatch)
 {
     private enum Phase { Starting, Ready, EndingBeforeReady, Ending }
 
@@ -283,7 +283,8 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
             standby = null;
             Guard.Require(await fence.RefreshAsync(timeout.Token), 409, "Audio lease expired while connecting.");
             if (downstream.IsCompleted) return await StopBeforeDispatchAsync(downstream);
-            await budget.MarkVoiceDispatchedAsync(reservation.Id, timeout.Token);
+            // Dispatch and its attribution check commit together; a mismatch leaves the window undispatched.
+            await dispatch.MarkDispatchedAsync(lease, reservation.Id, timeout.Token);
             if (!fence.IsCurrent())
                 Guard.Require(await fence.RefreshAsync(timeout.Token), 409, "Audio lease expired before provider dispatch.");
             if (downstream.IsCompleted) return await StopBeforeDispatchAsync(downstream);
