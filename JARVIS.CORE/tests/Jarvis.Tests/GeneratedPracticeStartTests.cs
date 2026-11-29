@@ -174,4 +174,55 @@ public sealed class GeneratedPracticeStartTests
         Assert.Equal(a, replay.GetProperty("result").GetProperty("drillId").GetGuid());
         Assert.Equal(first.GetProperty("questionId").GetGuid(), replay.GetProperty("result").GetProperty("questionId").GetGuid());
     }
+
+    private static Task<string> Generate(IServiceProvider services, Guid session, Guid utterance, string[]? followUps = null) =>
+        Tool(services, session, CoreVoiceTools.GenerateName, new { utterance_id = utterance, outline_key = "requirements", title = "t",
+            prompt = "What do you clarify first?", reference = "Scale and latency.", follow_ups = followUps ?? Array.Empty<string>() }, utterance, Route);
+    private static async Task<string> Answer(IServiceProvider services, Guid session, Guid utterance) =>
+        await Tool(services, session, "core_practice_answer", new { utterance_id = utterance }, utterance, Route);
+    private static Task<TrainingAttempt[]> Attempts(IServiceProvider services, Guid session) =>
+        services.GetRequiredService<IRuntimeStore>().ReadAsync(s => s.TrainingAttempts.Values.Where(a => a.SessionId == session).ToArray());
+
+    [Fact]
+    public async Task A_resume_instruction_used_to_generate_is_never_saved_as_its_answer()
+    {
+        using var host = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
+        var (services, session) = await Ready(host, exhausted: true);
+        await Start(services, session, Route);
+        var (resume, _) = await Start(services, session, Route);   // "Continue this practice" on U2
+        Assert.Contains("\"ok\":true", await Generate(services, session, resume));
+        Assert.Contains("came before this practice question", await Answer(services, session, resume));
+        Assert.Empty(await Attempts(services, session));
+        var genuine = await Say(services, session, "I would clarify read and write ratios first.");
+        Assert.Contains("\"ok\":true", await Answer(services, session, genuine));
+        Assert.Single(await Attempts(services, session));
+    }
+
+    [Fact]
+    public async Task The_first_start_instruction_is_never_saved_as_the_answer()
+    {
+        using var host = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
+        var (services, session) = await Ready(host, exhausted: true);
+        var (start, _) = await Start(services, session, Route);
+        Assert.Contains("\"ok\":true", await Generate(services, session, start));
+        Assert.False(JsonDocument.Parse(await Answer(services, session, start)).RootElement.GetProperty("ok").GetBoolean());
+        Assert.Empty(await Attempts(services, session));
+    }
+
+    [Fact]
+    public async Task Every_deep_dive_stage_needs_its_own_later_answer_and_the_trigger_never_counts()
+    {
+        using var host = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
+        var (services, session) = await Ready(host, exhausted: true);
+        var (start, _) = await Start(services, session, Route, mode: "DeepDive");
+        Assert.Contains("\"ok\":true", await Generate(services, session, start, ["What if writes spike?", "What fails first?"]));
+        Assert.False(JsonDocument.Parse(await Answer(services, session, start)).RootElement.GetProperty("ok").GetBoolean());
+        for (var stage = 0; stage < 3; stage++)
+        {
+            var said = await Say(services, session, $"Stage {stage + 1} answer.");
+            Assert.Contains("\"ok\":true", await Answer(services, session, said));
+        }
+        var attempts = await Attempts(services, session);
+        Assert.Equal(3, attempts.Length); Assert.Equal(new int?[] { 0, 1, 2 }, attempts.OrderBy(a => a.StepIndex).Select(a => a.StepIndex).ToArray());
+    }
 }

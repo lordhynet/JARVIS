@@ -111,6 +111,7 @@ public sealed class GeneratedPracticeService(IRuntimeStore store, PracticeGenera
                 text.Prompt, text.Reference, followUps, context.ProvenanceJson, PracticeLineage.LineageJson(manifest), now));
             var title = string.IsNullOrWhiteSpace(text.Title) ? "Practice question" : text.Title.Trim()[..Math.Min(text.Title.Trim().Length, 120)];
             var updated = GeneratedDrillFlow.ApplyQuestion(drill, pending, new(id, 1, title, text.Prompt, text.Reference, followUps));
+            updated = updated with { Generated = updated.Generated! with { PreparedBy = context.UtteranceId, PreparedAt = now } };
             s.TrainingDrills[drill.Id] = updated;
             return new GeneratedPracticeResult(updated, id, false);
         }, ct);
@@ -122,7 +123,7 @@ public sealed class GeneratedPracticeService(IRuntimeStore store, PracticeGenera
     // (least-practised outline entry) bound to this answer's capture, or ends the drill on quota/outline exhaustion. One
     // port transaction, so the answer, the drill advance and the next need commit together. No revision card is created
     // yet: recall and dashboards do not label generated cards until the consumer slice lands.
-    public Task<TrainingAttempt> SubmitAsync(GenerationContext context, Guid requestId, Guid drillId, int stepIndex, string answer, CancellationToken ct = default)
+    public Task<TrainingAttempt> SubmitAsync(GenerationContext context, Guid requestId, Guid drillId, int stepIndex, string answer, DateTimeOffset capturedAt, CancellationToken ct = default)
     {
         Guard.Require(Enabled, 503, "Generated practice is not enabled.");
         Guard.Require(requestId != Guid.Empty && drillId != Guid.Empty, 400, "Answer identities are required.");
@@ -141,6 +142,11 @@ public sealed class GeneratedPracticeService(IRuntimeStore store, PracticeGenera
             Guard.Require(s.TrainingDrills.TryGetValue(drillId, out var drill) && drill is { Status: "Active", Generated: not null } && drill.SessionId == context.SessionId,
                 409, "Generated practice changed, was stopped, or belongs to another conversation.");
             Guard.Require(!GeneratedDrillFlow.AwaitingQuestion(drill) && stepIndex == drill.AttemptIds.Count && stepIndex < drill.Steps.Count, 409, "Drill step changed. Reload before saving.");
+            // The instruction that prepared this question group (start, resume or generation) is never its answer: require a
+            // distinct capture made after the group was prepared, checked in this answer transaction.
+            Guard.Require(drill.Generated.PreparedBy is { } preparedBy && drill.Generated.PreparedAt is { } preparedAt &&
+                context.UtteranceId != preparedBy && capturedAt > preparedAt, 409,
+                "That speech came before this practice question was asked. Ask the question and wait for the answer.");
             var step = drill.Steps[stepIndex];
             var question = step.GeneratedQuestionId is { } qid ? unit.LoadedIn(context.SessionId).FirstOrDefault(r => r.Question.Id == qid) : null;
             Guard.Require(question is not null, 409, "This practice question was removed; start a new practice request.");

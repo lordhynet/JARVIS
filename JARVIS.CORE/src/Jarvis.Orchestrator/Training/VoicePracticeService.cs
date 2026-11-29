@@ -75,7 +75,7 @@ public sealed class VoicePracticeService(IRuntimeReader runtime, ISessionReader 
         try
         {
             saved = step.GeneratedQuestionId is not null
-                ? await generated!.SubmitAsync(generation!, id, drill.Id, step.Index, source.Text, ct)
+                ? await generated!.SubmitAsync(generation!, id, drill.Id, step.Index, source.Text, source.At, ct)
                 : await training.SubmitAsync(new(id, sessionId, step.QuestionId, step.QuestionVersion,
                     drill.Mode, source.Text, DrillId: drill.Id, StepIndex: step.Index), ct);
         }
