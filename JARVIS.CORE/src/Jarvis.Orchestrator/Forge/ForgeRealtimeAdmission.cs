@@ -1,0 +1,72 @@
+using Jarvis.Contracts;
+using Jarvis.Orchestrator.Runtime;
+using Jarvis.Orchestrator.Workflows;
+
+namespace Jarvis.Orchestrator.Forge;
+
+// The conversation's desired Forge attribution. Programme, owner scope and configuration version come from the owner-authorised
+// programme read, never from a model or request body. ConfigurationVersion is a configuration identity, not a revocation token:
+// current availability, pause and deletion are re-read at every boundary. AdmittedAt is audit metadata only.
+public sealed record ForgeRealtimeBinding(Guid SessionId, Guid ProgrammeId, string OwnerScope, int ConfigurationVersion, DateTimeOffset AdmittedAt);
+
+public sealed class ForgeRealtimeAdmission(ICoreTransaction transaction, IForgeAvailability feature, TimeProvider clock)
+{
+    public const int MaximumBindings = 1000;
+
+    // Records the desired binding in one composite transaction after checking availability, the programme (current, not
+    // paused or deleted) and the conversation (not retired, not on a locked device). Rebinding the same programme and
+    // configuration is idempotent; a different programme or configuration replaces it.
+    public Task<ForgeRealtimeBinding> BindAsync(Guid sessionId, Guid programmeId, CancellationToken ct = default)
+    {
+        ForgeProgrammePolicy.RequireEnabled(feature);
+        Guard.Require(sessionId != Guid.Empty && programmeId != Guid.Empty, 400, "A conversation and Forge programme are required.");
+        return transaction.ExecuteAsync(async writes =>
+        {
+            var s = writes.Runtime;
+            Guard.Require(!s.RetiredSessions.Contains(sessionId), 409, "This session was retired by retention.");
+            Guard.Require(!(s.AudioLease is { Locked: true } lease && lease.SessionId == sessionId), 403, "Unlock before starting Forge practice.");
+            var programme = await CurrentProgrammeAsync(writes, feature, ForgeProgrammePolicy.OwnerScope, programmeId);
+            if (s.ForgeRealtimeBindings.TryGetValue(sessionId, out var existing) && existing.ProgrammeId == programme.Id &&
+                existing.ConfigurationVersion == programme.ConfigurationVersion) return existing;
+            Guard.Require(s.ForgeRealtimeBindings.ContainsKey(sessionId) || s.ForgeRealtimeBindings.Count < MaximumBindings, 409, "Too many conversations are bound to Forge.");
+            var binding = new ForgeRealtimeBinding(sessionId, programme.Id, programme.OwnerScope, programme.ConfigurationVersion,
+                ForgeProgrammePolicy.Timestamp(clock.GetUtcNow()));
+            s.ForgeRealtimeBindings[sessionId] = binding;
+            return binding;
+        }, ct);
+    }
+
+    // Clears the desired binding (Forge practice stopped, admission failed or the programme went away). Idempotent.
+    public Task<bool> ClearAsync(Guid sessionId, CancellationToken ct = default) =>
+        transaction.ExecuteAsync(writes => Task.FromResult(writes.Runtime.ForgeRealtimeBindings.Remove(sessionId)), ct);
+
+    // The re-check every Forge boundary runs inside its own composite transaction (admission, prepared activation, dispatch,
+    // canonical effects): availability, then the bound programme current for its owner, unpaused, undeleted, same configuration.
+    public static async Task<ForgeProgramme> RequireCurrentAsync(ICoreTransactionWrites writes, IForgeAvailability feature, ForgeRealtimeBinding binding)
+    {
+        var programme = await CurrentProgrammeAsync(writes, feature, binding.OwnerScope, binding.ProgrammeId);
+        Guard.Require(programme.ConfigurationVersion == binding.ConfigurationVersion, 409, "This Forge programme's configuration changed. Start Forge practice again.");
+        return programme;
+    }
+
+    // Admits one Forge-attributed window: the conversation's current binding is re-checked and the reservation written in the
+    // same composite transaction, so a pause, deletion, configuration change or disable that commits first refuses it.
+    public static async Task<UsageReservation> AdmitWindowAsync(ICoreTransactionWrites writes, IForgeAvailability feature, Guid sessionId,
+        UsageReservationRequest request)
+    {
+        Guard.Require(request.Programme == UsageProgrammes.Forge, 400, "A Forge window must be reserved with Forge attribution.");
+        Guard.Require(writes.Runtime.ForgeRealtimeBindings.TryGetValue(sessionId, out var binding), 409, "This conversation is not bound to a Forge programme.");
+        Guard.Require(!writes.Runtime.RetiredSessions.Contains(sessionId), 409, "This session was retired by retention.");
+        await RequireCurrentAsync(writes, feature, binding);
+        return writes.ReserveUsage(request);
+    }
+
+    private static async Task<ForgeProgramme> CurrentProgrammeAsync(ICoreTransactionWrites writes, IForgeAvailability feature, string ownerScope, Guid programmeId)
+    {
+        ForgeProgrammePolicy.RequireEnabled(feature);
+        var programme = await writes.ReadForgeProgrammeAsync(ownerScope, programmeId);
+        Guard.Require(programme is { DeletedAt: null }, 404, "Forge programme not found.");
+        Guard.Require(!programme.Paused, 409, "This Forge programme is paused.");
+        return programme;
+    }
+}

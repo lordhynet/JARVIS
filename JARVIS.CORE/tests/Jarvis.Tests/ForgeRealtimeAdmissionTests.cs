@@ -1,0 +1,125 @@
+using Jarvis.Contracts;
+using Jarvis.Orchestrator.Forge;
+using Jarvis.Orchestrator.Runtime;
+using Jarvis.Orchestrator.Workflows;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Jarvis.Tests;
+
+// Desired Forge binding and window admission inside one composite transaction. Synthetic programme and limits; no provider.
+public sealed class ForgeRealtimeAdmissionTests
+{
+    private static readonly BudgetLimits Limits = new(5, 5, 5, 5, 5, ForgeMonthlyGbp: 5);
+
+    private sealed record World(IServiceProvider Services, Guid Session, ForgeProgramme Programme)
+    {
+        public IRuntimeStore Store => Services.GetRequiredService<IRuntimeStore>();
+        public ForgeRealtimeAdmission Admission => Services.GetRequiredService<ForgeRealtimeAdmission>();
+        public Task<UsageReservation> Admit(Guid id, string? programme = UsageProgrammes.Forge) =>
+            Services.GetRequiredService<ICoreTransaction>().ExecuteAsync(w => ForgeRealtimeAdmission.AdmitWindowAsync(w,
+                Services.GetRequiredService<IForgeAvailability>(), Session,
+                new(id, Session, "fixture", 0.01m, Limits, UsageLane.Voice, ProviderIds.OpenAi, null, null, null, programme)));
+        public Task<bool> Reserved(Guid id) => Store.ReadAsync(s => s.UsageReservations.ContainsKey(id) || s.GbpCommitments.ContainsKey(id));
+    }
+
+    private static async Task<World> Build(ProviderFactory root)
+    {
+        var services = root.WithWebHostBuilder(b => b.UseSetting("Forge:Enabled", "true")).Services;
+        var programme = await services.GetRequiredService<ForgeProgrammeService>().CreateAsync(new(Guid.NewGuid(),
+            ForgeCalendar.DefaultStart.ToString("yyyy-MM-dd"), ForgeCalendar.DefaultGraduation.ToString("yyyy-MM-dd"), ForgeCalendar.DefaultTimeZone));
+        return new(services, Guid.NewGuid(), programme);
+    }
+
+    [Fact]
+    public async Task Binding_records_the_owner_authorised_programme_and_is_idempotent()
+    {
+        using var root = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
+        var w = await Build(root);
+        var binding = await w.Admission.BindAsync(w.Session, w.Programme.Id);
+        Assert.Equal((w.Programme.Id, ForgeProgrammePolicy.OwnerScope, w.Programme.ConfigurationVersion), (binding.ProgrammeId, binding.OwnerScope, binding.ConfigurationVersion));
+        Assert.Equal(binding, await w.Admission.BindAsync(w.Session, w.Programme.Id));
+        Assert.True(await w.Admission.ClearAsync(w.Session)); Assert.False(await w.Admission.ClearAsync(w.Session));
+    }
+
+    [Fact]
+    public async Task A_current_binding_admits_a_Forge_attributed_window_in_one_transaction()
+    {
+        using var root = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
+        var w = await Build(root); await w.Admission.BindAsync(w.Session, w.Programme.Id);
+        var id = Guid.NewGuid();
+        var reservation = await w.Admit(id);
+        Assert.Equal(UsageProgrammes.Forge, reservation.Programme);
+        Assert.True(await w.Reserved(id));
+    }
+
+    public static TheoryData<string> Refusals => new() { "paused", "deleted", "configuration", "disabled", "unbound", "global-request" };
+
+    [Theory]
+    [MemberData(nameof(Refusals))]
+    public async Task A_programme_change_committed_before_admission_refuses_it_and_writes_nothing(string change)
+    {
+        using var root = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
+        var w = await Build(root); await w.Admission.BindAsync(w.Session, w.Programme.Id);
+        var programmes = w.Services.GetRequiredService<ForgeProgrammeService>();
+        switch (change)
+        {
+            case "paused": await programmes.PauseAsync(w.Programme.Id, new(w.Programme.Revision, true)); break;
+            case "deleted": Assert.True(await programmes.DeleteAsync(w.Programme.Id, w.Programme.Revision)); break;
+            case "configuration": await w.Store.UpdateAsync(s => { s.ForgeRealtimeBindings[w.Session] = s.ForgeRealtimeBindings[w.Session] with { ConfigurationVersion = 2 }; return true; }); break;
+            case "disabled": w.Services.GetRequiredService<IConfiguration>()["Forge:Enabled"] = "false"; break;
+            case "unbound": await w.Admission.ClearAsync(w.Session); break;
+        }
+        var id = Guid.NewGuid();
+        await Assert.ThrowsAsync<DomainException>(() => w.Admit(id, change == "global-request" ? null : UsageProgrammes.Forge));
+        Assert.False(await w.Reserved(id));
+        if (change == "deleted") Assert.False(await w.Store.ReadAsync(s => s.ForgeRealtimeBindings.ContainsKey(w.Session)));
+        if (change == "disabled")
+        {
+            // Records are retained while disabled, and re-enabling resurrects no admitted work.
+            Assert.True(await w.Store.ReadAsync(s => s.ForgeRealtimeBindings.ContainsKey(w.Session)));
+            w.Services.GetRequiredService<IConfiguration>()["Forge:Enabled"] = "true";
+            Assert.False(await w.Reserved(id));
+        }
+    }
+
+    [Fact]
+    public async Task A_paused_or_retired_target_cannot_be_bound()
+    {
+        using var root = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
+        var w = await Build(root);
+        await w.Services.GetRequiredService<ForgeProgrammeService>().PauseAsync(w.Programme.Id, new(w.Programme.Revision, true));
+        await Assert.ThrowsAsync<DomainException>(() => w.Admission.BindAsync(w.Session, w.Programme.Id));
+        var retired = Guid.NewGuid();
+        await w.Store.UpdateAsync(s => s.RetiredSessions.Add(retired));
+        await Assert.ThrowsAsync<DomainException>(() => w.Admission.BindAsync(retired, w.Programme.Id));
+        Assert.Empty(await w.Store.ReadAsync(s => s.ForgeRealtimeBindings));
+    }
+}
+
+public sealed partial class PostgresSessionTests
+{
+    [PostgresFact]
+    public async Task Forge_window_admission_reserves_atomically_and_a_committed_pause_refuses_it()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        using var root = new PostgresApiFactory(database.ConnectionString);
+        using var host = root.WithWebHostBuilder(b => b.UseSetting("Forge:Enabled", "true"));
+        var services = host.Services; var session = Guid.NewGuid();
+        var programmes = services.GetRequiredService<ForgeProgrammeService>();
+        var programme = await programmes.CreateAsync(new(Guid.NewGuid(), ForgeCalendar.DefaultStart.ToString("yyyy-MM-dd"),
+            ForgeCalendar.DefaultGraduation.ToString("yyyy-MM-dd"), ForgeCalendar.DefaultTimeZone));
+        await services.GetRequiredService<ForgeRealtimeAdmission>().BindAsync(session, programme.Id);
+        var limits = new BudgetLimits(5, 5, 5, 5, 5, ForgeMonthlyGbp: 5);
+        Task<UsageReservation> Admit(Guid id) => services.GetRequiredService<ICoreTransaction>().ExecuteAsync(w => ForgeRealtimeAdmission.AdmitWindowAsync(w,
+            services.GetRequiredService<IForgeAvailability>(), session,
+            new(id, session, "fixture", 0.01m, limits, UsageLane.Voice, ProviderIds.OpenAi, null, null, null, UsageProgrammes.Forge)));
+        var admitted = Guid.NewGuid(); var refused = Guid.NewGuid(); var store = services.GetRequiredService<IRuntimeStore>();
+        await Admit(admitted);
+        Assert.True(await store.ReadAsync(s => s.UsageReservations[admitted].Programme == UsageProgrammes.Forge && s.ForgeRealtimeBindings.ContainsKey(session)));
+        await programmes.PauseAsync(programme.Id, new(programme.Revision, true));
+        await Assert.ThrowsAsync<DomainException>(() => Admit(refused));
+        Assert.False(await store.ReadAsync(s => s.UsageReservations.ContainsKey(refused) || s.GbpCommitments.ContainsKey(refused)));
+    }
+}
