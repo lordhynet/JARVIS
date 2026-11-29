@@ -245,7 +245,8 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
             standby?.Dispose();
             standby = null;
         }
-        await budget.SettleAsync(reservation.Id, 0, 0, 0, ct);
+        // Known-undispatched discard only: if the prepared attempt was dispatched, marked uncertain or settled first, keep it.
+        Guard.Require(await budget.DiscardUndispatchedAsync(reservation.Id, ct), 409, "This prepared voice window was already used; it cannot be replaced.");
         reservation = null!;
         ApplyRates(selection, voiceRates);
         await ReserveWindowAsync(bytes, ct);
@@ -297,7 +298,9 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
                 // nothing was sent, so discard it at zero (known undispatched) and reserve a correctly attributed replacement:
                 // Forge again, or an ordinary window with the desired practice cleared. Dispatch once more; any further
                 // refusal, or any audio/session authority refusal, ends the window as before. Nothing is relabelled.
-                await budget.SettleAsync(reservation.Id, 0, 0, 0, timeout.Token);
+                // Only an attempt that is canonically still Preparing and unsettled is discarded, atomically. If it was
+                // dispatched, marked uncertain or settled first, its state and maximum hold stand and no replacement is made.
+                if (!await budget.DiscardUndispatchedAsync(reservation.Id, timeout.Token)) throw;
                 reservation = null!;
                 await ReserveWindowAsync(reservedPromptBytes, timeout.Token);
                 await dispatch.MarkDispatchedAsync(lease, reservation.Id, timeout.Token);
@@ -870,7 +873,8 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
         try
         {
             using var budgetRelease = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            await budget.SettleAsync(reservation.Id, 0, 0, 0, budgetRelease.Token);
+            // Only a canonically Preparing, unsettled attempt is released; any other state keeps its conservative hold.
+            await budget.DiscardUndispatchedAsync(reservation.Id, budgetRelease.Token);
         }
         catch { /* A failed refund retains the conservative reservation. */ }
     }
