@@ -155,3 +155,45 @@ These decisions replace the open questions above.
   - re-enabling resurrects nothing;
   - ordinary JARVIS and interview behaviour stay available.
 - Fixtures only; no provider smoke.
+
+## Forge voice caller (owner decision of 29 November 2026; design for review)
+**Owner decision.**
+1. Forge practice is chosen by saying "Forge practice", for example "Hey JARVIS, Forge practice system design". Plain "practise …" stays ordinary and global.
+2. Forge practice is **technical** practice under the Forge **TECH** division (`forge.tech`), using the existing technical topics. Languages (S3) stay blocked.
+
+**Building on the merged pieces:** shared reservation decision (#69), composite reservation (#70), binding and admission (#71), frozen attribution (#73), dispatch authority (#74), desired-attribution reservation and reuse (#75), and dispatch replacement (#76, in review).
+
+### Start
+- **Tool argument.** `core_practice_start` gains a required boolean `forge`. The model sets it to true only when the user explicitly says "Forge practice"; it's never inferred.
+- **Topic.** With `forge = true`, the topic must be a technical topic (all current practice topics are). `RandomMixedInterview` stays refused as today.
+- **Programme.** Core resolves the owner's single active Forge programme: owner scope `ForgeProgrammePolicy.OwnerScope`, not paused, not deleted, Forge available.
+  - None: "There's no active Forge programme."
+  - More than one: "Choose which Forge programme in the Forge panel." There's no voice choice in this slice.
+- **In the current ordinary window,** the tool:
+  1. binds the conversation (`ForgeRealtimeAdmission.BindAsync`), recording a **pending start** (`Mode`, `Topic`, request utterance) on the binding;
+  2. creates **no drill**, so no Forge work runs in an ordinary window;
+  3. returns `forgeAdmissionPending` with a short line telling the model to say Forge practice is starting.
+
+  Retrying the same request is idempotent.
+- **Boundary.** After the tool batch, the session sees that its window's attribution no longer matches the desired binding (`AttributionCurrent` false). It lets the acknowledgement response finish, then requests the early rollover through the existing turn-limit path (`limitReached`), as a prompt boundary; it doesn't wait out the window.
+- **The next window** reserves through `VoiceWindowReservation`, with #76's replacement covering late changes:
+  - **Admitted (Forge-attributed):** the instructions state the pending Forge start. The model calls `core_practice_start` (`forge = true`) again; this time the window is Forge-attributed, so the drill is created, the pending start is cleared, and practice continues.
+  - **Forge refused:** the window is ordinary and the binding (with its pending start) was cleared in the same transaction. The instructions state that Forge practice is unavailable and why (paused, disabled, allowance or lock). Ordinary practice can be offered; nothing is retried automatically.
+- **While pending,** `core_practice_start` with `forge = true` in an ordinary window returns pending again and creates no drill.
+
+### Stop
+- `core_practice_stop` cancels the drill (as today) and, if the conversation is bound, clears the binding and any pending start in the same transaction.
+- The session sees the mismatch and requests the boundary, so the next window is ordinary. The current Forge window keeps its label until it ends.
+
+### Not in this slice
+- Canonical Forge effects (re-checking Forge before saving answers): the next slice.
+- Choosing between several programmes by voice.
+- Languages (S3).
+
+### Tests
+- **Selection:** the phrase sets `forge`, and ordinary is unchanged; none or several programmes refuse without binding.
+- **Start in an ordinary window:** binds, creates no drill, returns pending, and the early boundary happens; the next window is Forge-attributed and the repeated start creates the drill.
+- **Start when refused** (paused, disabled or no allowance): the next window is ordinary, the binding and pending start are cleared, and the instructions explain why.
+- **Stop:** clears the binding and the boundary happens, so the next window is ordinary.
+- **Idempotent** start and stop replay.
+- Fixture sockets only, with no paid calls.
