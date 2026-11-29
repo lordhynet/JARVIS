@@ -96,7 +96,49 @@ public sealed class ForgeRealtimeAdmissionTests
         await Assert.ThrowsAsync<DomainException>(() => w.Admission.BindAsync(retired, w.Programme.Id));
         Assert.Empty(await w.Store.ReadAsync(s => s.ForgeRealtimeBindings));
     }
+
+    private static async Task<(World World, AudioLease Lease)> BoundWithLease(ProviderFactory root)
+    {
+        var w = await Build(root);
+        var ticket = await LockedVoiceBoundaryTests.StartAsync(w.Services, locked: false);
+        var bound = w with { Session = ticket.Lease.SessionId };
+        await bound.Admission.BindAsync(bound.Session, bound.Programme.Id);
+        return (bound, ticket.Lease);
+    }
+
+    [Fact]
+    public async Task A_device_locked_after_binding_refuses_admission_and_writes_nothing()
+    {
+        using var root = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
+        var (w, lease) = await BoundWithLease(root);
+        var unlocked = Guid.NewGuid();
+        await w.Admit(unlocked);   // control: the same bound, unlocked conversation is admitted
+        Assert.True(await w.Reserved(unlocked));
+        Assert.True((await w.Services.GetRequiredService<AudioOwnership>().RenewAsync(lease, default, locked: true)).Locked);
+        var id = Guid.NewGuid();
+        Assert.Equal(403, (await Assert.ThrowsAsync<DomainException>(() => w.Admit(id))).StatusCode);
+        Assert.False(await w.Reserved(id)); Assert.False(await w.Store.ReadAsync(s => s.ProviderAttempts.ContainsKey(id)));
+        Assert.True(await w.Store.ReadAsync(s => s.ForgeRealtimeBindings.ContainsKey(w.Session)));   // binding and accounting kept
+        Assert.True(await w.Reserved(unlocked));
+    }
+
+    [Fact]
+    public async Task A_reservation_for_another_conversation_is_refused_and_writes_nothing()
+    {
+        using var root = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
+        var (w, _) = await BoundWithLease(root);
+        var other = Guid.NewGuid(); var id = Guid.NewGuid();
+        var error = await Assert.ThrowsAsync<DomainException>(() => w.Services.GetRequiredService<ICoreTransaction>().ExecuteAsync(x =>
+            ForgeRealtimeAdmission.AdmitWindowAsync(x, w.Services.GetRequiredService<IForgeAvailability>(), w.Session,
+                new(id, other, "fixture", 0.01m, Limits, UsageLane.Voice, ProviderIds.OpenAi, null, null, null, UsageProgrammes.Forge))));
+        Assert.Equal(409, error.StatusCode);
+        Assert.False(await w.Reserved(id)); Assert.False(await w.Store.ReadAsync(s => s.ProviderAttempts.ContainsKey(id)));
+        var matching = Guid.NewGuid();
+        await w.Admit(matching);   // control: the matching conversation commits once
+        Assert.Equal(1, await w.Store.ReadAsync(s => s.UsageReservations.Values.Count(r => r.Id == matching && r.RunId == w.Session)));
+    }
 }
+
 
 public sealed partial class PostgresSessionTests
 {

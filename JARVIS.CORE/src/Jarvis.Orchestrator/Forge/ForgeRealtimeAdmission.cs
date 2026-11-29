@@ -24,7 +24,7 @@ public sealed class ForgeRealtimeAdmission(ICoreTransaction transaction, IForgeA
         {
             var s = writes.Runtime;
             Guard.Require(!s.RetiredSessions.Contains(sessionId), 409, "This session was retired by retention.");
-            Guard.Require(!(s.AudioLease is { Locked: true } lease && lease.SessionId == sessionId), 403, "Unlock before starting Forge practice.");
+            Guard.Require(!VoiceAccessRules.Restricted(s, sessionId), 403, "Unlock before starting Forge practice.");
             var programme = await CurrentProgrammeAsync(writes, feature, ForgeProgrammePolicy.OwnerScope, programmeId);
             if (s.ForgeRealtimeBindings.TryGetValue(sessionId, out var existing) && existing.ProgrammeId == programme.Id &&
                 existing.ConfigurationVersion == programme.ConfigurationVersion) return existing;
@@ -55,8 +55,14 @@ public sealed class ForgeRealtimeAdmission(ICoreTransaction transaction, IForgeA
         UsageReservationRequest request)
     {
         Guard.Require(request.Programme == UsageProgrammes.Forge, 400, "A Forge window must be reserved with Forge attribution.");
-        Guard.Require(writes.Runtime.ForgeRealtimeBindings.TryGetValue(sessionId, out var binding), 409, "This conversation is not bound to a Forge programme.");
+        // The charged conversation is the admitted conversation: the reservation and prepared voice attempt carry this session's
+        // identity, never another conversation's, and nothing is rewritten or relabelled.
+        Guard.Require(request.RunId == sessionId, 409, "This reservation belongs to a different conversation.");
+        Guard.Require(writes.Runtime.ForgeRealtimeBindings.TryGetValue(sessionId, out var binding) && binding.SessionId == sessionId, 409,
+            "This conversation is not bound to a Forge programme.");
         Guard.Require(!writes.Runtime.RetiredSessions.Contains(sessionId), 409, "This session was retired by retention.");
+        // Current canonical device lock, in the reservation transaction: a binding made before a lock never admits work after it.
+        Guard.Require(!VoiceAccessRules.Restricted(writes.Runtime, sessionId), 403, "Unlock before continuing Forge practice.");
         await RequireCurrentAsync(writes, feature, binding);
         return writes.ReserveUsage(request);
     }
