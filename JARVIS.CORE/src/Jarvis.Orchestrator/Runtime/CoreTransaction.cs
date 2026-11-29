@@ -37,18 +37,23 @@ public interface ICoreTransactionWrites
     Task<bool> HasHomeDispatchCapacityAsync(string deviceId, string entityId, DateTimeOffset since, int limit);
     // Tombstones every unpurged generated practice question in the given conversations inside this transaction and returns
     // their IDs so the caller purges runtime copies too. No permissive default: a writer without the table refuses.
+    // Admits paid work inside this transaction with the shared reservation decision (UsageBudget.Reserve), under the composite
+    // lock, so a programme/privacy/audio check and the reservation commit together. Policy and time are Core-held, never
+    // caller-supplied. No permissive default: a writer without them refuses.
+    Jarvis.Contracts.UsageReservation ReserveUsage(Jarvis.Orchestrator.Workflows.UsageReservationRequest request) =>
+        throw new DomainException(503, "Paid work cannot be admitted in this transaction.");
     Task<IReadOnlySet<Guid>> TombstoneGeneratedQuestionsInAsync(IReadOnlySet<Guid> sessions, DateTimeOffset at) =>
         throw new DomainException(503, "Generated practice storage is unavailable in this transaction.");
 }
 
 public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemorySessionStore sessions,
-    MemoryPrivacyBoundary boundary) : ICoreTransaction
+    MemoryPrivacyBoundary boundary, Jarvis.Orchestrator.Workflows.IBudgetPolicySource? policies = null, TimeProvider? clock = null) : ICoreTransaction
 {
     public Task<T> ExecuteAsync<T>(Func<ICoreTransactionWrites, Task<T>> operation, CancellationToken ct = default) =>
         boundary.Run(async () =>
         {
             var state = await runtime.ReadAsync(x => x, ct);
-            var writes = new Writes(state, runtime, sessions, boundary, ct);
+            var writes = new Writes(state, runtime, sessions, boundary, policies, clock, ct);
             var result = await operation(writes);
             ct.ThrowIfCancellationRequested();
             runtime.ReplacePrivacyData(state);
@@ -57,10 +62,16 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
         });
 
     private sealed class Writes(RuntimeState state, InMemoryRuntimeStore runtime, InMemorySessionStore sessions, MemoryPrivacyBoundary boundary,
-        CancellationToken ct) : ICoreTransactionWrites
+        Jarvis.Orchestrator.Workflows.IBudgetPolicySource? policies, TimeProvider? clock, CancellationToken ct) : ICoreTransactionWrites
     {
         private readonly Dictionary<Guid, ConversationSession> stagedSessions = [];
         private readonly Dictionary<Guid, DateTimeOffset> stagedGeneratedTombstones = [];
+        // Writes into this transaction's runtime state; Commit() persists it with everything else, or nothing on failure.
+        public Jarvis.Contracts.UsageReservation ReserveUsage(Jarvis.Orchestrator.Workflows.UsageReservationRequest request)
+        {
+            Guard.Require(policies is not null && clock is not null, 503, "Paid work cannot be admitted in this transaction.");
+            return Jarvis.Orchestrator.Workflows.UsageBudget.Reserve(state, request, policies.Read(state), clock.GetUtcNow());
+        }
         public Task<IReadOnlySet<Guid>> TombstoneGeneratedQuestionsInAsync(IReadOnlySet<Guid> sessions, DateTimeOffset at)
         {
             var ids = runtime.GeneratedQuestionsIn(sessions);
