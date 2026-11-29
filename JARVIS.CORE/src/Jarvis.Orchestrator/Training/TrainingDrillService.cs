@@ -9,18 +9,18 @@ public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader ses
     // Topics with authored technical QuestionBank content. Other LearningDomain values (e.g. French) are not practice topics here.
     public static IReadOnlySet<LearningDomain> Topics { get; } = QuestionBank.All.Select(q => q.Domain).ToHashSet();
 
-    private const int MaximumResumes = 200;
+    internal const int MaximumResumes = 200;
 
     private static bool SameInput(TrainingDrill drill, StartTrainingDrillRequest request) => drill.SessionId == request.SessionId &&
         drill.Mode == request.Mode && drill.RequestedQuestionId == request.QuestionId && drill.RequestedTopic == request.Topic;
 
     // Stable, culture-free fingerprint of everything a start request asks for, including an explicit null topic.
-    private static string InputKey(StartTrainingDrillRequest r) => string.Join('|', r.SessionId.ToString("N"), (int)r.Mode,
+    internal static string InputKey(StartTrainingDrillRequest r) => string.Join('|', r.SessionId.ToString("N"), (int)r.Mode,
         r.QuestionId?.ToString("N") ?? "-", r.Topic is { } topic ? ((int)topic).ToString(System.Globalization.CultureInfo.InvariantCulture) : "-");
 
     // A request ID is bound to the drill it created or the drill it successfully resumed. A replay returns that drill in its
     // current state (even if cancelled or finished) and never creates new work; any changed input is a conflict.
-    private static TrainingDrill? Bound(RuntimeState s, StartTrainingDrillRequest request)
+    internal static TrainingDrill? Bound(RuntimeState s, StartTrainingDrillRequest request)
     {
         if (s.TrainingDrills.TryGetValue(request.RequestId, out var created))
         {

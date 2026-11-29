@@ -38,7 +38,10 @@ public sealed class GeneratedPracticeService(IRuntimeStore store, PracticeGenera
         if (!Enabled || !GeneratedDrillFlow.SupportsMode(mode)) return Task.FromResult<TrainingDrill?>(null);
         return store.UpdateWithGeneratedQuestionsAsync(new(context.SessionId, [], [], [context.SessionId]), (s, unit) =>
         {
-            if (s.TrainingDrills.TryGetValue(requestId, out var replay)) return replay;
+            // Same canonical request binding as authored starts: a request ID is bound to the drill it created or resumed, replays
+            // return that drill in its current state (even if stopped) and never create work, and changed input is a conflict.
+            var request = new StartTrainingDrillRequest(requestId, context.SessionId, mode, Topic: topic);
+            if (TrainingDrillService.Bound(s, request) is { } bound) return bound;
             Guard.Require(!s.RetiredSessions.Contains(context.SessionId), 409, "This session was retired by retention.");
             // One active practice per conversation, decided in this same transaction. An active authored drill is left to the
             // authored path (which resumes or refuses it). The same generated practice resumes, re-binding a pending need to
@@ -50,10 +53,14 @@ public sealed class GeneratedPracticeService(IRuntimeStore store, PracticeGenera
                 if (active.Generated is null) return null;
                 Guard.Require(active.Mode == mode && active.Generated.Topic == topic, 409,
                     "A different practice is active. Ask whether to stop it before starting another.");
-                if (!GeneratedDrillFlow.AwaitingQuestion(active)) return active;
-                var refreshed = GeneratedDrillFlow.RefreshBinding(active, context.Binding);
-                s.TrainingDrills[active.Id] = refreshed;
-                return refreshed;
+                // Record this successful resume atomically so a retry stays bound to this drill after it stops.
+                var resumedBy = new Dictionary<Guid, string>(active.ResumedBy ?? new Dictionary<Guid, string>());
+                Guard.Require(resumedBy.Count < TrainingDrillService.MaximumResumes, 409, "This practice has been resumed too many times. Stop it and start a new one.");
+                resumedBy[requestId] = TrainingDrillService.InputKey(request);
+                var resumed = active with { ResumedBy = resumedBy };
+                if (GeneratedDrillFlow.AwaitingQuestion(resumed)) resumed = GeneratedDrillFlow.RefreshBinding(resumed, context.Binding);
+                s.TrainingDrills[active.Id] = resumed;
+                return resumed;
             }
             var now = clock.GetUtcNow();
             if (!PracticeOutlines.AuthoredExhausted(s.TrainingAttempts.Values, topic, now, AuthoredWindow)) return null;
@@ -78,12 +85,15 @@ public sealed class GeneratedPracticeService(IRuntimeStore store, PracticeGenera
             var drill = s.TrainingDrills.Values.Where(d => d.SessionId == context.SessionId && d.Generated is not null)
                 .OrderByDescending(d => d.CreatedAt).ThenBy(d => d.Id).FirstOrDefault();
             // Identical replay returns the frozen question; changed input under the same operation is a conflict.
+            // Replay resolves the operation's own drill (the one holding its question), never whichever drill is newest.
             if (unit.ByOperation(operationId) is { } prior)
             {
-                Guard.Require(drill is not null && prior.Fingerprint.Length > 0 &&
-                    prior.Fingerprint == Fingerprint(context.SessionId, drill.Id, PriorStep(drill, prior.Question.Id), drill.Generated!.Topic, text, followUps),
+                var original = s.TrainingDrills.Values.FirstOrDefault(d => d.SessionId == context.SessionId &&
+                    d.Steps.Any(step => step.GeneratedQuestionId == prior.Question.Id));
+                Guard.Require(original?.Generated is not null && prior.Fingerprint.Length > 0 &&
+                    prior.Fingerprint == Fingerprint(context.SessionId, original.Id, PriorStep(original, prior.Question.Id), original.Generated.Topic, text, followUps),
                     409, "This practice question request was used for different content.");
-                return new GeneratedPracticeResult(drill, prior.Question.Id, true);
+                return new GeneratedPracticeResult(original, prior.Question.Id, true);
             }
             Guard.Require(drill is { Status: "Active" } && GeneratedDrillFlow.AwaitingQuestion(drill), 409, "This practice is not waiting for a question.");
             Guard.Require(!s.RetiredSessions.Contains(context.SessionId), 409, "This session was retired by retention.");

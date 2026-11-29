@@ -125,4 +125,53 @@ public sealed class GeneratedPracticeStartTests
         Assert.Equal(authored.GetProperty("drillId").GetGuid(), resumed.GetProperty("drillId").GetGuid());
         Assert.Null(Assert.Single(await Drills(services, session)).Generated);
     }
+
+    private static Task<string> StartWith(IServiceProvider services, Guid session, Guid utterance, string mode = "RapidDrill") =>
+        Tool(services, session, "core_practice_start", new { utterance_id = utterance, mode, topic = "SystemDesign" }, utterance, Route);
+
+    [Fact]
+    public async Task Replaying_a_start_request_with_a_different_style_is_a_conflict()
+    {
+        using var host = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
+        var (services, session) = await Ready(host, exhausted: true);
+        var (first, _) = await Start(services, session, Route);
+        var changed = await StartWith(services, session, first, mode: "DeepDive");
+        Assert.Contains("different input", changed);
+        Assert.Single(await Drills(services, session));
+    }
+
+    [Fact]
+    public async Task Retrying_a_successful_resume_after_the_drill_stopped_creates_no_new_work()
+    {
+        using var host = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
+        var (services, session) = await Ready(host, exhausted: true);
+        await Start(services, session, Route);
+        var (resume, resumed) = await Start(services, session, Route);
+        var drill = Assert.Single(await Drills(services, session));
+        await services.GetRequiredService<TrainingDrillService>().CancelAsync(drill.Id, drill.Revision, default);
+        var retry = JsonDocument.Parse(await StartWith(services, session, resume)).RootElement;
+        Assert.True(retry.GetProperty("ok").GetBoolean(), retry.ToString());
+        Assert.Equal(resumed.GetProperty("drillId").GetGuid(), retry.GetProperty("result").GetProperty("drillId").GetGuid());
+        Assert.Equal("Cancelled", retry.GetProperty("result").GetProperty("status").GetString());
+        Assert.Single(await Drills(services, session));
+    }
+
+    [Fact]
+    public async Task Replaying_a_generation_resolves_its_own_drill_after_a_newer_drill_started()
+    {
+        using var host = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
+        var (services, session) = await Ready(host, exhausted: true);
+        var (trigger, _) = await Start(services, session, Route);
+        var args = new { utterance_id = trigger, outline_key = "requirements", title = "t", prompt = "First prompt", reference = "First reference", follow_ups = Array.Empty<string>() };
+        var first = JsonDocument.Parse(await Tool(services, session, CoreVoiceTools.GenerateName, args, trigger, Route)).RootElement.GetProperty("result");
+        var a = first.GetProperty("drillId").GetGuid();
+        var stop = await Say(services, session, "Stop.");
+        await Tool(services, session, "core_practice_stop", new { utterance_id = stop }, stop, Route);
+        await Start(services, session, Route);   // a newer drill B
+        var replay = JsonDocument.Parse(await Tool(services, session, CoreVoiceTools.GenerateName, args, trigger, Route)).RootElement;
+        Assert.True(replay.GetProperty("ok").GetBoolean(), replay.ToString());
+        Assert.True(replay.GetProperty("result").GetProperty("replayed").GetBoolean());
+        Assert.Equal(a, replay.GetProperty("result").GetProperty("drillId").GetGuid());
+        Assert.Equal(first.GetProperty("questionId").GetGuid(), replay.GetProperty("result").GetProperty("questionId").GetGuid());
+    }
 }
