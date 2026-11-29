@@ -53,13 +53,15 @@ public sealed class GeneratedVoicePracticeViewTests
     }
 
     [Fact]
-    public async Task Resuming_the_same_practice_returns_the_awaiting_view_instead_of_failing()
+    public async Task Resuming_without_generated_authority_is_refused_without_changing_the_drill()
     {
         using var host = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
         var (services, session, drill) = await Awaiting(host);
         var again = await Say(services, session, "Let's carry on with system design.");
-        var view = await services.GetRequiredService<VoicePracticeService>().StartAsync(session, again, TrainingMode.RapidDrill, default, LearningDomain.SystemDesign);
-        Assert.Equal(drill.Id, view.DrillId); Assert.Equal("requirements", view.AwaitingOutline);
+        var error = await Assert.ThrowsAsync<DomainException>(() => services.GetRequiredService<VoicePracticeService>().StartAsync(session, again, TrainingMode.RapidDrill, default, LearningDomain.SystemDesign));
+        Assert.Equal(409, error.StatusCode);   // no generation context: the authored writer refuses a generated drill
+        var after = await services.GetRequiredService<IRuntimeStore>().ReadAsync(s => s.TrainingDrills[drill.Id]);
+        Assert.Equal(drill.Revision, after.Revision); Assert.Null(after.ResumedBy); Assert.Equal(drill.Generated!.Pending, after.Generated!.Pending);
     }
 
     [Fact]

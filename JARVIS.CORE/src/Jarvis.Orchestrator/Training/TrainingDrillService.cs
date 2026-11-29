@@ -58,6 +58,11 @@ public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader ses
             {
                 Guard.Require(active.Mode == request.Mode && (request.Topic is null || active.RequestedTopic == request.Topic), 409,
                     "A different practice is active. Ask whether to stop it before starting another.");
+                // An AI-generated drill resumes only through the generated path, which enforces current capture and audio
+                // authority. Checked here, in the canonical write, so no caller (including a failed live-authority fallback, or
+                // a drill that became active on another host) can resume it through the authored writer.
+                Guard.Require(active.Generated is null, 409,
+                    "This AI-generated practice can only continue from the current live voice session.");
                 // Bind this request to the drill it resumed, in the same update, so a later replay cannot start fresh work.
                 // Revision is unchanged: the receipt is metadata, not a change to the drill's progress.
                 var resumedBy = new Dictionary<Guid, string>(active.ResumedBy ?? new Dictionary<Guid, string>());

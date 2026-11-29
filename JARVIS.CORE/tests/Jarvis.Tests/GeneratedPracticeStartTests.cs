@@ -254,4 +254,45 @@ public sealed class GeneratedPracticeStartTests
         Assert.Contains("Audio ownership changed", json);
         Assert.Empty(services.GetRequiredService<InMemoryRuntimeStore>().GeneratedQuestionsSnapshot());
     }
+
+    public static TheoryData<string> FailedLiveAuthority => new() { "no-route", "false-callback", "expired", "fence" };
+
+    [Theory]
+    [MemberData(nameof(FailedLiveAuthority))]
+    public async Task Without_valid_live_authority_a_generated_drill_is_not_resumed_through_the_authored_fallback(string failure)
+    {
+        using var host = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
+        var (services, session) = await Ready(host, exhausted: true);
+        var (start, _) = await Start(services, session, Route);
+        Assert.Contains("\"ok\":true", await Generate(services, session, start));
+        var held = VoiceToolFixture.Lease(services); var store = services.GetRequiredService<IRuntimeStore>();
+        var before = Assert.Single(await Drills(services, session));
+        var u2 = await Say(services, session, "Continue this system design practice.");
+        if (failure == "expired") await store.UpdateAsync(s => { s.AudioLease = s.AudioLease! with { ExpiresAt = DateTimeOffset.UtcNow.AddSeconds(-1) }; return true; });
+        if (failure == "fence") await store.UpdateAsync(s => { s.AudioLease = s.AudioLease! with { Fence = s.AudioLease.Fence + 1 }; return true; });
+        // The held window's own live check: false when its lease is no longer current.
+        Func<CancellationToken, Task<bool>> current = failure is "false-callback" or "expired" or "fence" ? _ => Task.FromResult(false) : VoiceToolFixture.CurrentAudio;
+        using var scope = PrivacyContext.Enter(0);
+        var json = await services.GetRequiredService<CoreVoiceTools>().ExecuteAsync("core_practice_start",
+            JsonSerializer.Serialize(new { utterance_id = u2, mode = "RapidDrill", topic = "SystemDesign" }), session, new HashSet<Guid> { u2 },
+            CancellationToken.None, u2, current, generationRoute: failure == "no-route" ? null : Route, generationLease: held);
+        Assert.Contains("only continue from the current live voice session", json);
+        var after = Assert.Single(await Drills(services, session));
+        Assert.False(after.ResumedBy?.ContainsKey(VoicePracticeService.Operation("start", session, u2)) ?? false);
+        Assert.Equal(before.Revision, after.Revision); Assert.Equal(before.Steps.Count, after.Steps.Count);
+        Assert.Equal(before.Generated, after.Generated);
+    }
+
+    [Fact]
+    public async Task With_valid_live_authority_a_generated_drill_resumes_and_records_the_receipt()
+    {
+        using var host = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
+        var (services, session) = await Ready(host, exhausted: true);
+        var (start, _) = await Start(services, session, Route);
+        Assert.Contains("\"ok\":true", await Generate(services, session, start));
+        var (u2, resumed) = await Start(services, session, Route);
+        Assert.True(resumed.GetProperty("aiGenerated").GetBoolean());
+        var drill = Assert.Single(await Drills(services, session));
+        Assert.True(drill.ResumedBy!.ContainsKey(VoicePracticeService.Operation("start", session, u2)));
+    }
 }
