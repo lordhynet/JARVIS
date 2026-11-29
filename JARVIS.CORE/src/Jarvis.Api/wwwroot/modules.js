@@ -2,7 +2,7 @@
 // All user/provider strings enter the DOM through textContent or value.
 export function initModules({ api, notice, node, button, on, selectedSession, ensureSession }) {
   const panels = new Map(); const pending = new Map(); const drafts = new Map(); let contextId = null;
-  let exercises = [], stories = [], questions = [], prompt = null, coach = null, drill = null, report = null, programme = null, editStory = null;
+  let exercises = [], stories = [], questions = [], prompt = null, coach = null, drill = null, generatedReview = null, report = null, programme = null, editStory = null;
   const el = (tag, text, parent, cls) => { const value = node(tag, text, cls); parent?.append(value); return value; };
   const field = (parent, title, tag = 'input', options = {}) => {
     const label = el('label', title, parent); const input = document.createElement(tag); Object.assign(input, options); input.setAttribute('aria-label', title); label.append(input); return input;
@@ -220,7 +220,7 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
     const session = selectedSession(); if (!session) return; const epoch = guideEpoch;
     const saved = await api(`/training/sessions/${session.id}/drills`); if (epoch !== guideEpoch) return;
     guideHistory.replaceChildren();
-    saved.forEach(view => action(guideHistory, `${view.drill.mode} · ${view.drill.status} · ${view.drill.attemptIds.length}/${view.drill.steps.length} stages`, async () => {
+    saved.forEach(view => action(guideHistory, `${view.drill.generated ? 'AI-generated · ' : ''}${view.drill.mode} · ${view.drill.status} · ${view.drill.attemptIds.length}/${view.drill.steps.length} stages`, async () => {
       const token = guideEpoch; const value = await api(`/training/drills/${view.drill.id}`);
       if (token !== guideEpoch) return; guided = value; renderGuided();
     }));
@@ -228,8 +228,14 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
   function renderGuided() {
     guideBody.replaceChildren(); if (!guided) return; const plan = guided.drill;
     el('h4', `${plan.mode} · ${plan.status}`, guideBody); el('p', `${plan.attemptIds.length}/${plan.steps.length} stages answered or skipped. Completion is not a mastery grade.`, guideBody);
-    if (plan.status === 'Active') {
-      const step = plan.steps[plan.attemptIds.length]; const draftKey = `${plan.id}:${step.index}`;
+    if (plan.generated) el('small', 'AI-generated practice. Questions and reference answers are AI-written and not verified.', guideBody);
+    const current = plan.status === 'Active' ? plan.steps[plan.attemptIds.length] : undefined;
+    if (plan.status === 'Active' && (!current || current.generatedQuestionId)) {
+      // AI-generated practice continues by voice, where answers bind to the live capture. A waiting drill has no stage yet.
+      if (current) { el('h4', `Stage ${current.index + 1}: ${current.title}`, guideBody); el('p', current.prompt, guideBody); }
+      el('p', current ? 'Answer this AI-generated question by voice.' : 'Waiting for the next AI-generated question. Continue this practice by voice.', guideBody);
+    } else if (plan.status === 'Active') {
+      const step = current; const draftKey = `${plan.id}:${step.index}`;
       el('h4', `Stage ${step.index + 1}: ${step.title}`, guideBody); el('p', step.prompt, guideBody);
       if (step.suggestedSeconds) el('small', `Target: 20–${step.suggestedSeconds}s. Text does not measure duration.`, guideBody);
       if (step.codeSnippet) el('pre', step.codeSnippet, guideBody);
@@ -251,8 +257,10 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
     }
     guided.answers.filter(a => !a.skipped).forEach(attempt => {
       const details = el('details', '', guideBody); el('summary', `Saved stage ${(attempt.stepIndex ?? 0) + 1} · ${attempt.canonicalAssessment?.source || 'unrated'}`, details);
-      el('p', attempt.currentAnswer, details); const step = plan.steps[attempt.stepIndex]; el('p', `Reference: ${step.reference}`, details);
-      action(details, 'Review this guided answer', () => { drill = attempt; drillAnswer.value = attempt.currentAnswer; renderDrill(); });
+      el('p', attempt.currentAnswer, details); const step = plan.steps[attempt.stepIndex];
+      el('p', step?.generatedQuestionId ? `AI-written reference (not verified): ${step.reference || 'question removed'}` : `Reference: ${step.reference}`, details);
+      // Generated answers carry their trusted step context: the AI-written reference, or removed when the question was purged.
+      action(details, 'Review this guided answer', () => { drill = attempt; generatedReview = step?.generatedQuestionId ? { attemptId: attempt.id, reference: step.reference || null } : null; drillAnswer.value = attempt.currentAnswer; renderDrill(); });
     });
     for (const [key, text] of guideDrafts) {
       if (!key.startsWith(`${plan.id}:`) || plan.status === 'Active' && key === `${plan.id}:${plan.attemptIds.length}` || !text.trim()) continue;
@@ -281,8 +289,16 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
   });
   function renderDrill() {
     drillResult.replaceChildren(); if (!drill) return; const question = questions.find(x => x.id === drill.questionId);
-    const reference = el('details', '', drillResult); el('summary', 'Compare with reference', reference); el('p', question.reference, reference); question.followUps.forEach(x => el('p', x, reference));
-    const source = el('a', 'Primary reference', reference); source.href = question.sourceUrl; source.target = '_blank'; source.rel = 'noopener noreferrer';
+    const generated = !question && generatedReview?.attemptId === drill.id ? generatedReview : null;
+    const reference = el('details', '', drillResult);
+    if (question) {
+      el('summary', 'Compare with reference', reference); el('p', question.reference, reference); question.followUps.forEach(x => el('p', x, reference));
+      const source = el('a', 'Primary reference', reference); source.href = question.sourceUrl; source.target = '_blank'; source.rel = 'noopener noreferrer';
+    } else {
+      // Not in the authored bank: an AI-generated question (trusted step context), or one that is no longer available.
+      el('summary', generated ? (generated.reference ? 'Compare with AI-written reference (not verified)' : 'AI-generated question removed') : 'Reference unavailable', reference);
+      el('p', generated?.reference || 'This question was removed or is unavailable.', reference);
+    }
     el('h3', 'Self-assessment · technical accuracy', drillResult); el('small', '0 missed · 1 limited · 2 partial · 3 strong · 4 complete. Strong ratings need an exact answer excerpt.', drillResult);
     const form = el('form', '', drillResult); const score = field(form, 'Self rating', 'select'); option(score, 'Unrated', ''); for (let i = 0; i <= 4; i++) option(score, String(i), String(i));
     const evidence = field(form, 'Exact excerpt from saved answer', 'textarea', { maxLength: 512 }); const rationale = field(form, 'Why this rating?', 'textarea', { maxLength: 512 });
@@ -299,7 +315,8 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
       el('p', `Current ${assessment.source === 'self' ? 'self' : assessment.source} score: ${assessment.contentScore ?? 'unrated'} / 4`, drillResult);
       if (assessment.source.startsWith('ai:')) assessment.scores.forEach(x => { el('p', `${x.dimension}: ${x.value ?? 'unrated'} · ${x.rationale}`, drillResult); if (x.evidence) el('blockquote', x.evidence, drillResult); });
     }
-    aiFeedback(drillResult, 'training', drill.id, drill.revision, drill.textRevision, value => { drill = value; renderDrill(); });
+    // AI feedback needs a verified authored reference; generated or unavailable questions keep self-rating, correction and delete.
+    if (question) aiFeedback(drillResult, 'training', drill.id, drill.revision, drill.textRevision, value => { drill = value; renderDrill(); });
     action(drillResult, 'Save corrected answer from editor', async () => { drill = await mutate(`technical-correction-${drill.id}`, `/training/attempts/${drill.id}/answer`, { expectedRevision: drill.revision, text: drillAnswer.value }, 'PATCH'); renderDrill(); });
     action(drillResult, 'Delete technical attempt', async () => { if (!confirm('Delete this answer and assessments?')) return; await api(`/training/attempts/${drill.id}?expectedRevision=${drill.revision}`, undefined, 'DELETE'); drill = null; drillAnswer.value = ''; drillResult.replaceChildren(); }, 'danger');
   }

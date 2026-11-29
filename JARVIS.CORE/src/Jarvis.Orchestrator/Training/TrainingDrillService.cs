@@ -9,18 +9,18 @@ public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader ses
     // Topics with authored technical QuestionBank content. Other LearningDomain values (e.g. French) are not practice topics here.
     public static IReadOnlySet<LearningDomain> Topics { get; } = QuestionBank.All.Select(q => q.Domain).ToHashSet();
 
-    private const int MaximumResumes = 200;
+    internal const int MaximumResumes = 200;
 
     private static bool SameInput(TrainingDrill drill, StartTrainingDrillRequest request) => drill.SessionId == request.SessionId &&
         drill.Mode == request.Mode && drill.RequestedQuestionId == request.QuestionId && drill.RequestedTopic == request.Topic;
 
     // Stable, culture-free fingerprint of everything a start request asks for, including an explicit null topic.
-    private static string InputKey(StartTrainingDrillRequest r) => string.Join('|', r.SessionId.ToString("N"), (int)r.Mode,
+    internal static string InputKey(StartTrainingDrillRequest r) => string.Join('|', r.SessionId.ToString("N"), (int)r.Mode,
         r.QuestionId?.ToString("N") ?? "-", r.Topic is { } topic ? ((int)topic).ToString(System.Globalization.CultureInfo.InvariantCulture) : "-");
 
     // A request ID is bound to the drill it created or the drill it successfully resumed. A replay returns that drill in its
     // current state (even if cancelled or finished) and never creates new work; any changed input is a conflict.
-    private static TrainingDrill? Bound(RuntimeState s, StartTrainingDrillRequest request)
+    internal static TrainingDrill? Bound(RuntimeState s, StartTrainingDrillRequest request)
     {
         if (s.TrainingDrills.TryGetValue(request.RequestId, out var created))
         {
@@ -58,6 +58,11 @@ public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader ses
             {
                 Guard.Require(active.Mode == request.Mode && (request.Topic is null || active.RequestedTopic == request.Topic), 409,
                     "A different practice is active. Ask whether to stop it before starting another.");
+                // An AI-generated drill resumes only through the generated path, which enforces current capture and audio
+                // authority. Checked here, in the canonical write, so no caller (including a failed live-authority fallback, or
+                // a drill that became active on another host) can resume it through the authored writer.
+                Guard.Require(active.Generated is null, 409,
+                    "This AI-generated practice can only continue from the current live voice session.");
                 // Bind this request to the drill it resumed, in the same update, so a later replay cannot start fresh work.
                 // Revision is unchanged: the receipt is metadata, not a change to the drill's progress.
                 var resumedBy = new Dictionary<Guid, string>(active.ResumedBy ?? new Dictionary<Guid, string>());
@@ -99,7 +104,8 @@ public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader ses
         Guard.Require(s.TrainingDrills.TryGetValue(id, out var drill), 404, "Drill not found.");
         if (drill.Status == "Cancelled") return View(s, drill);
         Guard.Require(drill.Revision == expectedRevision && drill.Status == "Active", 409, "Drill changed or is already finished.");
-        var updated = drill with { Status = "Cancelled", Revision = drill.Revision + 1 }; s.TrainingDrills[id] = updated; return View(s, updated);
+        // Shared with generated drills: also clears a pending need and records why it ended. Authored drills are unchanged.
+        var updated = GeneratedDrillFlow.Cancel(drill); s.TrainingDrills[id] = updated; return View(s, updated);
     }, ct);
     public static TrainingDrillView View(RuntimeState state, TrainingDrill drill) => new(drill, drill.AttemptIds.Select(id => state.TrainingAttempts[id]).Where(x => x.DeletedAt is null).ToList());
 }
