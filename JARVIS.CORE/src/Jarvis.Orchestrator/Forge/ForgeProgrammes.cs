@@ -76,6 +76,9 @@ public sealed class ForgeProgrammeService(ICoreTransaction transaction, IForgeAv
             Guard.Require(revision > 0 && current.Revision == revision, 409, "Programme changed. Reload before deleting.");
             var now = ForgeProgrammePolicy.Timestamp(clock.GetUtcNow());
             await writes.SaveForgeProgrammeAsync(current with { DeletedAt = now, UpdatedAt = now, Paused = true, Revision = checked(current.Revision + 1) });
+            // A deleted programme leaves no conversation bound to it; later windows are global.
+            foreach (var bound in writes.Runtime.ForgeRealtimeBindings.Values.Where(b => b.ProgrammeId == id).Select(b => b.SessionId).ToArray())
+                writes.Runtime.ForgeRealtimeBindings.Remove(bound);
             return true;
         }, ct);
     }
