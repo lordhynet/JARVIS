@@ -284,7 +284,7 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
             Guard.Require(await fence.RefreshAsync(timeout.Token), 409, "Audio lease expired while connecting.");
             if (downstream.IsCompleted) return await StopBeforeDispatchAsync(downstream);
             // Dispatch and its attribution check commit together; a mismatch leaves the window undispatched.
-            await dispatch.MarkDispatchedAsync(reservation.Id, timeout.Token);
+            await dispatch.MarkDispatchedAsync(lease, reservation.Id, timeout.Token);
             if (!fence.IsCurrent())
                 Guard.Require(await fence.RefreshAsync(timeout.Token), 409, "Audio lease expired before provider dispatch.");
             if (downstream.IsCompleted) return await StopBeforeDispatchAsync(downstream);
