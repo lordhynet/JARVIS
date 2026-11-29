@@ -112,9 +112,12 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
     public bool GenerationEnabled => generatedPractice?.Enabled == true;
     private bool GenerationAvailable(ModelRoute? route) => GenerationEnabled && route is not null;
     // Core-held binding for this captured request; null (authored behaviour only) unless generation is fully available.
-    private GenerationContext? GenerationContextFor(Guid sessionId, Guid source, ModelRoute? route) =>
-        GenerationAvailable(route) && PrivacyContext.Epoch is long epoch
-            ? new(sessionId, source, epoch, GeneratedPracticeService.RouteRevision(route!), GeneratedPracticeService.Provenance(route!)) : null;
+    // It carries the lease the realtime session holds; every generated write re-validates that lease, restrictions and the
+    // latest capture inside its own transaction. The live session's current-audio check must also pass first.
+    private async Task<GenerationContext?> GenerationContextForAsync(Guid sessionId, Guid source, ModelRoute? route, AudioLease? lease,
+        Func<CancellationToken, Task<bool>>? currentAudio, CancellationToken ct) =>
+        GenerationAvailable(route) && lease is not null && PrivacyContext.Epoch is long epoch && currentAudio is not null && await currentAudio(ct)
+            ? new(sessionId, source, epoch, GeneratedPracticeService.RouteRevision(route!), GeneratedPracticeService.Provenance(route!), lease) : null;
     public static string Failure(string message) => JsonSerializer.Serialize(new { ok = false, error = message }, Json);
     public static IReadOnlyList<object> DefinitionsFor(bool locked, bool generation = false) => !locked ? (generation ? [.. Definitions, GenerateDefinition] : Definitions) :
         Definitions.Where(tool => JsonSerializer.SerializeToElement(tool).GetProperty("name").GetString() is TravelName or CoreHomeVoiceTool.Name or CoreWindowsVoiceTool.Name).ToArray();
@@ -139,7 +142,7 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
 
     public async Task<string> ExecuteAsync(string name, string arguments, Guid sessionId, IReadOnlySet<Guid> windowUtterances,
         CancellationToken ct, Guid latestUtterance = default, Func<CancellationToken, Task<bool>>? currentAudio = null, VoiceMode voiceMode = VoiceMode.Everyday,
-        ModelRoute? generationRoute = null)
+        ModelRoute? generationRoute = null, AudioLease? generationLease = null)
     {
         try
         {
@@ -267,9 +270,11 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
                         Guard.Require(named is not null, 400, "Unsupported practice topic.");
                         topic = named;
                     }
-                    result = await practice.StartAsync(sessionId, source, mode, ct, topic, GenerationContextFor(sessionId, source, generationRoute)); break;
+                    result = await practice.StartAsync(sessionId, source, mode, ct, topic,
+                        await GenerationContextForAsync(sessionId, source, generationRoute, generationLease, currentAudio, ct)); break;
                 case "core_practice_answer":
-                    var answer = await practice.AnswerAsync(sessionId, source, ct, GenerationContextFor(sessionId, source, generationRoute));
+                    var answer = await practice.AnswerAsync(sessionId, source, ct,
+                        await GenerationContextForAsync(sessionId, source, generationRoute, generationLease, currentAudio, ct));
                     result = new { answer.AnswerId, CapturedAnswer = Clip(answer.CapturedAnswer, 1200), Reference = Clip(answer.Reference, 1200), answer.SourceUrl, answer.Progress,
                         assessment = answer.AiGenerated
                             ? "AI-generated question. The reference answer is AI-written, not authored or verified. No calibrated AI or acoustic score has been assigned."
@@ -286,9 +291,9 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
                     var followArg = args.GetProperty("follow_ups");
                     Guard.Require(followArg.ValueKind == JsonValueKind.Array && followArg.GetArrayLength() <= 2 &&
                         followArg.EnumerateArray().All(x => x.ValueKind == JsonValueKind.String), 400, "Follow-ups must be up to two strings.");
-                    var generationContext = new GenerationContext(sessionId, source, PrivacyContext.Epoch!.Value,
-                        GeneratedPracticeService.RouteRevision(generationRoute!), GeneratedPracticeService.Provenance(generationRoute!));
-                    var generated = await generatedPractice!.GenerateAsync(generationContext, GeneratedPracticeService.OperationFor(sessionId, source),
+                    var generationContext = await GenerationContextForAsync(sessionId, source, generationRoute, generationLease, currentAudio, ct);
+                    Guard.Require(generationContext is not null, 409, "Audio ownership changed. Continue this practice on the current device.");
+                    var generated = await generatedPractice!.GenerateAsync(generationContext!, GeneratedPracticeService.OperationFor(sessionId, source),
                         new(args.GetProperty("outline_key").GetString()!, args.GetProperty("title").GetString()!, args.GetProperty("prompt").GetString()!,
                             args.GetProperty("reference").GetString()!, followArg.EnumerateArray().Select(x => x.GetString()!).ToArray()), ct);
                     result = new { generated.QuestionId, DrillId = generated.Drill.Id, generated.Replayed,

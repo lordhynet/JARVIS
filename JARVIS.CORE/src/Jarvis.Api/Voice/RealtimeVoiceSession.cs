@@ -588,7 +588,7 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
             {
                 toolCalls++;
                 result = await tools.ExecuteAsync(name, args, sessionId, utterances, timeout.Token, latestUtterance, CurrentAudioAsync, SelectedMode(preparedMode),
-                    generationRoute: tools.GenerationEnabled ? route : null);
+                    generationRoute: tools.GenerationEnabled ? route : null, generationLease: tools.GenerationEnabled ? lease : null);
                 toolResults[callId] = (fingerprint, result);
             }
             await SendProviderAsync(new { type = "conversation.item.create", item = new { type = "function_call_output", call_id = callId, output = result } });

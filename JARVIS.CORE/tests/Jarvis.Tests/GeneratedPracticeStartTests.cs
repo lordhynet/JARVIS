@@ -48,7 +48,8 @@ public sealed class GeneratedPracticeStartTests
     {
         using var scope = PrivacyContext.Enter(0);
         return services.GetRequiredService<CoreVoiceTools>().ExecuteAsync(name, JsonSerializer.Serialize(args), session,
-            new HashSet<Guid> { utterance }, CancellationToken.None, utterance, generationRoute: route);
+            new HashSet<Guid> { utterance }, CancellationToken.None, utterance, VoiceToolFixture.CurrentAudio, generationRoute: route,
+            generationLease: route is null ? null : VoiceToolFixture.Lease(services));
     }
 
     private static async Task<(Guid Utterance, JsonElement Result)> Start(IServiceProvider services, Guid session, ModelRoute? route,
@@ -98,7 +99,7 @@ public sealed class GeneratedPracticeStartTests
         Assert.Equal(second, drill.Generated!.Pending!.TriggerUtteranceId);
         var stale = await Tool(services, session, CoreVoiceTools.GenerateName, new { utterance_id = first, outline_key = "requirements", title = "t",
             prompt = "Old prompt", reference = "Old reference", follow_ups = Array.Empty<string>() }, first, Route);
-        Assert.Contains("out of date", stale);
+        Assert.Contains("\"ok\":false", stale); Assert.Contains("Newer speech was captured", stale);   // stale trigger refused at commit
         var current = await Tool(services, session, CoreVoiceTools.GenerateName, new { utterance_id = second, outline_key = "requirements", title = "t",
             prompt = "Current prompt", reference = "Current reference", follow_ups = Array.Empty<string>() }, second, Route);
         Assert.Contains("\"ok\":true", current);
@@ -224,5 +225,33 @@ public sealed class GeneratedPracticeStartTests
         }
         var attempts = await Attempts(services, session);
         Assert.Equal(3, attempts.Length); Assert.Equal(new int?[] { 0, 1, 2 }, attempts.OrderBy(a => a.StepIndex).Select(a => a.StepIndex).ToArray());
+    }
+
+    [Fact]
+    public async Task After_newer_speech_only_the_latest_capture_can_generate_and_it_is_not_stuck_behind_the_old_need()
+    {
+        using var host = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
+        var (services, session) = await Ready(host, exhausted: true);
+        var (u1, _) = await Start(services, session, Route);
+        var u2 = await Say(services, session, "Make it about a URL shortener.");
+        Assert.Contains("Newer speech was captured", await Generate(services, session, u1));
+        Assert.Contains("\"ok\":true", await Generate(services, session, u2));
+        var drill = Assert.Single(await Drills(services, session));
+        Assert.Single(drill.Steps); Assert.Equal(u2, drill.Generated!.PreparedBy);
+    }
+
+    [Fact]
+    public async Task A_false_current_audio_check_allows_no_generated_write()
+    {
+        using var host = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
+        var (services, session) = await Ready(host, exhausted: true);
+        var (start, _) = await Start(services, session, Route);
+        using var scope = PrivacyContext.Enter(0);
+        var json = await services.GetRequiredService<CoreVoiceTools>().ExecuteAsync(CoreVoiceTools.GenerateName, JsonSerializer.Serialize(new
+            { utterance_id = start, outline_key = "requirements", title = "t", prompt = "p", reference = "r", follow_ups = Array.Empty<string>() }),
+            session, new HashSet<Guid> { start }, CancellationToken.None, start, _ => Task.FromResult(false), generationRoute: Route,
+            generationLease: VoiceToolFixture.Lease(services));
+        Assert.Contains("Audio ownership changed", json);
+        Assert.Empty(services.GetRequiredService<InMemoryRuntimeStore>().GeneratedQuestionsSnapshot());
     }
 }

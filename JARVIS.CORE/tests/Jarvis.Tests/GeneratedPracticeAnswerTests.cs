@@ -32,7 +32,8 @@ public sealed class GeneratedPracticeAnswerTests
     {
         using var scope = PrivacyContext.Enter(0);
         return services.GetRequiredService<CoreVoiceTools>().ExecuteAsync(name, JsonSerializer.Serialize(args), session,
-            new HashSet<Guid> { utterance }, CancellationToken.None, utterance, generationRoute: route);
+            new HashSet<Guid> { utterance }, CancellationToken.None, utterance, VoiceToolFixture.CurrentAudio, generationRoute: route,
+            generationLease: route is null ? null : VoiceToolFixture.Lease(services));
     }
 
     private static async Task<World> Asked(ProviderFactory host)
@@ -55,7 +56,7 @@ public sealed class GeneratedPracticeAnswerTests
         });
         var trigger = await Say(services, session, "Can we practise system design?");
         var drill = (await services.GetRequiredService<GeneratedPracticeService>().TryStartAsync(Guid.NewGuid(), TrainingMode.RapidDrill, LearningDomain.SystemDesign,
-            new(session, trigger, 0, GeneratedPracticeService.RouteRevision(Route), GeneratedPracticeService.Provenance(Route))))!;
+            new(session, trigger, 0, GeneratedPracticeService.RouteRevision(Route), GeneratedPracticeService.Provenance(Route), VoiceToolFixture.Lease(services))))!;
         var generated = await Tool(services, session, CoreVoiceTools.GenerateName, new { utterance_id = trigger, outline_key = "requirements",
             title = "Clarifying requirements", prompt = "Design a URL shortener: what do you clarify first?", reference = "Scale, latency, durability.", follow_ups = Array.Empty<string>() }, trigger, Route);
         var question = JsonDocument.Parse(generated).RootElement.GetProperty("result").GetProperty("questionId").GetGuid();

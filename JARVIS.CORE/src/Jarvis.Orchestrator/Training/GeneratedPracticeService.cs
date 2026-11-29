@@ -7,7 +7,9 @@ namespace Jarvis.Orchestrator.Training;
 
 // Core-held context for one generation step. Route revision and provenance come from the realtime session's own prepared
 // route and capture, never from tool arguments; the model cannot attest them.
-public sealed record GenerationContext(Guid SessionId, Guid UtteranceId, long PrivacyEpoch, string RouteRevision, string ProvenanceJson)
+// Lease is the audio lease the realtime session holds; Core validates it against current state in each write transaction.
+public sealed record GenerationContext(Guid SessionId, Guid UtteranceId, long PrivacyEpoch, string RouteRevision, string ProvenanceJson,
+    AudioLease? Lease = null)
 {
     public PendingBinding Binding => new(UtteranceId, PrivacyEpoch, RouteRevision);
 }
@@ -53,6 +55,7 @@ public sealed class GeneratedPracticeService(IRuntimeStore store, PracticeGenera
                 if (active.Generated is null) return null;
                 Guard.Require(active.Mode == mode && active.Generated.Topic == topic, 409,
                     "A different practice is active. Ask whether to stop it before starting another.");
+                GeneratedPracticeAuthority.Require(s, context, clock.GetUtcNow());
                 // Record this successful resume atomically so a retry stays bound to this drill after it stops.
                 var resumedBy = new Dictionary<Guid, string>(active.ResumedBy ?? new Dictionary<Guid, string>());
                 Guard.Require(resumedBy.Count < TrainingDrillService.MaximumResumes, 409, "This practice has been resumed too many times. Stop it and start a new one.");
@@ -66,6 +69,7 @@ public sealed class GeneratedPracticeService(IRuntimeStore store, PracticeGenera
             if (!PracticeOutlines.AuthoredExhausted(s.TrainingAttempts.Values, topic, now, AuthoredWindow)) return null;
             var next = PracticeOutlines.NextEntry(topic, AnsweredByEntry(s, unit, context.SessionId, topic));
             if (next is null) return null;
+            GeneratedPracticeAuthority.Require(s, context, now);
             Guard.Require(s.TrainingDrills.Count < 1000, 409, "Drill history is full.");
             var drill = GeneratedDrillFlow.Start(requestId, context.SessionId, mode, topic, next, context.Binding, now);
             s.TrainingDrills.Add(drill.Id, drill);
@@ -96,12 +100,14 @@ public sealed class GeneratedPracticeService(IRuntimeStore store, PracticeGenera
                 return new GeneratedPracticeResult(original, prior.Question.Id, true);
             }
             Guard.Require(drill is { Status: "Active" } && GeneratedDrillFlow.AwaitingQuestion(drill), 409, "This practice is not waiting for a question.");
-            Guard.Require(!s.RetiredSessions.Contains(context.SessionId), 409, "This session was retired by retention.");
+            // Current authority at commit: lease/fence/lock, privacy restrictions, retirement and latest unrestricted capture.
+            // A response for an older capture fails here; it can never land after newer speech or an authority change.
+            GeneratedPracticeAuthority.Require(s, context, now);
+            Guard.Require(text.OutlineKey == drill.Generated!.Pending!.OutlineKey, 409, "This practice question is out of date.");
+            // The need belongs to whichever current capture asks for it: re-bind it (same outline and step, new revision) so
+            // the latest speech is never stuck behind an obsolete need, and any older binding is invalidated.
+            drill = GeneratedDrillFlow.RefreshBinding(drill, context.Binding);
             var pending = drill.Generated!.Pending!;
-            // The response is bound to the current capture/authority; anything else is stale and changes nothing.
-            var expected = pending with { OutlineKey = text.OutlineKey, TriggerUtteranceId = context.UtteranceId,
-                PrivacyEpoch = context.PrivacyEpoch, RouteRevision = context.RouteRevision };
-            Guard.Require(expected == pending, 409, "This practice question is out of date.");
             var manifest = s.PracticeContextManifests.GetValueOrDefault(context.SessionId);
             Guard.Require(manifest is not null && PracticeLineage.Current(s, manifest), 409,
                 "Practice questions can't be generated here because personal context shown in this conversation can't be verified.");
@@ -138,7 +144,7 @@ public sealed class GeneratedPracticeService(IRuntimeStore store, PracticeGenera
                 Guard.Require(replay.DeletedAt is null, 409, "This training attempt was deleted; use a new RequestId for new practice.");
                 return replay;
             }
-            Guard.Require(!s.RetiredSessions.Contains(context.SessionId), 409, "This session was retired by retention.");
+            GeneratedPracticeAuthority.Require(s, context, clock.GetUtcNow());   // current lease, restrictions, retirement and latest capture
             Guard.Require(s.TrainingDrills.TryGetValue(drillId, out var drill) && drill is { Status: "Active", Generated: not null } && drill.SessionId == context.SessionId,
                 409, "Generated practice changed, was stopped, or belongs to another conversation.");
             Guard.Require(!GeneratedDrillFlow.AwaitingQuestion(drill) && stepIndex == drill.AttemptIds.Count && stepIndex < drill.Steps.Count, 409, "Drill step changed. Reload before saving.");

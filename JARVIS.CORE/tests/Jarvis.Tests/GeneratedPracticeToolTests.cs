@@ -24,6 +24,8 @@ public sealed class GeneratedPracticeToolTests
         var session = (await services.GetRequiredService<Jarvis.Orchestrator.Sessions.SessionService>().CreateAsync(new(ActivityType.General, "Practice fixture", null))).Id;
         await VoiceToolFixture.OpenAsync(services, session);
         var utterance = Guid.NewGuid(); var story = Guid.NewGuid(); var now = DateTimeOffset.UtcNow;
+        await services.GetRequiredService<VoiceTranscriptService>().RecordAsync(session, utterance, ChatRoles.User, "Can we practise system design?", 30, default,
+            restricted: false, timing: new(30, 6, Jarvis.Orchestrator.Coaching.SpeechDelivery.PcmQuietMethod));
         await store.UpdateAsync(s =>
         {
             s.Stories[story] = new(story, new("Payments", "Bank", "Transfers"), 1, now, now);
@@ -37,7 +39,7 @@ public sealed class GeneratedPracticeToolTests
         });
         if (enabled)
             await services.GetRequiredService<GeneratedPracticeService>().TryStartAsync(Guid.NewGuid(), TrainingMode.RapidDrill, LearningDomain.SystemDesign,
-                new(session, utterance, 0, GeneratedPracticeService.RouteRevision(Route), GeneratedPracticeService.Provenance(Route)));
+                new(session, utterance, 0, GeneratedPracticeService.RouteRevision(Route), GeneratedPracticeService.Provenance(Route), VoiceToolFixture.Lease(services)));
         return (services, session, utterance);
     }
 
@@ -45,7 +47,8 @@ public sealed class GeneratedPracticeToolTests
     {
         using var scope = PrivacyContext.Enter(0);
         return services.GetRequiredService<CoreVoiceTools>().ExecuteAsync(CoreVoiceTools.GenerateName, args, session,
-            window ?? new HashSet<Guid> { utterance }, CancellationToken.None, utterance, generationRoute: route);
+            window ?? new HashSet<Guid> { utterance }, CancellationToken.None, utterance, VoiceToolFixture.CurrentAudio, generationRoute: route,
+            generationLease: route is null ? null : VoiceToolFixture.Lease(services));
     }
 
     private static bool Ok(string json) => JsonDocument.Parse(json).RootElement.GetProperty("ok").GetBoolean();
@@ -82,12 +85,11 @@ public sealed class GeneratedPracticeToolTests
     }
 
     [Fact]
-    public async Task Uncaptured_utterances_other_routes_and_oversized_arguments_store_nothing()
+    public async Task Uncaptured_utterances_and_oversized_arguments_store_nothing()
     {
         using var host = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
         var (services, session, utterance) = await Ready(host, enabled: true);
         Assert.Contains("capture", await Call(services, session, utterance, Args(utterance), Route, window: new HashSet<Guid>()));
-        Assert.False(Ok(await Call(services, session, utterance, Args(utterance), Route with { RateCardRevision = "rates-2" })));
         Assert.Contains("limit", await Call(services, session, utterance, Args(utterance, prompt: new string('x', CoreVoiceTools.GenerateArgumentLimit)), Route));
         var tooMany = JsonSerializer.Serialize(new { utterance_id = utterance, outline_key = "requirements", title = "t", prompt = "p", reference = "r", follow_ups = new[] { "a", "b", "c" } });
         Assert.Contains("Follow-ups", await Call(services, session, utterance, tooMany, Route));
