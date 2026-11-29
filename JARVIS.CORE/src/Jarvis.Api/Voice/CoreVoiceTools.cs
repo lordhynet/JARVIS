@@ -289,8 +289,8 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
                 case GenerateName:
                     Guard.Require(PrivacyContext.Epoch is not null, 503, "Practice questions need the current privacy context.");
                     var followArg = args.GetProperty("follow_ups");
-                    Guard.Require(followArg.ValueKind == JsonValueKind.Array && followArg.GetArrayLength() <= 2 &&
-                        followArg.EnumerateArray().All(x => x.ValueKind == JsonValueKind.String), 400, "Follow-ups must be up to two strings.");
+                    Guard.Require(followArg.ValueKind == JsonValueKind.Array && followArg.GetArrayLength() <= GeneratedQuestionUnit.MaximumFollowUps &&
+                        followArg.EnumerateArray().All(x => x.ValueKind == JsonValueKind.String), 400, $"Follow-ups must be up to {GeneratedQuestionUnit.MaximumFollowUps} strings.");
                     var generationContext = await GenerationContextForAsync(sessionId, source, generationRoute, generationLease, currentAudio, ct);
                     Guard.Require(generationContext is not null, 409, "Audio ownership changed. Continue this practice on the current device.");
                     var generated = await generatedPractice!.GenerateAsync(generationContext!, GeneratedPracticeService.OperationFor(sessionId, source),

@@ -14,8 +14,8 @@ public sealed record GeneratedQuestionContent(Guid QuestionId, int Version, stri
 public static class GeneratedDrillFlow
 {
     public const string EndQuota = "quota", EndOutlineExhausted = "outline_exhausted", EndCancelled = "cancelled";
-    // Must equal the writer bound (GeneratedQuestionUnit.MaximumFollowUps, pending merge); unify once both are in development.
-    public const int MaximumFollowUps = 2;
+    // The single writer bound: accepted questions can never carry more follow-ups than the store unit admits.
+    public const int MaximumFollowUps = GeneratedQuestionUnit.MaximumFollowUps;
     public static bool SupportsMode(TrainingMode mode) => mode is TrainingMode.RapidDrill or TrainingMode.DeepDive;
 
     // Authored content exhausted: an Active drill with no steps yet and a pending need for step 0.
