@@ -9,7 +9,7 @@ using Jarvis.Orchestrator.Forge;
 namespace Jarvis.Persistence;
 
 public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> factory,
-    AudioFenceChanges audioChanges) : ICoreTransaction
+    AudioFenceChanges audioChanges, Jarvis.Orchestrator.Workflows.IBudgetPolicySource? policies = null, TimeProvider? clock = null) : ICoreTransaction
 {
     public async Task<T> ExecuteAsync<T>(Func<ICoreTransactionWrites, Task<T>> operation, CancellationToken ct = default)
     {
@@ -23,7 +23,7 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
         phase = CoreTelemetry.RecordStoragePhase(phase, "runtime.update.privacy_gate");
         var sessions = new List<(ConversationSession Before, ConversationSession After)>();
         var changed = await PostgresRuntimeStore.UpdateInTransactionAsync(db,
-            state => operation(new Writes(db, state, sessions, privacy.Epoch, ct)), started, phase, ct);
+            state => operation(new Writes(db, state, sessions, privacy.Epoch, ct, policies, clock)), started, phase, ct);
         await transaction.CommitAsync(ct);
         CoreTelemetry.RecordStoragePhase(changed.SavedAt, "runtime.update.commit");
         audioChanges.LeaseChanged(changed.Before, changed.After);
@@ -32,9 +32,16 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
     }
 
     internal sealed class Writes(SessionDbContext db, RuntimeState runtime,
-        List<(ConversationSession Before, ConversationSession After)> sessions, long epoch, CancellationToken ct) : ICoreTransactionWrites
+        List<(ConversationSession Before, ConversationSession After)> sessions, long epoch, CancellationToken ct,
+        Jarvis.Orchestrator.Workflows.IBudgetPolicySource? policies = null, TimeProvider? clock = null) : ICoreTransactionWrites
     {
         public RuntimeState Runtime => runtime;
+        // Saved by this transaction's own runtime save (the same path as an ordinary reservation), so it commits atomically.
+        public Jarvis.Contracts.UsageReservation ReserveUsage(Jarvis.Orchestrator.Workflows.UsageReservationRequest request)
+        {
+            Guard.Require(policies is not null && clock is not null, 503, "Paid work cannot be admitted in this transaction.");
+            return Jarvis.Orchestrator.Workflows.UsageBudget.Reserve(runtime, request, policies.Read(runtime), clock.GetUtcNow());
+        }
         // Tracked row updates are saved by this transaction's own SaveChanges, so tombstones commit with the runtime change.
         public async Task<IReadOnlySet<Guid>> TombstoneGeneratedQuestionsInAsync(IReadOnlySet<Guid> sessions, DateTimeOffset at)
         {
