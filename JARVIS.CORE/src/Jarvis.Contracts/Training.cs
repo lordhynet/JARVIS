@@ -23,7 +23,10 @@ public sealed record TrainingDrill(Guid Id, Guid SessionId, TrainingMode Mode, G
 public sealed record PendingNeed(int DrillRevision, int StepIndex, string OutlineKey, int OutlineVersion, Guid TriggerUtteranceId,
     long PrivacyEpoch, string RouteRevision);
 public sealed record GeneratedDrillState(LearningDomain Topic, PendingNeed? Pending, int QuestionsPrepared,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? EndReason = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? EndReason = null,
+    // The capture that prepared the current question group and when; an answer must be a distinct, later capture.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? PreparedBy = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? PreparedAt = null);
 public sealed record TrainingDrillView(TrainingDrill Drill, IReadOnlyList<TrainingAttempt> Answers);
 public enum AssessmentDimension { TechnicalAccuracy, Specificity, PersonalOwnership, ArchitectureReasoning, TradeOffs, CommunicationStructure, RecallStability }
 public sealed record TrainingQuestion(Guid Id, int Version, LearningDomain Domain, string Title,
@@ -49,7 +52,7 @@ public sealed record TrainingAttempt(Guid Id, Guid SessionId, Guid QuestionId, i
     public long? AnswerDurationMs => null;
 }
 public sealed record TrainingAttemptSummary(Guid Id, Guid SessionId, Guid QuestionId, int Revision,
-    bool Skipped, DateTimeOffset SubmittedAt, double? ContentScore, string AssessmentSource);
+    bool Skipped, DateTimeOffset SubmittedAt, double? ContentScore, string AssessmentSource, string? Origin = null);
 public sealed record WeakDomain(LearningDomain Domain, double MeanScore, int RatedQuestions, string AssessmentSource = "self");
 public sealed record TrainingDashboard(int CompletedAttempts, int SkippedAttempts, int PracticeDays,
     int DueQuestions, IReadOnlyList<WeakDomain> WeakDomains, IReadOnlyList<TrainingAttemptSummary> RecentAttempts,

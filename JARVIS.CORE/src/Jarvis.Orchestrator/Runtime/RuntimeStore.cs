@@ -68,6 +68,8 @@ public sealed class RuntimeState
     public Dictionary<Guid, UsageReconciliation> UsageReconciliations { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];
     public HashSet<Guid> RetiredSessions { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];
     public Dictionary<Guid, TrainingDrill> TrainingDrills { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];
+    // Per-conversation record of personal sources shown to the realtime model (generated-practice lineage). Content-free: IDs and versions only.
+    public Dictionary<Guid, Jarvis.Orchestrator.Training.PracticeContextManifest> PracticeContextManifests { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];
     public Dictionary<Guid, UsageReservation> UsageReservations { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];
     public Dictionary<Guid, ProviderResult> ProviderResults { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];
     public AgentControls AgentControls { get; set; } = new();
@@ -232,7 +234,8 @@ public sealed class InMemoryRuntimeStore(AudioFenceChanges? audioChanges = null)
         lock (_gate)
         {
             var questionIds = scope.QuestionIds.ToHashSet(); var operationIds = scope.OperationIds.ToHashSet();
-            var loaded = _generated.Values.Where(r => questionIds.Contains(r.Question.Id) || operationIds.Contains(r.OperationId))
+            var purgeSessions = (scope.PurgeSessions ?? []).ToHashSet();
+            var loaded = _generated.Values.Where(r => questionIds.Contains(r.Question.Id) || operationIds.Contains(r.OperationId) || purgeSessions.Contains(r.Question.SessionId))
                 .Select(Jarvis.Orchestrator.Training.GeneratedQuestionRecord.Detached).ToArray();
             var created = _generated.Values.Where(r => r.Question.SessionId == scope.SessionId).Select(r => r.Question.CreatedAt).ToArray();
             var unit = new Jarvis.Orchestrator.Training.GeneratedQuestionUnit(scope, loaded, created, _generated.Count);
@@ -251,6 +254,19 @@ public sealed class InMemoryRuntimeStore(AudioFenceChanges? audioChanges = null)
             audioChanges?.LeaseChanged(previousLease, _state.AudioLease);
             return Task.FromResult(result);
         }
+    }
+
+    // Retention: unpurged generated questions in conversations being retired, then their content-free tombstones.
+    public IReadOnlySet<Guid> GeneratedQuestionsIn(IReadOnlySet<Guid> sessions)
+    {
+        lock (_gate) return _generated.Values.Where(r => sessions.Contains(r.Question.SessionId) && r.Question.PurgedAt is null).Select(r => r.Question.Id).ToHashSet();
+    }
+    public void TombstoneGeneratedQuestions(IReadOnlySet<Guid> ids, DateTimeOffset at)
+    {
+        lock (_gate)
+            foreach (var id in ids)
+                if (_generated.TryGetValue(id, out var row) && row.Question.PurgedAt is null)
+                    _generated[id] = row with { Fingerprint = "", LineageJson = "[]", Question = row.Question with { Prompt = null, ReferenceOutline = null, FollowUps = [], PurgedAt = at } };
     }
 
     // Whole-Core erasure only (not composite commits or retention): deletes every generated row; the store itself remains.
