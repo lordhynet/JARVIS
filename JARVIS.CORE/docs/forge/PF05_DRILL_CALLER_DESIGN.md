@@ -197,3 +197,89 @@ These decisions replace the open questions above.
 - **Stop:** clears the binding and the boundary happens, so the next window is ordinary.
 - **Idempotent** start and stop replay.
 - Fixture sockets only, with no paid calls.
+
+### Caller revision R2 (responds to VC1, VC2 and VC3 and the three answers)
+These rules replace the corresponding parts of the caller section above.
+
+**VC1: Core authorises the explicit request.**
+- The model's `forge` boolean only **routes** the request; it never authorises it.
+- Core requires that the trusted captured utterance contains the explicit phrase: case-insensitive `\bforge\s+practi[cs]e\b`.
+  - The utterance must be the latest unrestricted user message (`VoicePracticeService.Utterance`).
+  - `forge = true` without the phrase is refused, and nothing is bound.
+- Binding and the pending start are written in one existing composite transaction. Before any write it revalidates:
+  - current capture: this utterance is the latest unrestricted user voice turn;
+  - the held audio lease against the current canonical lease (fence, session, device, unexpired);
+  - the session is active on that device;
+  - the conversation isn't private, retired or locked;
+  - Forge is available;
+  - there is exactly one active owner programme, resolved in that same transaction.
+- Forged, old or restricted utterance IDs, newer speech, another session or device, and a lock, handoff or privacy change committed first all refuse with no write.
+- Plain practice, interview and global tools are unchanged.
+
+**VC3: a bounded, content-free pending operation, and a clean frozen projection.**
+- **Record.** `ForgePendingStart(SessionId, OperationId, UtteranceId, Mode, Topic, ProgrammeId, OwnerScope, ConfigurationVersion, CreatedAt)` goes in its own cold map, keyed by conversation.
+  - `OperationId = VoicePracticeService.Operation("start", session, utterance)`.
+  - It holds identifiers and enums only, never captured text.
+- **Frozen attribution stays the content-free projection.** The `ForgeRealtimeBinding` record (programme, owner, configuration, session) never carries pending fields, so `ForgeWindowAttributions` can't copy pending state.
+- **Lifecycle:**
+  - **Supersede:** only a newer valid explicit Forge start replaces it (a new operation ID). Newer ordinary speech doesn't change or consume it.
+  - **Clear, in the same transaction:** stop; Forge fallback (with the binding); programme delete; retention retirement; whole-Core erase (state replace).
+  - **Disable:** the next window falls back and clears both. Re-enabling resurrects nothing.
+  - **Restart or reconnect:** the record is durable and is consumed only by a Forge-attributed window of the **same conversation** under current authority.
+  - **Handoff:** the new device's window must pass the same checks. The old device's late requests fail the capture and audio checks.
+- **Atomic consumption:**
+  - In a Forge-attributed window, a model call to `core_practice_start` with `forge = true` only *requests* consumption. Its arguments are ignored in favour of the stored mode, topic and programme.
+  - In one transaction Core checks:
+    - the current window reservation's frozen attribution equals the desired binding and the pending start's programme and configuration;
+    - Forge and programme are current;
+    - audio and privacy authority are current.
+  - It then creates the drill with **ID = the pending `OperationId`** (idempotent) and the Forge attribution, and removes the pending start.
+  - A duplicate or cross-host consumption replays the same drill.
+- **Stop is idempotent in one transaction.** It clears the pending start (even with no drill) and the binding, and cancels an active Forge drill. Replaying it is a no-op. It never fails just because no drill exists.
+
+**VC2: the canonical Forge fence ships with the first usable caller.**
+- **Drill attribution.** A Forge drill carries `ForgeAttribution(ProgrammeId, OwnerScope, ConfigurationVersion)`.
+- **Every write that continues it** (answer submit, generated question, resume) checks, in its existing canonical transaction:
+  - Forge is available and the programme is current for that attribution;
+  - the desired binding still equals it;
+  - the current window (the Core-held reservation ID passed with the tool context, like the lease) is Forge-attributed with the same frozen attribution;
+  - capture, audio and privacy authority.
+- **Refusals.** A pause, delete, configuration change, disable or stop committed first refuses later Forge writes with no partial write. In an ordinary or fallback window, Forge drill writes refuse and the drill ends with a recorded reason. Nothing is relabelled ordinary.
+- **Stop is the exception:** cancelling stays allowed so it can never get stuck.
+- **Unchanged:** ordinary and interview paths, and canonical replay; there's no parallel history.
+
+**Boundary and continuation (answer 2).**
+- **Continuous voice required.** Forge start requires the connection to have negotiated `continuous`. Otherwise it's refused with "Forge practice needs continuous voice", and nothing is bound.
+- **Draining.** After a successful bind, the session sets `forgeBoundaryRequested`:
+  - any further tool call in that window that would create Forge effects is refused (the VC2 fence also refuses it);
+  - the session requests no further response after the acknowledgement;
+  - when the acknowledgement response completes, it triggers rollover through the existing drain, settle and successor path.
+- **Disconnect, stop or lock during the acknowledgement:** this ends the session through the existing paths. Pending and binding stay durable but are only consumed by a later authorised Forge window, or cleared by stop or fallback.
+
+**Fallback message (answer 3 and the reason).**
+- The successor holds its own `VoiceWindowGrant.ForgeFallback` reason in memory.
+- Its instructions include one line mapped from the reason code, for example "Forge practice couldn't start because the programme is paused."
+- That line isn't persisted, and no pending instruction is resurrected.
+
+**Pending response contract.** `{ "status": "forge_admission_pending", "programme": "<label>", "topic": "<topic>" }`. The acknowledgement must not claim a drill has started.
+
+**Tests (added to those above).**
+- **Explicit phrase (VC1):** `forge = true` on ordinary speech, and forged, old, restricted or cross-session utterances.
+- **Races committed first:** newer speech, lock, handoff or privacy change.
+- **Pending lifecycle:**
+  - supersede by a newer explicit start;
+  - newer ordinary speech before activation;
+  - stop while pending only;
+  - replay after stop, fallback, delete or disable;
+  - disable then re-enable with no resurrection;
+  - duplicate and cross-host consumption;
+  - consumption after restart.
+- **Forge fence (VC2):**
+  - same-batch start followed by answer or generate (refused in the old window);
+  - a programme change after admission refusing an answer;
+  - private or locked conversations;
+  - handoff;
+  - frozen attribution has no pending fields.
+- **Boundary:** continuous versus one-shot connections, and stop, disconnect or lock during the acknowledgement.
+- **Fallback:** the reason line appears once.
+- Fixture sockets only, with no paid calls.
