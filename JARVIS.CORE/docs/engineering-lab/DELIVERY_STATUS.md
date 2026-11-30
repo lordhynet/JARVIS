@@ -12,7 +12,7 @@ Required by addendum v1.2 §24. Each stage is tracked separately: implemented, t
 | 1d canvas, local ink store, sync | — | no | — | — | — | — | Next. Owner ink stored as its own layer (supplement §7). |
 
 **Blocked gates**, from supplement §5 and §9:
-- executable grading: no approved sandbox. The reviewer recommends a controlled VM or microVM worker outside Core (supplement �5); this awaits owner confirmation, then an ADR and infrastructure decision;
+- executable grading: no approved sandbox. The reviewer recommends a controlled VM or microVM worker outside Core (supplement section 5); this awaits owner confirmation, then an ADR and infrastructure decision;
 - real source fetch (V12-06): owner approved the fetcher (30 November 2026); still needs the threat-model review, then one SRE-book chapter is fetched first.
 
 **Costs to date:** none reported. This is **author-reported**: Lab work made no paid provider call and nothing was deployed. CI asserts no provider call only in the tests that use fixture providers.
