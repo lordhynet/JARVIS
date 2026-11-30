@@ -8,6 +8,7 @@ Baseline: `development` at `743bdab` (tree `e2cacf1`), whose exact source passed
 - **One Android app** with an audio-only mode (the companion, unchanged) and an Engineering Lab mode, selected by a switch. Business logic stays in Core (owner, 30 November 2026; workspace `AGENTS.md` and `CLAUDE.md` updated with that wording). See [ADR 0041](../adr/0041-one-android-app-audio-and-lab-modes.md).
 - **The Lab runs alongside** the realtime voice and Forge caller line and doesn't replace it. It doesn't replace or reschedule the Forge programme (1 December 2026 – 18 August 2027) or the existing interview programme. It may become a Forge activity and an evidence source.
 - **Personal only:** family, student, pilot, research, consent, public and commercial surfaces stay deferred. **No tables or endpoints for them are scaffolded.**
+- **Phone Lab layout: undecided** (owner, 30 November 2026). Build tablet-first; keep Core device-type neutral; the phone shows only the switch and a placeholder until decided.
 - **Budgets unchanged:** development £10/month; production £100 target, with more than £100 needing explicit owner approval and £200 the maximum. Lab paid analysis is bounded by this global policy; there's no Lab sub-ledger.
 
 ## 2. Actual repository (not the addendum's illustrative names)

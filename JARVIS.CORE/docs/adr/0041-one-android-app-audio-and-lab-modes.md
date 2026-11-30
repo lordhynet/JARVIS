@@ -15,5 +15,5 @@ The Android app (`uk.jarvis.mobile`) is the audio-only companion. The Engineerin
 ## Consequences
 - Audio-only regression tests must pass unchanged in every Lab slice.
 - The app gains a Lab route allowlist and generated Lab contracts once the Core endpoints exist.
-- The tablet layout is landscape-first and responsive; the phone's Lab layout is a reduced view (open question for the owner: read-only canvas, or recall and defence only).
+- The tablet layout is landscape-first and responsive. **Phone Lab layout: owner undecided (30 November 2026).** Phases 1–3 target the tablet first; the phone keeps the mode switch, and its Lab view stays a minimal placeholder that adds no capability, until the owner chooses (read-only canvas, recall and defence only, or something else). Nothing in Core may assume either answer: Lab endpoints are device-type neutral under ADR 0042.
 - Supersedes the unmerged earlier native-tablet ADR proposal (draft "ADR0040"), which the reviewer didn't accept.
