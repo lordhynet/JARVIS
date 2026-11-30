@@ -10,7 +10,10 @@ public sealed class TrainingService(IRuntimeStore store, ISessionReader sessions
 {
     private static string Hash(object value) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value)));
 
-    public async Task<TrainingAttempt> SubmitAsync(SubmitTrainingAnswerRequest request, CancellationToken ct)
+    // A validated answer submission, ready to apply inside whichever canonical write runs it.
+    internal sealed record PreparedSubmit(SubmitTrainingAnswerRequest Request, TrainingQuestion Question, string Text, string Fingerprint);
+
+    internal static PreparedSubmit Prepare(SubmitTrainingAnswerRequest request)
     {
         Guard.Require(request.RequestId != Guid.Empty && request.SessionId != Guid.Empty, 400, "RequestId and SessionId are required.");
         Guard.Require(Enum.IsDefined(request.Mode), 400, "Unknown training mode.");
@@ -21,50 +24,62 @@ public sealed class TrainingService(IRuntimeStore store, ISessionReader sessions
         Guard.Require(question.Version == request.QuestionVersion, 409, "Question version changed. Reload the question.");
         var text = request.Skipped ? "" : Guard.Text(request.Text, "Answer", 20000);
         Guard.Require(!request.Skipped || string.IsNullOrWhiteSpace(request.Text), 400, "A skipped attempt cannot include an answer.");
-        var session = await sessions.GetAsync(request.SessionId, ct);
-        Guard.Require(session is not null, 404, "Session not found.");
         var fingerprint = Hash(new { request.SessionId, question.Id, question.Version, request.Mode, text, request.Skipped });
         if (request.DrillId.HasValue) fingerprint = Hash(new { request.SessionId, question.Id, question.Version, request.Mode, text, request.Skipped, request.DrillId, request.StepIndex });
-        return await store.UpdateAsync(state =>
-        {
-            if (Replay(state, request.RequestId, "submit", request.RequestId, fingerprint) is { } replay) return replay;
-            Guard.Require(!state.RetiredSessions.Contains(request.SessionId), 409, "This session was retired by retention.");
-            TrainingDrill? drill = null;
-            if (request.DrillId is Guid drillId)
-            {
-                Guard.Require(session.Status == SessionStatus.Active, 409, "Resume the session before submitting another guided stage.");
-                Guard.Require(state.TrainingDrills.TryGetValue(drillId, out drill) && drill.Status == "Active" && drill.SessionId == request.SessionId && drill.Mode == request.Mode,
-                    409, "Guided drill changed, was cancelled, or belongs to another session.");
-                Guard.Require(request.StepIndex == drill.AttemptIds.Count && drill.AttemptIds.Count < drill.Steps.Count, 409, "Drill step changed. Reload before saving.");
-                var step = drill.Steps[drill.AttemptIds.Count];
-                Guard.Require(step.QuestionId == question.Id && step.QuestionVersion == question.Version, 409, "Question does not match the current drill step.");
-            }
-            Guard.Require(state.TrainingAttempts.Count < 10000, 409, "Training history is full. Additional attempts are unavailable in this personal test build.");
-            var now = clock.GetUtcNow();
-            if (!state.Learning.TryGetValue(question.Id, out var card))
-            {
-                card = new(question.Id, question.Domain, question.Prompt, question.Reference, 0, 5, now, now);
-                // Skipping a previously unseen question must not add a due card or reduce mastery.
-                if (!request.Skipped) state.Learning.Add(card.Id, card);
-            }
-            if (!request.Skipped)
-            {
-                Guard.Require(card.Domain == question.Domain && card.Prompt == question.Prompt, 409, "Question card conflicts with existing content.");
-                if (state.TrainingBaselines.TryAdd(question.Id, card))
-                    state.TrainingBaselineReviews[question.Id] = state.Reviews.Values.Where(x => x.Event.LearningItemId == question.Id).Select(x => x.RequestId).ToHashSet();
-            }
-            var sequence = state.NextTrainingSequence;
-            state.NextTrainingSequence = checked(sequence + 1);
-            var attempt = new TrainingAttempt(request.RequestId, request.SessionId, question.Id, question.Version, request.Mode,
-                sequence, 1, request.Skipped, now, request.Skipped ? [] : [new(1, text, "text_only", now)], [], DrillId: request.DrillId, StepIndex: request.StepIndex);
-            state.TrainingAttempts.Add(attempt.Id, attempt);
-            state.TrainingOperations.Add(request.RequestId, new("submit", attempt.Id, fingerprint));
-            if (drill is not null) state.TrainingDrills[drill.Id] = drill with { Revision = drill.Revision + 1,
-                AttemptIds = [..drill.AttemptIds, attempt.Id], Status = drill.AttemptIds.Count + 1 == drill.Steps.Count ? "Completed" : "Active" };
-            return attempt;
-        }, ct);
+        return new(request, question, text, fingerprint);
     }
 
+    public async Task<TrainingAttempt> SubmitAsync(SubmitTrainingAnswerRequest request, CancellationToken ct)
+    {
+        var prepared = Prepare(request);
+        var session = await sessions.GetAsync(request.SessionId, ct);
+        Guard.Require(session is not null, 404, "Session not found.");
+        return await store.UpdateAsync(state => Apply(state, prepared, session!.Status, clock.GetUtcNow(), forge: false), ct);
+    }
+
+    // The canonical answer write, shared by the ordinary path and the fenced Forge path (VC2). A Forge drill continues only
+    // through the Forge path (forge: true), which runs this inside its composite transaction after the Forge fences; the
+    // ordinary path refuses it, so no caller can continue Forge work outside those fences.
+    internal static TrainingAttempt Apply(RuntimeState state, PreparedSubmit prepared, SessionStatus sessionStatus, DateTimeOffset now, bool forge)
+    {
+        var request = prepared.Request; var question = prepared.Question; var text = prepared.Text; var fingerprint = prepared.Fingerprint;
+        if (Replay(state, request.RequestId, "submit", request.RequestId, fingerprint) is { } replay) return replay;
+        Guard.Require(!state.RetiredSessions.Contains(request.SessionId), 409, "This session was retired by retention.");
+        TrainingDrill? drill = null;
+        if (request.DrillId is Guid drillId)
+        {
+            Guard.Require(sessionStatus == SessionStatus.Active, 409, "Resume the session before submitting another guided stage.");
+            Guard.Require(state.TrainingDrills.TryGetValue(drillId, out drill) && drill.Status == "Active" && drill.SessionId == request.SessionId && drill.Mode == request.Mode,
+                409, "Guided drill changed, was cancelled, or belongs to another session.");
+            Guard.Require(forge || drill!.Forge is null, 409, "This Forge practice can only continue from the live Forge voice session.");
+            Guard.Require(request.StepIndex == drill!.AttemptIds.Count && drill.AttemptIds.Count < drill.Steps.Count, 409, "Drill step changed. Reload before saving.");
+            var step = drill.Steps[drill.AttemptIds.Count];
+            Guard.Require(step.QuestionId == question.Id && step.QuestionVersion == question.Version, 409, "Question does not match the current drill step.");
+        }
+        Guard.Require(!forge || drill?.Forge is not null, 409, "This is not a Forge practice drill.");
+        Guard.Require(state.TrainingAttempts.Count < 10000, 409, "Training history is full. Additional attempts are unavailable in this personal test build.");
+        if (!state.Learning.TryGetValue(question.Id, out var card))
+        {
+            card = new(question.Id, question.Domain, question.Prompt, question.Reference, 0, 5, now, now);
+            // Skipping a previously unseen question must not add a due card or reduce mastery.
+            if (!request.Skipped) state.Learning.Add(card.Id, card);
+        }
+        if (!request.Skipped)
+        {
+            Guard.Require(card.Domain == question.Domain && card.Prompt == question.Prompt, 409, "Question card conflicts with existing content.");
+            if (state.TrainingBaselines.TryAdd(question.Id, card))
+                state.TrainingBaselineReviews[question.Id] = state.Reviews.Values.Where(x => x.Event.LearningItemId == question.Id).Select(x => x.RequestId).ToHashSet();
+        }
+        var sequence = state.NextTrainingSequence;
+        state.NextTrainingSequence = checked(sequence + 1);
+        var attempt = new TrainingAttempt(request.RequestId, request.SessionId, question.Id, question.Version, request.Mode,
+            sequence, 1, request.Skipped, now, request.Skipped ? [] : [new(1, text, "text_only", now)], [], DrillId: request.DrillId, StepIndex: request.StepIndex);
+        state.TrainingAttempts.Add(attempt.Id, attempt);
+        state.TrainingOperations.Add(request.RequestId, new("submit", attempt.Id, fingerprint));
+        if (drill is not null) state.TrainingDrills[drill.Id] = drill with { Revision = drill.Revision + 1,
+            AttemptIds = [..drill.AttemptIds, attempt.Id], Status = drill.AttemptIds.Count + 1 == drill.Steps.Count ? "Completed" : "Active" };
+        return attempt;
+    }
     public Task<TrainingAttempt> AssessAsync(Guid id, SelfAssessmentRequest request, CancellationToken ct)
         => AssessCoreAsync(id, request, "self", ct);
     public Task<TrainingAttempt> AssessAiAsync(Guid id, SelfAssessmentRequest request, string model, CancellationToken ct)
