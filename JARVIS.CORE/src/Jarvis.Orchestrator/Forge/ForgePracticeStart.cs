@@ -102,6 +102,66 @@ public sealed partial class ForgePracticeStart(ICoreTransaction transaction, IFo
 
     public const string Ended = "forge_request_ended";
 
+    // Atomic consumption (VC3, R3, R4). Run in the Forge-attributed successor window: in ONE composite transaction it proves the
+    // pending request is still continuous (capture, lease, immediate successor window, age, current conversation authority and
+    // availability), that the current window's frozen attribution equals the binding and the pending request, and that the
+    // programme is current. It then creates the drill with ID = the pending operation ID from the STORED mode and topic, tagged
+    // with the Forge programme, removes the pending start (consumed, not ended) and makes the binding active. The model's
+    // arguments are never used. A duplicate call replays the same drill. A continuity failure commits the invalidation (the
+    // request ends) and only then refuses. No paid work is reserved here; the window was already admitted.
+    public async Task<TrainingDrill> ConsumeAsync(ForgeVoiceContext context, Guid reservationId, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        Guard.Require(context.Continuous, 409, "Forge practice needs continuous voice.");
+        var session = context.Lease.SessionId;
+        var outcome = await transaction.ExecuteAsync<(TrainingDrill? Drill, DomainException? Refused)>(async writes =>
+        {
+            var s = writes.Runtime;
+            Guard.Require(s.ForgeRealtimeBindings.TryGetValue(session, out var binding), 409, "Forge practice isn't starting in this conversation.");
+            // Replay after consumption: the binding is active and its Forge drill exists.
+            if (binding.PendingOperationId is null)
+            {
+                var consumed = s.TrainingDrills.Values.Where(d => d.SessionId == session && d.Forge is { } f && f.ProgrammeId == binding.ProgrammeId &&
+                    f.ConfigurationVersion == binding.ConfigurationVersion).OrderByDescending(d => d.CreatedAt).FirstOrDefault();
+                Guard.Require(consumed is not null, 409, "Forge practice isn't starting in this conversation.");
+                return (consumed, null);
+            }
+            Guard.Require(s.ForgePendingStarts.TryGetValue(session, out var pending) && pending.OperationId == binding.PendingOperationId, 409,
+                "Forge practice isn't starting in this conversation.");
+            // The current window is the admitted Forge window of this conversation, frozen to the same programme and configuration.
+            Guard.Require(s.UsageReservations.TryGetValue(reservationId, out var reservation) && reservation.RunId == session &&
+                reservation.Programme == UsageProgrammes.Forge && s.ForgeWindowAttributions.TryGetValue(reservationId, out var frozen) &&
+                frozen.SessionId == session && frozen.ProgrammeId == binding.ProgrammeId && frozen.OwnerScope == binding.OwnerScope &&
+                frozen.ConfigurationVersion == binding.ConfigurationVersion && pending.ProgrammeId == binding.ProgrammeId &&
+                pending.ConfigurationVersion == binding.ConfigurationVersion, 409, "This window isn't the admitted Forge window.",
+                ForgeRealtimeAdmission.WindowMismatch);
+            try
+            {
+                await ForgeRealtimeAdmission.RequireContinuityAsync(writes, feature.Snapshot, binding,
+                    new ForgeWindowContext(context.Lease, context.Window, clock.GetUtcNow()));
+            }
+            catch (DomainException lost) when (lost.Code == ForgeRealtimeAdmission.ContinuityLost)
+            {
+                await ForgeRealtimeAdmission.InvalidateAsync(writes, binding);
+                return (null, lost);
+            }
+            var programme = await ForgeRealtimeAdmission.RequireCurrentAsync(writes, feature, binding);
+            Guard.Require(!Recordings.RecordedPracticePrivacy.PrivateSession(s, session), 403,
+                "This private interview conversation only supports its selected coaching activity.");
+            if (s.TrainingDrills.TryGetValue(pending.OperationId, out var existing)) return (existing, null);
+            Guard.Require(!s.TrainingDrills.Values.Any(d => d.SessionId == session && d.Status == "Active"), 409,
+                "A different practice is active. Ask whether to stop it before starting Forge practice.");
+            var drill = TrainingDrillService.Create(s, new StartTrainingDrillRequest(pending.OperationId, session, pending.Mode, Topic: pending.Topic),
+                clock.GetUtcNow()) with { Forge = new TrainingDrillForge(programme.Id, programme.OwnerScope, programme.ConfigurationVersion) };
+            s.TrainingDrills.Add(drill.Id, drill);
+            s.ForgePendingStarts.Remove(session);   // consumed: not an ended request
+            s.ForgeRealtimeBindings[session] = binding with { PendingOperationId = null };
+            return (drill, null);
+        }, ct);
+        if (outcome.Refused is { } refused) throw new DomainException(refused.StatusCode, refused.Message, refused.Code);
+        return outcome.Drill!;
+    }
+
     // Removes an unconsumed pending start and remembers its operation as ended for that conversation: one identifier per
     // conversation (the latest ended request), never text or history. Since a request must be the latest captured turn, only the
     // most recent request can ever be repeated, so one identifier suffices. Cleared with the conversation on retirement.
