@@ -370,3 +370,26 @@ For an **active** binding (its pending start already consumed, so a Forge drill 
 - **A late invalidation of P racing a newer valid start Q:** Q survives.
 - **An active Forge drill after a reconnect on the same host and generation:** it continues, with effects fenced by VC2. After a generation change it requires a fresh start.
 - **An uninterrupted immediate successor** consumes once; a duplicate replays read-only; ordinary and interview voice stay ordinary; all budget checks stay shared.
+
+### Caller revision R5: the availability generation never certifies an unknown history (responds to the R4 residual)
+This replaces R4's "increments … whenever the effective `Forge:Enabled` value differs from the last observed value".
+
+- **Every reload invalidates.** `ForgeSettings` increments its availability generation on **every** configuration reload callback, whatever the resulting value. A disable then re-enable coalesced into one reload therefore changes the generation, and the old pending-owned **and** active bindings fail the before-admission, activation and dispatch continuity checks. Only authority metadata is invalidated; programme configuration and accounting are kept.
+- **Supported change paths are observable ones only:**
+  - a reloadable configuration source that publishes the root reload token (any reload increments the generation);
+  - a process restart (a new host instance).
+- **Non-notifying writes fail closed:**
+  - **No production writer:** no production code writes `Forge:Enabled` at runtime. An architecture test asserts this; in-memory configuration indexer writes are test-only.
+  - **Defence in depth:** `ForgeSettings` also increments the generation whenever any read observes a value different from the previous read. A non-notifying toggle that goes unobserved isn't a supported path; the architecture test keeps it out of production.
+- **Implementation realization (from the review):**
+  - Compare-and-clear checks against the full current binding identity, including the host-qualified generation.
+  - Where the plan promises a persistent invalidation alongside a refusal, the transaction **commits the cleanup and returns a refused outcome**. The caller then raises the refusal outside the transaction, so the removal isn't rolled back.
+  - The existing global-refusal rollback and conservative-hold contracts are unchanged.
+- **Fixtures:**
+  - one coalesced reload after true → false → true invalidates both pending and active bindings at every check;
+  - a same-value reload invalidates;
+  - the architecture test finds no production writer of `Forge:Enabled`;
+  - a read-observed in-memory toggle increments the generation;
+  - committed cleanup plus refusal persists the removal;
+  - a fresh explicit request after the new snapshot passes normal admission;
+  - with no reload, an uninterrupted request consumes once.
