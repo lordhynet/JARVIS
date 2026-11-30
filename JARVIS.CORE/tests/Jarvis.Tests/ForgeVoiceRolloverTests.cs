@@ -1,3 +1,4 @@
+using System.Net.WebSockets;
 using System.Text.Json;
 using Jarvis.Api;
 using Jarvis.Api.Voice;
@@ -12,19 +13,50 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Jarvis.Tests;
 
-// The live boundary: "Forge practice" in an ordinary continuous window records the pending request, the next completed
-// response (the acknowledgement) ends the window through the existing rollover, and the successor window is reserved as Forge
-// with instructions to consume the request. Fixture provider sockets and test-only settings; no paid call, no live configuration.
+// The live boundary on the real gateway and session, with fixture provider sockets and test-only settings (no paid call, no live
+// configuration): "Forge practice" in an ordinary continuous window records the pending request; the next completed response
+// (the acknowledgement) ends the window; the successor is reserved as Forge and Core itself starts the drill and asks the first
+// question. Adversaries: an ordinary start in the same batch, a tool call inside the acknowledgement, and a spoken stop in the
+// Forge window rolling over to an ordinary successor (VCALL1, VCALL3).
 public sealed partial class RealtimeProtocolTests
 {
-    [Fact]
-    public async Task Forge_practice_request_rolls_the_window_over_to_a_Forge_successor_after_the_acknowledgement()
+    private sealed record ForgeRollover(IRuntimeStore Store, Guid Session, WebSocket Client, CancellationToken Ct)
     {
-        using var factory = new ProviderFactory(_ => throw new InvalidOperationException("No HTTP provider call expected."));
-        var first = new ProviderSocket { ToolScenario = true, ForgeStart = true };
-        var second = new ProviderSocket();
-        var providers = new WindowProviders(first, second);
-        using var host = factory.WithWebHostBuilder(b =>
+        public Task<string?[]> Labels() => Store.ReadAsync(s => s.UsageReservations.Values.OrderBy(r => r.At).Select(r => r.Programme).ToArray(), Ct);
+        public Task<(bool Pending, bool Bound, int Drills, int ForgeDrills, int Active)> State() => Store.ReadAsync(s => (
+            s.ForgePendingStarts.ContainsKey(Session), s.ForgeRealtimeBindings.ContainsKey(Session),
+            s.TrainingDrills.Values.Count(d => d.SessionId == Session), s.TrainingDrills.Values.Count(d => d.SessionId == Session && d.Forge is not null),
+            s.TrainingDrills.Values.Count(d => d.SessionId == Session && d.Status == "Active")), Ct);
+        public async Task<JsonElement> RenewedReady()
+        {
+            var seen = new List<string>();
+            while (true)
+            {
+                var type = (await RealtimeGateway.ReadAsync(Client, 4096, Ct)).GetProperty("type").GetString()!;
+                seen.Add(type);
+                if (type == "window_renewing") break;
+                Assert.True(seen.Count < 40, string.Join(",", seen));
+            }
+            var ready = await RealtimeGateway.ReadAsync(Client, 4096, Ct);
+            Assert.Equal("ready", ready.GetProperty("type").GetString());
+            return ready;
+        }
+        // Core starts the drill when the Forge successor becomes ready; wait (bounded by the test timeout) for that committed state.
+        public async Task Until(Func<RuntimeState, bool> condition)
+        {
+            while (!await Store.ReadAsync(condition, Ct)) await Task.Delay(20, Ct);
+        }
+    }
+
+    private sealed class Disposables(params IDisposable[] items) : IDisposable
+    {
+        public void Dispose() { foreach (var item in items) item.Dispose(); }
+    }
+
+    private static async Task<(ForgeRollover Run, IDisposable Owned)> StartForgeRollover(ProviderFactory factory, params ProviderSocket[] sockets)
+    {
+        var providers = new WindowProviders(sockets);
+        var host = factory.WithWebHostBuilder(b =>
         {
             b.UseSetting("Forge:Enabled", "true");
             b.UseSetting(ConfigKeys.ForgeMonthlyAllowanceGbp, "5");
@@ -32,7 +64,7 @@ public sealed partial class RealtimeProtocolTests
             b.UseSetting(ConfigKeys.DailyLimitUsd, "3");
             b.ConfigureServices(s => s.AddSingleton<IRealtimeConnectionFactory>(providers));
         });
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = timeout.Token;
         var devices = host.Services.GetRequiredService<DeviceService>();
         await devices.RegisterAsync(new("forge-phone", "Fixture phone", DeviceKind.AndroidCompanion, new(true, true, true, false, [])), ct);
@@ -40,39 +72,74 @@ public sealed partial class RealtimeProtocolTests
         await host.Services.GetRequiredService<ISessionStore>().AddAsync(new(id, ActivityType.General, "Forge fixture", SessionStatus.Active, "forge-phone", null, now, now, []), ct);
         await host.Services.GetRequiredService<ForgeProgrammeService>().CreateAsync(new(Guid.NewGuid(),
             ForgeCalendar.DefaultStart.ToString("yyyy-MM-dd"), ForgeCalendar.DefaultGraduation.ToString("yyyy-MM-dd"), ForgeCalendar.DefaultTimeZone), ct);
-        var store = host.Services.GetRequiredService<IRuntimeStore>();
         var ticket = await host.Services.GetRequiredService<AudioOwnership>().StartAsync(new(id, "forge-phone", true), ct);
-        using var socket = await host.Server.CreateWebSocketClient().ConnectAsync(new("ws://localhost/voice-stream"), ct);
+        var socket = await host.Server.CreateWebSocketClient().ConnectAsync(new("ws://localhost/voice-stream"), ct);
         await Send(socket, new { type = "authenticate", ticket = ticket.Ticket, continuous = true }, ct);
         Assert.Equal("ready", (await RealtimeGateway.ReadAsync(socket, 4096, ct)).GetProperty("type").GetString());
+        return (new ForgeRollover(host.Services.GetRequiredService<IRuntimeStore>(), id, socket, ct), new Disposables(socket, timeout, host));
+    }
 
-        var requested = await first.ToolOutputs.Reader.ReadAsync(ct);
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]    // VCALL1: an ordinary start in the same batch as the Forge request
+    [InlineData(false, true)]    // VCALL1: a tool call inside the acknowledgement
+    public async Task Forge_practice_rolls_over_after_the_acknowledgement_and_Core_starts_the_Forge_drill(bool sameBatch, bool ackCallsTool)
+    {
+        using var factory = new ProviderFactory(_ => throw new InvalidOperationException("No HTTP provider call expected."));
+        var first = new ProviderSocket { ToolScenario = true, ForgeStart = true, SameBatchOrdinary = sameBatch, AckCallsTool = ackCallsTool };
+        var second = new ProviderSocket { StopScenario = true };
+        var (run, owned) = await StartForgeRollover(factory, first, second);
+        using var _ = owned;
+
+        var requested = await first.ToolOutputs.Reader.ReadAsync(run.Ct);
         Assert.True(requested.GetProperty("ok").GetBoolean(), requested.ToString());
         Assert.Equal("forge_admission_pending", requested.GetProperty("result").GetProperty("status").GetString());
-
-        // The acknowledgement completes, then the window rolls over without any expiry.
-        var seen = new List<string>();
-        while (true)
+        if (sameBatch)
         {
-            var type = (await RealtimeGateway.ReadAsync(socket, 4096, ct)).GetProperty("type").GetString()!;
-            seen.Add(type);
-            if (type == "window_renewing") break;
-            Assert.True(seen.Count < 20, string.Join(",", seen));
+            var ordinary = await first.ToolOutputs.Reader.ReadAsync(run.Ct);
+            Assert.False(ordinary.GetProperty("ok").GetBoolean(), ordinary.ToString());   // refused while draining; nothing written
         }
-        var nextReady = await RealtimeGateway.ReadAsync(socket, 4096, ct);
-        Assert.Equal("ready", nextReady.GetProperty("type").GetString());
-        Assert.Equal(2, nextReady.GetProperty("window").GetInt32());
 
-        // The successor is admitted as Forge and told to consume the pending request; the first window was ordinary.
-        var reservations = await store.ReadAsync(s => s.UsageReservations.Values.OrderBy(r => r.At).Select(r => r.Programme).ToArray(), ct);
-        Assert.Equal(2, reservations.Length);
-        Assert.Null(reservations[0]);
-        Assert.Equal(UsageProgrammes.Forge, reservations[1]);
-        Assert.True(await store.ReadAsync(s => s.ForgePendingStarts.ContainsKey(id), ct));
-        var configure = second.Sent.First(x => x.GetProperty("type").ValueEquals("session.update"));
-        Assert.Contains("Forge practice request is pending", configure.GetProperty("session").GetProperty("instructions").GetString());
-        Assert.Equal(0, await store.ReadAsync(s => s.TrainingDrills.Count, ct));   // nothing started before the successor consumes
+        var next = await run.RenewedReady();
+        Assert.Equal(2, next.GetProperty("window").GetInt32());
+        // The acknowledgement was the last response of window 1, and none of its tool calls ran.
+        Assert.Equal(2, first.ResponseCreates);
+        Assert.False(first.ToolOutputs.Reader.TryRead(out var extra), extra.ToString());
 
-        await Send(socket, new { type = "stop" }, ct);
+        // The successor is admitted as Forge; Core consumed the request into exactly one Forge drill and asked the question.
+        await run.Until(s => s.TrainingDrills.Values.Any(d => d.SessionId == run.Session));
+        Assert.Equal(new string?[] { null, UsageProgrammes.Forge }, await run.Labels());
+        Assert.Equal((false, true, 1, 1, 1), await run.State());
+        lock (second.SystemNotes) Assert.Contains(second.SystemNotes, n => n.StartsWith("Forge practice has started", StringComparison.Ordinal));
+
+        await Send(run.Client, new { type = "stop" }, run.Ct);
+    }
+
+    // VCALL3: a spoken stop in the Forge window clears the binding, cancels the drill, and after its acknowledgement rolls over to
+    // an ordinary successor; the Forge window keeps its frozen label and nothing restarts automatically.
+    [Fact]
+    public async Task Stopping_in_the_Forge_window_rolls_over_to_an_ordinary_successor()
+    {
+        using var factory = new ProviderFactory(_ => throw new InvalidOperationException("No HTTP provider call expected."));
+        var first = new ProviderSocket { ToolScenario = true, ForgeStart = true };
+        var second = new ProviderSocket { StopScenario = true };
+        var third = new ProviderSocket { StopScenario = true };
+        var (run, owned) = await StartForgeRollover(factory, first, second, third);
+        using var _ = owned;
+        Assert.True((await first.ToolOutputs.Reader.ReadAsync(run.Ct)).GetProperty("ok").GetBoolean());
+        Assert.Equal(2, (await run.RenewedReady()).GetProperty("window").GetInt32());
+        await run.Until(s => s.TrainingDrills.Values.Any(d => d.SessionId == run.Session));
+
+        second.Say("Stop practice.", "user-stop");
+        var stopped = await second.ToolOutputs.Reader.ReadAsync(run.Ct);
+        Assert.True(stopped.GetProperty("ok").GetBoolean(), stopped.ToString());
+        Assert.Equal("forge_practice_stopped", stopped.GetProperty("result").GetProperty("status").GetString());
+
+        Assert.Equal(3, (await run.RenewedReady()).GetProperty("window").GetInt32());
+        Assert.Equal(new string?[] { null, UsageProgrammes.Forge, null }, await run.Labels());
+        Assert.Equal((false, false, 1, 1, 0), await run.State());   // binding gone, drill cancelled, no restart
+        Assert.Equal(0, third.ResponseCreates);                      // the ordinary successor doesn't start anything by itself
+
+        await Send(run.Client, new { type = "stop" }, run.Ct);
     }
 }
