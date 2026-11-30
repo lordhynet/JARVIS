@@ -35,7 +35,8 @@ fun ModeSwitch(mode: AppMode, onChange: (AppMode) -> Unit) {
 
 /** Lab mode's first screen: whether Core lets this device use the Lab. No notebook content exists in the app yet. */
 @Composable
-fun LabPanel(status: LabStatus?, voiceActive: Boolean, retry: () -> Unit) {
+fun LabPanel(status: LabStatus?, voiceActive: Boolean, retry: () -> Unit,
+    explanations: List<LabExplanation> = emptyList(), explanationNotice: String = "", audioBusy: Boolean = voiceActive) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Engineering Lab", color = JarvisColors.Text, fontSize = 22.sp)
         val (message, color) = when (status) {
@@ -49,5 +50,8 @@ fun LabPanel(status: LabStatus?, voiceActive: Boolean, retry: () -> Unit) {
         if (voiceActive) Text("Voice keeps running. Switch back to Audio-only to control it.", color = JarvisColors.Muted, fontSize = 13.sp)
         if (status != null && status != LabStatus.Checking && status != LabStatus.Granted)
             OutlinedButton(onClick = retry, Modifier.heightIn(min = 48.dp)) { Text("Check again", color = JarvisColors.Text) }
+        if (explanationNotice.isNotBlank()) Text(explanationNotice, color = JarvisColors.Amber)
+        if (explanations.isNotEmpty() && status in setOf(LabStatus.Granted, LabStatus.Unreachable))
+            LabExplanations(explanations, audioBusy)
     }
 }

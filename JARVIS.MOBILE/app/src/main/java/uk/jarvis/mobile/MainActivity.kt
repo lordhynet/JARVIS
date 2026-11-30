@@ -172,7 +172,11 @@ private fun VoiceCompanion(model: JarvisViewModel, start: (Boolean) -> Unit, ena
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             // One app, two modes (ADR 0041). Shown once connected; the switch is presentation only.
             if (state.connected && !state.pairingOffered) ModeSwitch(state.mode, model::setMode)
-            if (LabModePolicy.showLab(state.connected, state.mode, state.pairingOffered, recordingActive)) { LabPanel(state.lab, voice.active, model::checkLab); return@Column }
+            if (LabModePolicy.showLab(state.connected, state.mode, state.pairingOffered, recordingActive)) {
+                LabPanel(state.lab, voice.active, model::checkLab, state.labExplanations, state.labExplanationNotice,
+                    audioBusy = !LabExplanationTimeline.narrationAvailable(voice.active, voice.wakeListening, recordingActive))
+                return@Column
+            }
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = JarvisColors.Mint, trackColor = JarvisColors.Line)
             if (state.notice.isNotBlank()) Text(state.notice, color = JarvisColors.Amber, fontSize = 14.sp)
             if (state.connected && !recordingActive) {

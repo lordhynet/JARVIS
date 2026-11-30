@@ -29,6 +29,8 @@ public static class LabEndpoints
         var group = app.MapGroup(Prefix).WithTags("Engineering Lab").RequireAuthorization(CorePolicies.LabDevice);
         group.MapGet("/access", (HttpContext context) =>
             new LabAccessView(true, context.User.HasClaim("jarvis_actor", "owner") ? "owner" : "device"));
+        // Public authored examples only. This does not read a notebook, generate paid content or record a learning attempt.
+        group.MapGet("/explanations", () => LabExplanationCatalog.Build());
         group.MapGet("/notebooks", (HttpContext context, LabNotebookService notebooks, CancellationToken ct) =>
             notebooks.ListAsync(Actor(context), ct));
         group.MapGet("/notebooks/{id:guid}", (Guid id, HttpContext context, LabNotebookService notebooks, CancellationToken ct) =>

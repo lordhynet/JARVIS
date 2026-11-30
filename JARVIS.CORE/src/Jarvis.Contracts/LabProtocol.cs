@@ -10,4 +10,5 @@ public static class LabProtocol
     public const string Locked = "locked";
     // The Lab access check route (LabEndpoints maps it under its /api/lab/v1 prefix); shared with the Android Lab allowlist.
     public const string AccessRoute = "/api/lab/v1/access";
+    public const string ExplanationsRoute = "/api/lab/v1/explanations";
 }

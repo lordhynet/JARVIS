@@ -88,4 +88,10 @@ class CoreApi(rawUrl: String, private val token: String, certificateSha256: Stri
     suspend fun <T> send(path: String, body: Any, type: Class<T>, method: String = "POST"): T = gson.fromJson(exchange(path, body, method), type)
     suspend fun labAccess(keyguardLocked: Boolean): LabAccessView =
         gson.fromJson(exchange(uk.jarvis.mobile.contracts.CoreLabProtocol.ACCESS, null, "GET", LabRoutes.lockReport(keyguardLocked)), LabAccessView::class.java)
+    suspend fun labExplanations(keyguardLocked: Boolean): List<LabExplanation> =
+        gson.fromJson<List<LabExplanation>>(exchange(uk.jarvis.mobile.contracts.CoreLabProtocol.EXPLANATIONS, null, "GET", LabRoutes.lockReport(keyguardLocked)),
+            TypeToken.getParameterized(List::class.java, LabExplanation::class.java).type).also { lessons ->
+            require(lessons.size in 1..12 && lessons.map { it.id }.distinct().size == lessons.size)
+            lessons.forEach(LabExplanation::validate)
+        }
 }
