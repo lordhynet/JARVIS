@@ -283,3 +283,42 @@ These rules replace the corresponding parts of the caller section above.
 - **Boundary:** continuous versus one-shot connections, and stop, disconnect or lock during the acknowledgement.
 - **Fallback:** the reason line appears once.
 - Fixture sockets only, with no paid calls.
+
+### Caller revision R3: pending freshness (responds to the residual VC3)
+This replaces R2's "durable across disconnect/restart" and "disable clears through the next window" rules.
+
+**A pending start is consumable only while it is provably continuous with the request that created it.** It records the context it was created under, all as identifiers:
+- the held audio lease (fence, session, device);
+- the creating window number;
+- the request utterance;
+- the Forge availability generation;
+- `CreatedAt`.
+
+**At consumption, all of these must hold in the same transaction as the drill write**, and any failure makes it inert:
+1. **Same capture.** The latest unrestricted captured user turn in the conversation is still the pending request's utterance. Newer ordinary speech makes it permanently **inert**: it's removed at the next touch, and only a fresh explicit "Forge practice" request (full VC1 checks) can start Forge again. A model repeating `forge = true` never revives it.
+2. **Same connection and lease.** The current canonical lease matches the recorded fence, session and device (unexpired). The consuming window is the **immediate successor** (creating window number plus one) on the same connection. A reconnect, restart, handoff, a new lease or fence, or a skipped window makes it inert.
+3. **Bounded age.** Consumption happens within 60 seconds of `CreatedAt` (trusted Core time).
+4. **No unobserved availability change.** `ForgeSettings`, the existing availability source, gains a process-local **availability generation**: it increments whenever its configuration reload observes `Forge:Enabled` change. The pending start records the generation and host instance it was created under, and consumption requires the same instance and generation. A disable followed by a re-enable, even with zero windows or reads in between, changes the generation, so the old pending start is inert.
+   - Restart is a new instance, so it's inert too.
+   - Cross-host consumption can't occur, because the realtime connection and its successor run on one host. A mismatched instance is refused.
+5. **Everything R2 already checks:** current availability and programme, desired binding equal to the frozen window attribution and to the pending programme and configuration, and audio and privacy authority.
+
+If continuing authority **can't be established** (any check fails, or a recorded field is missing), consumption is refused and the pending start is removed. Nothing is retried. Configuration and accounting holds are kept. There's no scheduler, history, token store or new feature-control service; the generation is a field on the existing availability class.
+
+**Stop and interruption.**
+- Stop, including during the acknowledgement or with only a pending start, removes the pending start and the binding in one transaction. A late duplicate or cross-host consume then finds nothing and creates nothing.
+- Ending audio (disconnect or lock) doesn't cancel the user's intent as data, but by rule 2 it makes the pending start unconsumable. Resuming needs a fresh explicit request.
+
+**An uninterrupted start still works:**
+1. "Forge practice X" (U1).
+2. The acknowledgement.
+3. Immediate rollover on the same lease within 60 seconds, with U1 still the latest speech and the generation unchanged.
+4. One consumption, creating drill ID = the pending operation ID. A duplicate consume replays that drill and never recreates removed work.
+
+**Fixtures** (in addition to those above):
+- disable then re-enable with zero windows or reads in between, then reconnect, restart or replay: inert, with no drill and no paid retry; a fresh explicit start follows full admission;
+- newer ordinary speech then a model repeat: inert;
+- stop then a late duplicate consume: nothing;
+- reconnect, restart or handoff: inert;
+- a skipped window or more than 60 seconds: inert;
+- an uninterrupted start consumes once, and a duplicate replays.
