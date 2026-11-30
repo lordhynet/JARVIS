@@ -119,4 +119,75 @@ public sealed class ForgePendingConsumeTests
         var state = await w.State();
         Assert.Equal((true, (Guid?)w.Pending.OperationId, false, drillsBefore), state);
     }
+
+    private static async Task<Guid> Capture(World w, string text)
+    {
+        var id = Guid.NewGuid();
+        await w.Services.GetRequiredService<ISessionStore>().UpdateAsync(w.Session, s => s with
+            { Messages = [.. s.Messages ?? [], new(id, ChatRoles.User, text, DateTimeOffset.UtcNow)] });
+        return id;
+    }
+
+    private static Task<ForgePendingStart> Request(World w, Guid utterance, long window) =>
+        w.Starts.RequestAsync(new(w.Ticket.Lease, window, true), utterance, TrainingMode.RapidDrill, LearningDomain.SystemDesign);
+
+    // CC1: after consumption, repeating the same original utterance is inert: no pending start, no refreshed continuity, the
+    // active binding is untouched, no extra drill, and the next window is still admitted as Forge.
+    [Fact]
+    public async Task Replaying_a_consumed_request_is_inert()
+    {
+        using var root = Root();
+        var w = await Build(root);
+        var drill = await w.Consume((await w.Window()).Id);
+        var before = await w.Store.ReadAsync(s => (s.ForgeRealtimeBindings[w.Session], s.UsageReservations.Count, s.ForgePendingStarts.ContainsKey(w.Session)));
+
+        var replay = await Assert.ThrowsAsync<DomainException>(() => Request(w, w.Pending.UtteranceId, 7));
+        Assert.Equal(ForgePracticeStart.Consumed, replay.Code);
+        Assert.Equal(before, await w.Store.ReadAsync(s => (s.ForgeRealtimeBindings[w.Session], s.UsageReservations.Count, s.ForgePendingStarts.ContainsKey(w.Session))));
+        Assert.Equal(1, (await w.State()).Drills);
+        Assert.Equal(drill.Id, (await w.Store.ReadAsync(s => s.TrainingDrills.Values.Single(d => d.SessionId == w.Session))).Id);
+        Assert.Equal(UsageProgrammes.Forge, (await w.Window(Creating + 2)).Programme);
+    }
+
+    // CC2: a missing pending record at consumption is unprovable continuity: the invalidation commits (the known operation ends)
+    // and only then refuses; the frozen window accounting is unchanged; the unchanged utterance stays inert and a fresh one starts.
+    [Fact]
+    public async Task A_missing_pending_record_at_consumption_ends_the_known_request()
+    {
+        using var root = Root();
+        var w = await Build(root);
+        var window = await w.Window();
+        await w.Store.UpdateAsync(s => s.ForgePendingStarts.Remove(w.Session));
+        var accounting = await w.Store.ReadAsync(s => (s.UsageReservations[window.Id], s.ProviderAttempts[window.Id].Outcome));
+
+        var error = await Assert.ThrowsAsync<DomainException>(() => w.Consume(window.Id));
+        Assert.Equal(ForgeRealtimeAdmission.ContinuityLost, error.Code);
+        Assert.False(await w.Store.ReadAsync(s => s.ForgeRealtimeBindings.ContainsKey(w.Session)));
+        Assert.Equal(w.Pending.OperationId, await w.Store.ReadAsync(s => s.ForgeEndedStarts[w.Session]));
+        Assert.Equal(accounting, await w.Store.ReadAsync(s => (s.UsageReservations[window.Id], s.ProviderAttempts[window.Id].Outcome)));
+        Assert.Equal(0, (await w.State()).Drills);
+
+        Assert.Equal(ForgePracticeStart.Ended, (await Assert.ThrowsAsync<DomainException>(() => Request(w, w.Pending.UtteranceId, 7))).Code);
+        var fresh = await Request(w, await Capture(w, "Forge practice queues"), 7);
+        Assert.NotEqual(w.Pending.OperationId, fresh.OperationId);
+    }
+
+    // CC2 with a competing ended marker: an old dangling binding at consumption must not overwrite the newer stopped request's marker.
+    [Fact]
+    public async Task A_dangling_binding_at_consumption_keeps_the_newer_stopped_requests_marker()
+    {
+        using var root = Root();
+        var w = await Build(root);
+        var window = await w.Window();
+        var bindingP = await w.Store.ReadAsync(s => s.ForgeRealtimeBindings[w.Session]);
+        var q = await Request(w, await Capture(w, "Forge practice queues"), Creating);
+        Assert.True(await w.Starts.StopAsync(w.Session));
+        await w.Store.UpdateAsync(s => { s.ForgeRealtimeBindings[w.Session] = bindingP; return true; });   // synthetic: P's binding only
+
+        var error = await Assert.ThrowsAsync<DomainException>(() => w.Consume(window.Id));
+        Assert.Equal(ForgeRealtimeAdmission.ContinuityLost, error.Code);
+        Assert.Equal(q.OperationId, await w.Store.ReadAsync(s => s.ForgeEndedStarts[w.Session]));   // Q's marker survives
+        Assert.Equal(ForgePracticeStart.Ended, (await Assert.ThrowsAsync<DomainException>(() => Request(w, q.UtteranceId, 7))).Code);
+        Assert.Equal(0, (await w.State()).Drills);
+    }
 }
