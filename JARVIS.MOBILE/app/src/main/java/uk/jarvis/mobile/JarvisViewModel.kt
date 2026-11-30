@@ -40,7 +40,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private var connectionRefreshNeeded = false
     private fun locked() = getApplication<Application>().getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked
     private val uiPrefs = application.getSharedPreferences("jarvis.ui", android.content.Context.MODE_PRIVATE)
-    init { mutable.update { it.copy(mode = if (uiPrefs.getString("mode", null) == AppMode.Lab.name) AppMode.Lab else AppMode.AudioOnly) } }
+    private fun savedMode() = LabModePolicy.modeFrom(uiPrefs.getString("mode", null))
+    init { mutable.update { it.copy(mode = savedMode()) } }
 
     /** Switch the shown experience. Voice and audio ownership are untouched; Lab access is decided by Core, not by this switch. */
     fun setMode(mode: AppMode) {
@@ -56,8 +57,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         mutable.update { it.copy(lab = LabStatus.Checking) }
         viewModelScope.launch {
             val status = try { if (client.labAccess(keyguardLocked = locked()).granted) LabStatus.Granted else LabStatus.NotGranted }
-                catch (error: CoreHttpException) { if (error.status == 403) LabStatus.NotGranted else LabStatus.Unreachable }
-                catch (error: Exception) { if (error is CancellationException) throw error; LabStatus.Unreachable }
+                catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    // A loss of authority (revoked credential, erased or changed Core data) goes through the existing
+                    // revocation: stop voice, clear the connection, mark privacy revoked. An ordinary 403 is just "not granted".
+                    LabModePolicy.statusFor(error, revoked(error)) ?: run { revoke(client, CompanionAccessPolicy.eraseLegacyFor(error)); return@launch }
+                }
             if (api === client) mutable.update { it.copy(lab = status) }
         }
     }
@@ -132,7 +137,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val offeredTrust = offer?.let { CertificatePin.trustLabel(it.certificateSha256, connected = false) }
             val offeredHost = offer?.let { URI(it.url).rawAuthority }
-            mutable.value = ScreenState(busy = true, pairingOffered = offer != null, certificateTrust = offeredTrust, pairingHost = offeredHost)
+            mutable.value = ScreenState(busy = true, pairingOffered = offer != null, certificateTrust = offeredTrust, pairingHost = offeredHost, mode = savedMode())
             var client: CoreApi? = null
             try {
                 require(token.isNotBlank()) { "Enter the Core connection key." }
@@ -153,15 +158,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 } else client.send(CoreCompanionRoutes.heartbeat(deviceId), emptyMap<String, String>(), JsonObject::class.java)
                 val voice = client.get(CoreCompanionRoutes.VOICE_STATUS, AiCapabilityStatus::class.java)
                 vault.save(saved.url, saved.token, saved.certificateSha256); offer = null
-                mutable.value = ScreenState(connected = true, url = saved.url, voice = voice,
+                mutable.value = ScreenState(connected = true, url = saved.url, voice = voice, mode = savedMode(),
                     certificateTrust = CertificatePin.trustLabel(saved.certificateSha256),
                     verified = existing?.let { it.device.capabilitiesVerified && "audio-only" in it.device.registration.capabilities.extra } == true,
                     legacyDrafts = LegacyDraftRecovery.available(getApplication(), saved))
                 connectionRefreshNeeded = false
+                if (savedMode() == AppMode.Lab) checkLab()   // one current access check after a saved-Lab connection
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (client != null && revoked(error)) revoke(client, CompanionAccessPolicy.eraseLegacyFor(error))
-                else mutable.value = ScreenState(pairingOffered = offer != null, certificateTrust = offeredTrust, pairingHost = offeredHost,
+                else mutable.value = ScreenState(pairingOffered = offer != null, certificateTrust = offeredTrust, pairingHost = offeredHost, mode = savedMode(),
                     notice = CertificatePin.failureMessage(error) ?: if (error is CompanionSetupException) error.message.orEmpty() else "Could not reach Core: ${error.message.orEmpty()}")
             } finally { mutable.update { it.copy(busy = false) } }
         }
