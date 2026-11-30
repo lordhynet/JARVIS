@@ -8,7 +8,7 @@ Baseline: `development` at `743bdab` (tree `e2cacf1`), whose exact source passed
 - **One Android app** with an audio-only mode (the companion, unchanged) and an Engineering Lab mode, selected by a switch. Business logic stays in Core (owner, 30 November 2026; workspace `AGENTS.md` and `CLAUDE.md` updated with that wording). See [ADR 0041](../adr/0041-one-android-app-audio-and-lab-modes.md).
 - **The Lab runs alongside** the realtime voice and Forge caller line and doesn't replace it. It doesn't replace or reschedule the Forge programme (1 December 2026 – 18 August 2027) or the existing interview programme. It may become a Forge activity and an evidence source.
 - **Personal only:** family, student, pilot, research, consent, public and commercial surfaces stay deferred. **No tables or endpoints for them are scaffolded.**
-- **Phone Lab layout: undecided** (owner, 30 November 2026). Build tablet-first; keep Core device-type neutral; the phone shows only the switch and a placeholder until decided.
+- **Phone Lab layout: undecided, but the phone is the first test device** (owner, 30 November 2026). The final phone layout stays open. Phase 1 makes the responsive Lab canvas usable on the owner's phone with touch (and stylus if present) as an **interim test surface**, so the owner can try each slice on the phone first. The tablet-first landscape layout is still built. Tablet acceptance remains required for Phase 3B (the addendum's "actual tablet"), and phone results are recorded as phone results, not tablet acceptance. Core stays device-type neutral.
 - **Budgets unchanged:** development £10/month; production £100 target, with more than £100 needing explicit owner approval and £200 the maximum. Lab paid analysis is bounded by this global policy; there's no Lab sub-ledger.
 
 ## 2. Actual repository (not the addendum's illustrative names)
@@ -48,7 +48,7 @@ LAB-06–11 and LAB-15 are pilot gates and are **deferred**. Phase 1 adds a test
 ## 5. Dependency and device investigation (to do in Phase 1, nothing chosen yet)
 - **Jetpack Ink:** check its stability and API level against minSdk 29 with an actual build; the fallback is Compose `Canvas` plus `Path` with a recorded latency test. No version is chosen in this document.
 - **ML Kit Digital Ink:** optional, Phase 2; check its licence, model size and offline behaviour.
-- **Device matrix:** the owner's Samsung S Pen tablet (SKU to be recorded, not assumed), a generic stylus, touch only, and the owner's phone in Lab mode. Pressure and hover are optional capabilities, never assumed.
+- **Device matrix:** **the owner's phone first** (model recorded at first test; touch, plus stylus if present), then the owner's Samsung S Pen tablet (SKU to be recorded, not assumed), a generic stylus, and touch only. Pressure and hover are optional capabilities, never assumed.
 - **Measured goals, not claims:** stroke p95 25 ms or less, 10k strokes, a 60-minute session with no unbounded memory growth, and zero confirmed stroke loss offline. These are recorded per device, OS and build.
 
 ## 6. First implementation slices after this plan is reviewed (each its own draft PR)
