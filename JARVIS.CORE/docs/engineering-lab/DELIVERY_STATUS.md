@@ -13,6 +13,6 @@ Required by addendum v1.2 §24. Each stage is tracked separately: implemented, t
 
 **Blocked gates**, from supplement §5 and §9:
 - executable grading: no approved sandbox; recommendation requested from the reviewer (owner, 30 November 2026);
-- real source fetch (V12-06): needs owner approval and the threat-model review.
+- real source fetch (V12-06): owner approved the fetcher (30 November 2026); still needs the threat-model review, then one SRE-book chapter is fetched first.
 
 **Costs to date:** none. No paid provider call has been made for Lab work.
