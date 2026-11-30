@@ -4,6 +4,7 @@ using Jarvis.Api.Endpoints;
 using Jarvis.Contracts;
 using Jarvis.Orchestrator.Lab;
 using Jarvis.Orchestrator.Runtime;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Jarvis.Tests;
@@ -104,7 +105,7 @@ public sealed class LabNotebookTests
         Assert.Equal(HttpStatusCode.NotFound, await Status(lab.Phone.GetAsync($"{Notebooks}/{id}")));
         Assert.Empty((await lab.Phone.GetFromJsonAsync<LabNotebookSummary[]>(Notebooks, LifeScenarioTests.Json))!);
         Assert.Equal(HttpStatusCode.Gone, await Status(Save(lab.Phone, id, pendingSave, created.Incarnation, 2, Ink)));   // queued offline save
-        Assert.True((await Read<LabMutationResult>(await Create(lab.Phone, createOp, id))).Replayed);                      // late create retry
+        Assert.Equal(HttpStatusCode.Gone, await Status(Create(lab.Phone, createOp, id)));                                  // late create retry (NB2)
         Assert.Equal(HttpStatusCode.NotFound, await Status(lab.Phone.GetAsync($"{Notebooks}/{id}")));                      // still gone
         Assert.Equal(HttpStatusCode.Conflict, await Status(Create(lab.Phone, Guid.NewGuid(), id)));                       // the ID can't be reused
         var stored = await host.Services.GetRequiredService<ICoreTransaction>().ExecuteAsync(w => w.ReadLabNotebookAsync(LabNotebookService.OwnerScope, id));
@@ -125,7 +126,7 @@ public sealed class LabNotebookTests
         // Past any preliminary policy check: the service itself refuses a device without a current grant.
         var service = host.Services.GetRequiredService<LabNotebookService>();
         var error = await Assert.ThrowsAsync<DomainException>(() => service.SaveCanvasAsync(
-            new LabActor(false, lab.DeviceId, PrivacyData.Hash(lab.Secret)), id, new(Guid.NewGuid(), created.Incarnation, 1, MoreInk)));
+            new LabActor(false, lab.DeviceId, PrivacyData.Hash(lab.Secret), LabProtocol.Unlocked), id, new(Guid.NewGuid(), created.Incarnation, 1, MoreInk)));
         Assert.Equal(403, error.StatusCode);
         Assert.Equal(Ink, (await lab.Owner.GetFromJsonAsync<LabNotebookView>($"{Notebooks}/{id}", LifeScenarioTests.Json))!.Canvas);
     }
@@ -171,6 +172,131 @@ public sealed class LabNotebookTests
         var export = await host.Services.GetRequiredService<IPrivacyStore>().ExportAsync(DateTimeOffset.UtcNow);
         Assert.Equal(id, Assert.Single(export.LabNotebooks!).Id);
     }
+
+    private static LabActor Device(Lab lab, string? lockReport = LabProtocol.Unlocked) => new(false, lab.DeviceId, PrivacyData.Hash(lab.Secret), lockReport);
+
+    private static async Task LockAudio(JarvisApiFactory host, string deviceId)
+    {
+        var now = DateTimeOffset.UtcNow; var session = Guid.NewGuid();
+        await host.Services.GetRequiredService<Jarvis.Orchestrator.Sessions.ISessionStore>().AddAsync(new(session, ActivityType.General, "Lab lock",
+            SessionStatus.Active, deviceId, null, now, now, [], Messages: []));
+        await host.Services.GetRequiredService<AudioOwnership>().StartAsync(new(session, deviceId, true, Locked: true), default);
+    }
+
+    // NB1: policy admitted, then the same device's audio lease reports it locked before the effect: the notebook transaction
+    // refuses reads and writes with nothing written. Another device's locked lease plays no part; the owner is unaffected.
+    [Fact]
+    public async Task A_lock_committed_after_admission_refuses_the_notebook_effect()
+    {
+        using var host = new JarvisApiFactory(); using var lab = await Build(host);
+        var service = host.Services.GetRequiredService<LabNotebookService>();
+        var id = Guid.NewGuid();
+        var created = await service.CreateAsync(Device(lab), new(Guid.NewGuid(), id, "Payment queue", Ink));
+        await LockAudio(host, lab.DeviceId);   // after the (simulated) policy admission, before the effect
+        Assert.Equal(403, (await Assert.ThrowsAsync<DomainException>(() => service.SaveCanvasAsync(Device(lab), id, new(Guid.NewGuid(), created.Incarnation, 1, MoreInk)))).StatusCode);
+        Assert.Equal(403, (await Assert.ThrowsAsync<DomainException>(() => service.GetAsync(Device(lab), id))).StatusCode);
+        Assert.Equal(403, (await Assert.ThrowsAsync<DomainException>(() => service.ListAsync(Device(lab)))).StatusCode);
+        var owner = new LabActor(true, null, null);
+        var stored = await service.GetAsync(owner, id);
+        Assert.Equal((1L, Ink), (stored.Revision, stored.Canvas));   // nothing written
+        Assert.Equal(403, (await Assert.ThrowsAsync<DomainException>(() => service.ListAsync(Device(lab, null)))).StatusCode);   // no report
+    }
+
+    [Fact]
+    public async Task Another_devices_locked_audio_does_not_block_the_notebook_effect()
+    {
+        using var host = new JarvisApiFactory(); using var lab = await Build(host);
+        var service = host.Services.GetRequiredService<LabNotebookService>();
+        var devices = host.Services.GetRequiredService<DeviceService>();
+        await devices.RegisterAsync(new("lab-other-voice", "Other", DeviceKind.AndroidCompanion, new(true, true, false, false, [])));
+        await devices.VerifyAsync("lab-other-voice");
+        await LockAudio(host, "lab-other-voice");
+        Assert.Equal(1, (await service.CreateAsync(Device(lab), new(Guid.NewGuid(), Guid.NewGuid(), "Queues", Ink))).Revision);
+    }
+
+    // NB2: on a deleted notebook, create and save retries refuse (410) instead of reporting success; a delete retry keeps its
+    // terminal acknowledgement. On a live notebook, identical retries still replay their original result.
+    [Fact]
+    public async Task Retries_on_a_deleted_notebook_refuse_and_only_the_delete_acknowledges()
+    {
+        using var host = new JarvisApiFactory();
+        var service = host.Services.GetRequiredService<LabNotebookService>();
+        var owner = new LabActor(true, null, null);
+        var id = Guid.NewGuid(); var c = Guid.NewGuid(); var s = Guid.NewGuid(); var d = Guid.NewGuid();
+        var created = await service.CreateAsync(owner, new(c, id, "Payment queue", Ink));
+        await service.SaveCanvasAsync(owner, id, new(s, created.Incarnation, 1, MoreInk));
+        Assert.True((await service.SaveCanvasAsync(owner, id, new(s, created.Incarnation, 1, MoreInk))).Replayed);   // live replay
+        await service.DeleteAsync(owner, id, new(d, created.Incarnation, 2));
+        Assert.Equal(410, (await Assert.ThrowsAsync<DomainException>(() => service.CreateAsync(owner, new(c, id, "Payment queue", Ink)))).StatusCode);
+        Assert.Equal(410, (await Assert.ThrowsAsync<DomainException>(() => service.SaveCanvasAsync(owner, id, new(s, created.Incarnation, 1, MoreInk)))).StatusCode);
+        var deleteRetry = await service.DeleteAsync(owner, id, new(d, created.Incarnation, 2));
+        Assert.Equal((3L, true), (deleteRetry.Revision, deleteRetry.Replayed));
+        Assert.Equal(409, (await Assert.ThrowsAsync<DomainException>(() => service.SaveCanvasAsync(owner, id, new(s, created.Incarnation, 1, Ink)))).StatusCode);
+    }
+
+    private static LabNotebookService Bounded(JarvisApiFactory host, int rows, int keep) => new(host.Services.GetRequiredService<ICoreTransaction>(),
+        host.Services.GetRequiredService<IDeviceGrantStore>(), TimeProvider.System, rows, keep);
+
+    // NB3: total notebook rows (live and tombstones) are capped with a clear full response and an atomic no-write refusal.
+    [Fact]
+    public async Task Notebook_rows_including_tombstones_are_capped()
+    {
+        using var host = new JarvisApiFactory();
+        var service = Bounded(host, rows: 3, keep: 20); var owner = new LabActor(true, null, null);
+        for (var i = 0; i < 3; i++)
+        {
+            var id = Guid.NewGuid();
+            var created = await service.CreateAsync(owner, new(Guid.NewGuid(), id, "N" + i, Ink));
+            await service.DeleteAsync(owner, id, new(Guid.NewGuid(), created.Incarnation, 1));
+        }
+        var full = await Assert.ThrowsAsync<DomainException>(() => service.CreateAsync(owner, new(Guid.NewGuid(), Guid.NewGuid(), "Fourth", Ink)));
+        Assert.Equal(409, full.StatusCode);
+        Assert.Contains("full", full.Message);
+        Assert.Empty(await service.ListAsync(owner));
+        Assert.Equal(3, await host.Services.GetRequiredService<ICoreTransaction>().ExecuteAsync(async w => (await w.ListLabNotebookHeadersAsync(LabNotebookService.OwnerScope)).Count));
+    }
+
+    // NB3: receipts are kept per notebook up to the limit. A pruned older save retried later hits the revision barrier (409)
+    // and is never reapplied; recent retries still replay; the notebook's receipt count stays bounded.
+    [Fact]
+    public async Task Receipts_are_bounded_per_notebook_and_a_pruned_retry_is_never_reapplied()
+    {
+        using var host = new JarvisApiFactory();
+        var service = Bounded(host, rows: 10, keep: 2); var owner = new LabActor(true, null, null);
+        var id = Guid.NewGuid(); var ops = new List<Guid>();
+        var created = await service.CreateAsync(owner, new(Guid.NewGuid(), id, "Payment queue", Ink));
+        for (var revision = 1; revision <= 4; revision++)
+        {
+            var op = Guid.NewGuid(); ops.Add(op);
+            await service.SaveCanvasAsync(owner, id, new(op, created.Incarnation, revision, "{\"n\":" + revision + "}"));
+        }
+        var receipts = await host.Services.GetRequiredService<ICoreTransaction>().ExecuteAsync(async w =>
+        {
+            var found = 0;
+            foreach (var op in ops) if (await w.ReadLabReceiptAsync(LabNotebookService.OwnerScope, op) is not null) found++;
+            return found;
+        });
+        Assert.Equal(2, receipts);
+        var stale = await Assert.ThrowsAsync<DomainException>(() => service.SaveCanvasAsync(owner, id, new(ops[0], created.Incarnation, 1, "{\"n\":1}")));
+        Assert.Equal(409, stale.StatusCode);   // pruned: the revision barrier refuses, nothing reapplied
+        Assert.True((await service.SaveCanvasAsync(owner, id, new(ops[3], created.Incarnation, 4, "{\"n\":4}"))).Replayed);
+        var view = await service.GetAsync(owner, id);
+        Assert.Equal((5L, "{\"n\":4}"), (view.Revision, view.Canvas));
+    }
+
+    // NB4: the header projection used for listing and counting is applied in SQL and never selects Canvas.
+    [Fact]
+    public void The_PostgreSQL_header_query_never_selects_canvas_content()
+    {
+        var options = new Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<Jarvis.Persistence.SessionDbContext>()
+            .UseNpgsql("Host=unused;Database=unused").Options;
+        using var db = new Jarvis.Persistence.SessionDbContext(options);
+        var sql = Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.ToQueryString(
+            Jarvis.Persistence.LabNotebookRow.Headers(db.LabNotebooks, LabNotebookService.OwnerScope));
+        Assert.DoesNotContain("Canvas", sql);
+        Assert.Contains("\"Title\"", sql);
+        Assert.Contains("\"OwnerScope\"", sql);
+    }
 }
 
 public sealed partial class PostgresSessionTests
@@ -197,7 +323,7 @@ public sealed partial class PostgresSessionTests
         Assert.Equal(id, Assert.Single((await privacy.ExportAsync(DateTimeOffset.UtcNow)).LabNotebooks!).Id);
 
         await notebooks.DeleteAsync(owner, id, new(Guid.NewGuid(), created.Incarnation, 2));
-        Assert.True((await notebooks.CreateAsync(owner, new(createOp, id, "Payment queue", """{"strokes":[]}"""))).Replayed);
+        Assert.Equal(410, (await Assert.ThrowsAsync<DomainException>(() => notebooks.CreateAsync(owner, new(createOp, id, "Payment queue", """{"strokes":[]}""")))).StatusCode);
         Assert.Equal(404, (await Assert.ThrowsAsync<DomainException>(() => notebooks.GetAsync(owner, id))).StatusCode);
         Assert.Equal(410, (await Assert.ThrowsAsync<DomainException>(() => notebooks.SaveCanvasAsync(owner, id, new(Guid.NewGuid(), created.Incarnation, 3, "{}")))).StatusCode);
         var tombstone = Assert.Single((await privacy.ExportAsync(DateTimeOffset.UtcNow)).LabNotebooks!);

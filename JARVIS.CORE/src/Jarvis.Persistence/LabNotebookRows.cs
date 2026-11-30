@@ -23,6 +23,10 @@ public sealed class LabNotebookRow
         Incarnation = n.Incarnation; Revision = n.Revision; Title = n.Title; Canvas = n.Canvas; CanvasChecksum = n.CanvasChecksum;
         CreatedEpoch = n.CreatedEpoch; CreatedAt = n.CreatedAt; UpdatedAt = n.UpdatedAt; DeletedAt = n.DeletedAt;
     }
+    // The header projection, applied in SQL: identity, revision, title, update time and deletion only, never Canvas.
+    public static IQueryable<LabNotebookHeader> Headers(IQueryable<LabNotebookRow> rows, string ownerScope) =>
+        rows.AsNoTracking().Where(x => x.OwnerScope == ownerScope)
+            .Select(x => new LabNotebookHeader(x.Id, x.Incarnation, x.Revision, x.Title, x.UpdatedAt, x.DeletedAt != null));
     public static void Configure(ModelBuilder model) => model.Entity<LabNotebookRow>(b =>
     {
         b.ToTable("LabNotebooks"); b.HasKey(x => new { x.OwnerScope, x.Id });

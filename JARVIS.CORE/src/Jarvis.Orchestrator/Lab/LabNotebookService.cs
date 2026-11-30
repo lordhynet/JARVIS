@@ -7,7 +7,8 @@ using Jarvis.Orchestrator.Runtime;
 namespace Jarvis.Orchestrator.Lab;
 
 // The authenticated caller of a Lab request, from Core authentication only (never the request body).
-public sealed record LabActor(bool Owner, string? DeviceId, string? CredentialHash);
+// ReportedLock: the request's single X-Jarvis-Device-Lock value, re-checked at the effect boundary (NB1).
+public sealed record LabActor(bool Owner, string? DeviceId, string? CredentialHash, string? ReportedLock = null);
 
 // Engineering Lab notebook storage (ADR 0043). Every mutation runs in one composite transaction, in this order:
 // 1. current authority: the owner, or a device whose CURRENT credential holds an active Lab grant, re-read inside this
@@ -18,12 +19,19 @@ public sealed record LabActor(bool Owner, string? DeviceId, string? CredentialHa
 // 3. first-write checks: the notebook is live, the incarnation matches, and the base revision is current (a stale base is a
 //    conflict that reports only the current revision, never another write's content).
 // Delete is a tombstone: content purged, identity kept, so no late create or save can resurrect it.
-public sealed class LabNotebookService(ICoreTransaction transaction, IDeviceGrantStore grants, TimeProvider clock)
+public sealed class LabNotebookService(ICoreTransaction transaction, IDeviceGrantStore grants, TimeProvider clock,
+    int maximumNotebookRows = LabNotebookService.MaximumNotebookRows, int keepReceipts = LabNotebookService.KeepReceipts)
 {
     public const string OwnerScope = "owner";
     public const int MaximumTitle = 120;
     public const int MaximumCanvasChars = 2_000_000;
     public const int MaximumNotebooks = 500;
+    // NB3: tombstones are the barrier against recreating removed content, so they are never pruned; total rows (live and
+    // deleted) are capped with a clear full response. Receipts are kept per notebook up to KeepReceipts, newest first: an
+    // older pruned save or delete retried later hits the revision or tombstone checks and is never reapplied, and a pruned
+    // create hits the retained notebook ID.
+    public const int MaximumNotebookRows = 5000;
+    public const int KeepReceipts = 20;
 
     public Task<LabMutationResult> CreateAsync(LabActor actor, CreateLabNotebookRequest request, CancellationToken ct = default)
     {
@@ -35,7 +43,9 @@ public sealed class LabNotebookService(ICoreTransaction transaction, IDeviceGran
         {
             Guard.Require(await writes.ReadLabNotebookAsync(OwnerScope, request.NotebookId) is null, 409,
                 "That notebook ID was already used. A new notebook needs a new ID.");
-            Guard.Require((await writes.ListLabNotebooksAsync(OwnerScope)).Count(x => x.DeletedAt is null) < MaximumNotebooks, 409, "Too many notebooks.");
+            var headers = await writes.ListLabNotebookHeadersAsync(OwnerScope);
+            Guard.Require(headers.Count(x => !x.Deleted) < MaximumNotebooks, 409, "Too many notebooks.");
+            Guard.Require(headers.Count < maximumNotebookRows, 409, "Lab notebook storage is full. Erase Lab data before creating more notebooks.");
             var notebook = new LabNotebook(request.NotebookId, OwnerScope, Guid.NewGuid(), 1, title, canvas, Hash(canvas),
                 PrivacyContext.Epoch ?? 0, now, now);
             await writes.SaveLabNotebookAsync(notebook);
@@ -76,7 +86,7 @@ public sealed class LabNotebookService(ICoreTransaction transaction, IDeviceGran
         transaction.ExecuteAsync<IReadOnlyList<LabNotebookSummary>>(async writes =>
         {
             await RequireAuthorityAsync(writes, actor);
-            return (await writes.ListLabNotebooksAsync(OwnerScope)).Where(x => x.DeletedAt is null)
+            return (await writes.ListLabNotebookHeadersAsync(OwnerScope)).Where(x => !x.Deleted)
                 .Select(x => new LabNotebookSummary(x.Id, x.Incarnation, x.Revision, x.Title, x.UpdatedAt)).ToList();
         }, ct);
 
@@ -98,11 +108,16 @@ public sealed class LabNotebookService(ICoreTransaction transaction, IDeviceGran
             {
                 Guard.Require(receipt.Kind == kind && receipt.NotebookId == notebookId && receipt.InputFingerprint == fingerprint, 409,
                     "That operation ID was already used for a different change.");
+                // NB2: current tombstone authority before acknowledging. A create or save retry on a deleted notebook refuses;
+                // only a delete keeps its terminal acknowledgement.
+                Guard.Require(receipt.Kind == LabMutationKind.Delete || await writes.ReadLabNotebookAsync(OwnerScope, receipt.NotebookId) is { DeletedAt: null },
+                    410, "This notebook was deleted.");
                 return new LabMutationResult(receipt.NotebookId, receipt.Incarnation, receipt.ResultRevision, true);
             }
             var now = clock.GetUtcNow();
             var result = await write(writes, now);
             await writes.AddLabReceiptAsync(new LabMutationReceipt(operationId, OwnerScope, result.Id, result.Incarnation, kind, fingerprint, result.Revision, now));
+            await writes.PruneLabReceiptsAsync(OwnerScope, result.Id, keepReceipts);
             return new LabMutationResult(result.Id, result.Incarnation, result.Revision, false);
         }, ct);
 
@@ -120,6 +135,10 @@ public sealed class LabNotebookService(ICoreTransaction transaction, IDeviceGran
     {
         if (actor.Owner) return;
         var now = clock.GetUtcNow();
+        // NB1: the request's explicit unlocked report, and no current same-device lease reporting it locked, re-checked here
+        // against transactional state (a lock committed after the policy check refuses the effect).
+        Guard.Require(actor.ReportedLock == LabProtocol.Unlocked && !(writes.Runtime.AudioLease is { } lease && lease.DeviceId == actor.DeviceId &&
+            lease.ExpiresAt > now && lease.Locked), 403, "Unlock this device to use the Lab.");
         Guard.Require(actor is { DeviceId: { Length: > 0 } device, CredentialHash: { Length: > 0 } credential } &&
             writes.Runtime.DeviceCredentials.TryGetValue(device, out var current) && !current.Revoked && current.SecretHash == credential &&
             writes.Runtime.Devices.TryGetValue(device, out var registered) && registered.CapabilitiesVerified &&

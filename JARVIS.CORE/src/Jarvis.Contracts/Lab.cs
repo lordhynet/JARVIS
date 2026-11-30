@@ -25,3 +25,6 @@ public sealed record LabMutationReceipt(Guid OperationId, string OwnerScope, Gui
     string InputFingerprint, long ResultRevision, DateTimeOffset At);
 
 public sealed record LabMutationResult(Guid NotebookId, Guid Incarnation, long Revision, bool Replayed);
+
+// A notebook's identity and state without its content, for counting and listing inside a transaction (never loads Canvas).
+public sealed record LabNotebookHeader(Guid Id, Guid Incarnation, long Revision, string Title, DateTimeOffset UpdatedAt, bool Deleted);

@@ -17,7 +17,8 @@ public static class LabEndpoints
     private static LabActor Actor(HttpContext context)
     {
         var actor = context.Items[ApiKeyMiddleware.ActorItem] as CoreActor;
-        return new(context.User.HasClaim("jarvis_actor", "owner"), actor?.DeviceId, actor?.CredentialHash);
+        var reported = context.Request.Headers[LabProtocol.DeviceLockHeader];
+        return new(context.User.HasClaim("jarvis_actor", "owner"), actor?.DeviceId, actor?.CredentialHash, reported.Count == 1 ? reported[0] : null);
     }
 
     private static void RequireEpoch(HttpContext context) =>

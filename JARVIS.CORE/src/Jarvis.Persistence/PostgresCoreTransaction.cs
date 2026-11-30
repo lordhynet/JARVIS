@@ -66,10 +66,21 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
         public async Task<LabNotebook?> ReadLabNotebookAsync(string ownerScope, Guid id) =>
             (db.LabNotebooks.Local.SingleOrDefault(x => x.OwnerScope == ownerScope && x.Id == id) ??
                 await db.LabNotebooks.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope && x.Id == id, ct))?.Contract();
-        public async Task<IReadOnlyList<LabNotebook>> ListLabNotebooksAsync(string ownerScope)
+        // Headers projected in SQL (never Canvas), then this transaction's tracked values applied over them.
+        public async Task<IReadOnlyList<LabNotebookHeader>> ListLabNotebookHeadersAsync(string ownerScope)
         {
-            var persisted = await db.LabNotebooks.Where(x => x.OwnerScope == ownerScope).ToListAsync(ct);
-            return persisted.Concat(db.LabNotebooks.Local).Distinct().Where(x => x.OwnerScope == ownerScope).Select(x => x.Contract()).OrderBy(x => x.Id).ToList();
+            var persisted = await LabNotebookRow.Headers(db.LabNotebooks, ownerScope).ToListAsync(ct);
+            var tracked = db.LabNotebooks.Local.Where(x => x.OwnerScope == ownerScope)
+                .ToDictionary(x => x.Id, x => new LabNotebookHeader(x.Id, x.Incarnation, x.Revision, x.Title, x.UpdatedAt, x.DeletedAt != null));
+            return persisted.Where(x => !tracked.ContainsKey(x.Id)).Concat(tracked.Values).OrderBy(x => x.Id).ToList();
+        }
+        public async Task<int> PruneLabReceiptsAsync(string ownerScope, Guid notebookId, int keep)
+        {
+            var persisted = await db.LabMutationReceipts.Where(x => x.OwnerScope == ownerScope && x.NotebookId == notebookId).ToListAsync(ct);
+            var old = persisted.Concat(db.LabMutationReceipts.Local.Where(x => x.OwnerScope == ownerScope && x.NotebookId == notebookId)).Distinct()
+                .OrderByDescending(x => x.ResultRevision).ThenByDescending(x => x.At).Skip(keep).ToList();
+            db.LabMutationReceipts.RemoveRange(old);
+            return old.Count;
         }
         public async Task SaveLabNotebookAsync(LabNotebook notebook)
         {
