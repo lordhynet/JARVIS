@@ -1,0 +1,18 @@
+# Engineering Lab: delivery status
+
+Required by addendum v1.2 §24. Each stage is tracked separately: implemented, tested, reviewed, merged and deployed. **Nothing has been deployed.** A feature that only works against test fixtures doesn't count as shipped.
+
+| Slice / requirement | Files | Implemented | Tested | Reviewed | Merged | Deployed | Notes |
+|---|---|---|---|---|---|---|---|
+| Phase 0 plan and ADRs 0041–0044 | `docs/engineering-lab/REPOSITORY_INTEGRATION_MAP.md`, `docs/adr/0041`–`0044` | yes (docs) | n/a | approved | #81 | n/a | |
+| 1a access capability (EL1) | `Orchestrator/Lab`, `Contracts/LabProtocol.cs` | yes | Core CI | approved | #82 | no | No live grant has been issued. |
+| 1b notebook storage (EL2) | `Orchestrator/Lab/LabNotebookService.cs`, migration `20261130134633_LabNotebooks` | yes | Core and Postgres CI | approved | #84 | no | |
+| 1c Android mode switch (V12-01 part) | `JARVIS.MOBILE/.../LabMode.kt`, `LabRoutes.kt` | yes | Android CI (unit, lint, debug build) | approved | #86 | no | Owner S24 Ultra check pending |
+| Phase 0 v1.2 supplement | `docs/engineering-lab/PHASE0_V1_2_SUPPLEMENT.md`, this file | yes (docs) | n/a | pending | no | n/a | |
+| 1d canvas, local ink store, sync | — | no | — | — | — | — | Next. Owner ink stored as its own layer (supplement §7). |
+
+**Blocked gates**, from supplement §5 and §9:
+- executable grading: no approved sandbox;
+- real source fetch (V12-06): needs owner approval and the threat-model review.
+
+**Costs to date:** none. No paid provider call has been made for Lab work.
