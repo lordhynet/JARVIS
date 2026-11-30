@@ -1,0 +1,43 @@
+package uk.jarvis.mobile
+
+import uk.jarvis.mobile.contracts.CoreLabProtocol
+
+/**
+ * Lab mode's own Core surface (ADR 0041/0042). Separate from the audio companion allowlist: Lab mode reaches only Lab
+ * routes, and audio-only mode never reaches them. This slice allows only the access check; notebook routes come later.
+ */
+internal object LabRoutes {
+    fun allowed(path: String, method: String): Boolean = method == "GET" && path == CoreLabProtocol.ACCESS
+
+    /** The device's current lock state, reported on every Lab request. Core refuses anything but an explicit "unlocked". */
+    fun lockReport(keyguardLocked: Boolean): String = if (keyguardLocked) CoreLabProtocol.LOCKED else CoreLabProtocol.UNLOCKED
+}
+
+/** Core's answer to the Lab access check. */
+data class LabAccessView(val granted: Boolean = false, val actor: String = "")
+
+/** Which experience the app shows. Presentation only: it grants no access and never touches voice ownership. */
+enum class AppMode { AudioOnly, Lab }
+
+/** Lab mode decisions, kept pure so they are unit-tested without an Android runtime. */
+internal object LabModePolicy {
+    /** The saved presentation mode. Anything but an exact "Lab" is Audio-only. It is never a permission. */
+    fun modeFrom(saved: String?): AppMode = if (saved == AppMode.Lab.name) AppMode.Lab else AppMode.AudioOnly
+
+    /**
+     * Lab replaces the main screen only when nothing more important needs it: a pairing offer to review, or an active
+     * recording with its safety controls, always takes priority.
+     */
+    fun showLab(connected: Boolean, mode: AppMode, pairingOffered: Boolean, recordingActive: Boolean): Boolean =
+        connected && mode == AppMode.Lab && !pairingOffered && !recordingActive
+
+    /**
+     * The status for a failed Lab access check, or null when the failure is a loss of authority (revoked credential, erased
+     * or changed Core data) that must go through the app's existing revocation instead of being shown as a Lab status.
+     */
+    fun statusFor(error: Exception, revoked: Boolean): LabStatus? = when {
+        revoked -> null
+        error is CoreHttpException && error.status == 403 -> LabStatus.NotGranted
+        else -> LabStatus.Unreachable
+    }
+}

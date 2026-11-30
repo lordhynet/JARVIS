@@ -153,6 +153,7 @@ private fun VoiceCompanion(model: JarvisViewModel, start: (Boolean) -> Unit, ena
     var recover by remember { mutableStateOf(false) }
     var confirmLocalWake by remember { mutableStateOf(false) }
     LaunchedEffect(state.privacyRevoked) { if (state.privacyRevoked) stop() }
+    LaunchedEffect(state.connected, state.mode) { if (state.connected && state.mode == AppMode.Lab && state.lab == null) model.checkLab() }
     LaunchedEffect(voice.active) { if (!voice.active) consent = false }
     val haptic = LocalHapticFeedback.current
     LaunchedEffect(voice.active) { if (voice.active) haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
@@ -169,6 +170,9 @@ private fun VoiceCompanion(model: JarvisViewModel, start: (Boolean) -> Unit, ena
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            // One app, two modes (ADR 0041). Shown once connected; the switch is presentation only.
+            if (state.connected && !state.pairingOffered) ModeSwitch(state.mode, model::setMode)
+            if (LabModePolicy.showLab(state.connected, state.mode, state.pairingOffered, recordingActive)) { LabPanel(state.lab, voice.active, model::checkLab); return@Column }
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = JarvisColors.Mint, trackColor = JarvisColors.Line)
             if (state.notice.isNotBlank()) Text(state.notice, color = JarvisColors.Amber, fontSize = 14.sp)
             if (state.connected && !recordingActive) {

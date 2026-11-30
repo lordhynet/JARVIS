@@ -24,6 +24,13 @@ internal object CoreRecordingProtocol {
     const val CONSENT = "I have told the interviewer, or I am otherwise entitled to record this conversation, and it is for my own practice only."
 }
 
+internal object CoreLabProtocol {
+    const val ACCESS = "/api/lab/v1/access"
+    const val DEVICE_LOCK = "X-Jarvis-Device-Lock"
+    const val UNLOCKED = "unlocked"
+    const val LOCKED = "locked"
+}
+
 internal object CoreCompanionHeaders {
     const val API_KEY = "X-Jarvis-Key"
     const val DATA_EPOCH = "X-Jarvis-Data-Epoch"

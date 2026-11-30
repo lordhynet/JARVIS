@@ -33,8 +33,10 @@ class CoreApi(rawUrl: String, private val token: String, certificateSha256: Stri
     fun uses(connection: SavedConnection): Boolean = base == CoreAddress.validate(connection.url) && token == connection.token
     private val pinnedSockets = certificateSha256?.let { CertificatePin.sockets(it) }
     private val gson = Gson()
-    private suspend fun exchange(path: String, body: Any?, method: String): String = withContext(Dispatchers.IO) {
-        require(CompanionRoutes.allowed(path, method)) { "This audio companion only connects voice and device controls to Core." }
+    // lockReport is set only for Lab requests, which use the separate Lab allowlist; companion requests are unchanged.
+    private suspend fun exchange(path: String, body: Any?, method: String, lockReport: String? = null): String = withContext(Dispatchers.IO) {
+        if (lockReport == null) require(CompanionRoutes.allowed(path, method)) { "This audio companion only connects voice and device controls to Core." }
+        else require(LabRoutes.allowed(path, method)) { "Lab mode only connects to Engineering Lab routes." }
         val responseLimit = 1_048_576
         val privacyStatus = path == CoreCompanionRoutes.PRIVACY_STATUS
         if (!privacyStatus) {
@@ -48,6 +50,7 @@ class CoreApi(rawUrl: String, private val token: String, certificateSha256: Stri
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 10_000; connection.readTimeout = if (path == CoreCompanionRoutes.VOICE_HANDOFF) 10_000 else 60_000; connection.requestMethod = method
             connection.setRequestProperty(CoreCompanionHeaders.API_KEY, token)
+            if (lockReport != null) connection.setRequestProperty(uk.jarvis.mobile.contracts.CoreLabProtocol.DEVICE_LOCK, lockReport)
             connection.setRequestProperty("Accept", "application/json")
             if (!privacyStatus) connection.setRequestProperty(CoreCompanionHeaders.DATA_EPOCH, privacy.epoch.toString())
             if (body != null) {
@@ -83,4 +86,6 @@ class CoreApi(rawUrl: String, private val token: String, certificateSha256: Stri
     suspend fun <T> get(path: String, type: Class<T>): T = gson.fromJson(exchange(path, null, "GET"), type)
     suspend fun <T> list(path: String, type: Class<T>): List<T> = gson.fromJson(exchange(path, null, "GET"), TypeToken.getParameterized(List::class.java, type).type)
     suspend fun <T> send(path: String, body: Any, type: Class<T>, method: String = "POST"): T = gson.fromJson(exchange(path, body, method), type)
+    suspend fun labAccess(keyguardLocked: Boolean): LabAccessView =
+        gson.fromJson(exchange(uk.jarvis.mobile.contracts.CoreLabProtocol.ACCESS, null, "GET", LabRoutes.lockReport(keyguardLocked)), LabAccessView::class.java)
 }
