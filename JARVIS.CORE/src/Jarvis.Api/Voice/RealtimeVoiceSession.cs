@@ -217,7 +217,7 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
         {
             // Reserved with the attribution the conversation currently wants (Forge or ordinary), in one composite transaction.
             reservation = (await reservations.ReserveAsync(new(Guid.NewGuid(), sessionId, route.Model, maximum, ai.Limits, UsageLane.Voice,
-                route.Provider, mode, route, preparedMode?.ConfirmedGbpForTenMinutes / RealtimeWindowCost.WindowsInTenMinutes(window), null), ct)).Reservation;
+                route.Provider, mode, route, preparedMode?.ConfirmedGbpForTenMinutes / RealtimeWindowCost.WindowsInTenMinutes(window), null), ct, lease, number)).Reservation;
         }
         catch (DomainException error) when (mode == VoiceMode.Serious)
         {
@@ -291,7 +291,7 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
             Guard.Require(await fence.RefreshAsync(timeout.Token), 409, "Audio lease expired while connecting.");
             if (downstream.IsCompleted) return await StopBeforeDispatchAsync(downstream);
             // Dispatch and its attribution check commit together; a mismatch leaves the window undispatched.
-            try { await dispatch.MarkDispatchedAsync(lease, reservation.Id, timeout.Token); }
+            try { await dispatch.MarkDispatchedAsync(lease, reservation.Id, timeout.Token, number); }
             catch (DomainException refused) when (Jarvis.Orchestrator.Forge.VoiceWindowDispatch.IsReplaceable(refused))
             {
                 // Forge attribution or eligibility changed after this window was prepared. Its attempt is still Preparing and
@@ -303,7 +303,7 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
                 if (!await budget.DiscardUndispatchedAsync(reservation.Id, timeout.Token)) throw;
                 reservation = null!;
                 await ReserveWindowAsync(reservedPromptBytes, timeout.Token);
-                await dispatch.MarkDispatchedAsync(lease, reservation.Id, timeout.Token);
+                await dispatch.MarkDispatchedAsync(lease, reservation.Id, timeout.Token, number);
             }
             if (!fence.IsCurrent())
                 Guard.Require(await fence.RefreshAsync(timeout.Token), 409, "Audio lease expired before provider dispatch.");

@@ -17,6 +17,10 @@ public sealed record ForgePendingStart(Guid SessionId, Guid OperationId, Guid Ut
 // from a model or request body.
 public sealed record ForgeVoiceContext(AudioLease Lease, long Window, bool Continuous);
 
+// Core-held context of the window being admitted or dispatched: its connection lease, window number and Core time. A
+// pending-owned binding is continuous only with it; without it pending continuity cannot be proven and fails closed.
+public sealed record ForgeWindowContext(AudioLease Lease, long Window, DateTimeOffset Now);
+
 // Records an explicit Forge practice request (VC1) and stops one. Starting binds the conversation pending-owned and writes the
 // pending start in one composite transaction after re-validating capture, audio, privacy, availability and the single active
 // owner programme. Nothing here creates a drill or reserves paid work; consumption and the voice tool are later slices.

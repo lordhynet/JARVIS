@@ -13,11 +13,13 @@ public sealed record VoiceWindowGrant(UsageReservation Reservation, string? Forg
 // Forge-specific check refuses (unavailable, paused, deleted, reconfigured, locked, retired, allowance missing or reached), the
 // desired binding is cleared and an ordinary window reserved instead, so a global window never coexists with desired Forge
 // practice. Global budget refusals propagate exactly as before; nothing is relabelled.
-public sealed class VoiceWindowReservation(ICoreTransaction transaction, IForgeAvailability feature)
+public sealed class VoiceWindowReservation(ICoreTransaction transaction, IForgeAvailability feature, TimeProvider? clock = null)
 {
     public const string ForgeFallbackReason = "forge_admission_refused";
 
-    public Task<VoiceWindowGrant> ReserveAsync(UsageReservationRequest global, CancellationToken ct)
+    // lease and window are the Core-held connection context of the window being reserved; without them a pending-owned
+    // binding cannot prove continuity and falls back.
+    public Task<VoiceWindowGrant> ReserveAsync(UsageReservationRequest global, CancellationToken ct, AudioLease? lease = null, long window = 0)
     {
         Guard.Require(global.Programme is null && global.Lane == UsageLane.Voice, 400, "A voice window is requested unattributed.");
         return transaction.ExecuteAsync(async writes =>
@@ -27,7 +29,8 @@ public sealed class VoiceWindowReservation(ICoreTransaction transaction, IForgeA
             var forge = global with { Programme = UsageProgrammes.Forge };
             ForgeRealtimeBinding? binding = null; string? reason = null;
             // Only the read-only Forge eligibility checks are treated as a Forge refusal.
-            try { binding = await ForgeRealtimeAdmission.RequireAdmissibleAsync(writes, feature, session, forge); }
+            var context = lease is null ? null : new ForgeWindowContext(lease, window, (clock ?? TimeProvider.System).GetUtcNow());
+            try { binding = await ForgeRealtimeAdmission.RequireAdmissibleAsync(writes, feature, session, forge, context); }
             catch (DomainException refused) { reason = refused.Code ?? ForgeFallbackReason; }
             if (binding is not null)
             {

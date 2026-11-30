@@ -15,7 +15,7 @@ namespace Jarvis.Orchestrator.Forge;
 // A refusal commits nothing; the window stays undispatched under the existing accounting and is never relabelled.
 public sealed class VoiceWindowDispatch(ICoreTransaction transaction, IForgeAvailability feature, TimeProvider clock)
 {
-    public async Task MarkDispatchedAsync(AudioLease held, Guid reservationId, CancellationToken ct)
+    public async Task MarkDispatchedAsync(AudioLease held, Guid reservationId, CancellationToken ct, long window = 0)
     {
         ArgumentNullException.ThrowIfNull(held);
         // A continuity refusal commits its conditional binding invalidation and is raised only after the transaction, so the
@@ -33,7 +33,7 @@ public sealed class VoiceWindowDispatch(ICoreTransaction transaction, IForgeAvai
             // Forge attribution and eligibility refusals carry a code so the caller can replace the prepared window; audio,
             // session and identity refusals above do not, and must end the window instead.
             var observed = s.ForgeRealtimeBindings.GetValueOrDefault(held.SessionId);
-            try { await ForgeRealtimeAdmission.RequireDispatchableAsync(writes, feature, reservationId); }
+            try { await ForgeRealtimeAdmission.RequireDispatchableAsync(writes, feature, reservationId, new(held, window, clock.GetUtcNow())); }
             catch (DomainException lost) when (lost.Code == ForgeRealtimeAdmission.ContinuityLost)
             {
                 // Compare-and-clear the exact stale binding observed here (full record), never a newer valid request; the
