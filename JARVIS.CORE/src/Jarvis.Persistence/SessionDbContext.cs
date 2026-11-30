@@ -8,6 +8,8 @@ namespace Jarvis.Persistence;
 public sealed class SessionDbContext(DbContextOptions<SessionDbContext> options) : DbContext(options)
 {
     public DbSet<ForgeProgrammeRow> ForgeProgrammes => Set<ForgeProgrammeRow>();
+    public DbSet<LabNotebookRow> LabNotebooks => Set<LabNotebookRow>();
+    public DbSet<LabMutationReceiptRow> LabMutationReceipts => Set<LabMutationReceiptRow>();
     public DbSet<ForgeProtectedRow> ForgeCheckIns => Set<ForgeProtectedRow>(nameof(ForgeCheckIns));
     public DbSet<ForgeProtectedRow> ForgeCapacity => Set<ForgeProtectedRow>(nameof(ForgeCapacity));
     public DbSet<RuntimeLearningRow> RuntimeLearningRows => Set<RuntimeLearningRow>();
@@ -42,6 +44,8 @@ public sealed class SessionDbContext(DbContextOptions<SessionDbContext> options)
     protected override void OnModelCreating(ModelBuilder model)
     {
         ForgeProgrammeRow.Configure(model);
+        LabNotebookRow.Configure(model);
+        LabMutationReceiptRow.Configure(model);
         ForgeProtectedRow.Configure(model);
         RuntimeLearningModel.Configure(model);
         RuntimeTrainingModel.Configure(model);

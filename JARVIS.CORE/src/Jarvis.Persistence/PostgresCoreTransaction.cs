@@ -63,6 +63,31 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
             return persisted.Concat(db.ForgeProgrammes.Local).Distinct().Where(x => x.OwnerScope == ownerScope && x.DeletedAt == null)
                 .Select(x => x.Contract()).OrderBy(x => x.Id).ToList();
         }
+        public async Task<LabNotebook?> ReadLabNotebookAsync(string ownerScope, Guid id) =>
+            (db.LabNotebooks.Local.SingleOrDefault(x => x.OwnerScope == ownerScope && x.Id == id) ??
+                await db.LabNotebooks.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope && x.Id == id, ct))?.Contract();
+        // Headers projected in SQL (never Canvas), then this transaction's tracked values applied over them.
+        public async Task<IReadOnlyList<LabNotebookHeader>> ListLabNotebookHeadersAsync(string ownerScope)
+        {
+            var persisted = await LabNotebookRow.Headers(db.LabNotebooks, ownerScope).ToListAsync(ct);
+            var tracked = db.LabNotebooks.Local.Where(x => x.OwnerScope == ownerScope)
+                .ToDictionary(x => x.Id, x => new LabNotebookHeader(x.Id, x.Incarnation, x.Revision, x.Title, x.UpdatedAt, x.DeletedAt != null));
+            return persisted.Where(x => !tracked.ContainsKey(x.Id)).Concat(tracked.Values).OrderBy(x => x.Id).ToList();
+        }
+        public async Task<int> CountLabReceiptsAsync(string ownerScope) =>
+            await db.LabMutationReceipts.CountAsync(x => x.OwnerScope == ownerScope, ct) +
+            db.ChangeTracker.Entries<LabMutationReceiptRow>().Count(e => e.State == EntityState.Added && e.Entity.OwnerScope == ownerScope);
+        public async Task SaveLabNotebookAsync(LabNotebook notebook)
+        {
+            var row = db.LabNotebooks.Local.SingleOrDefault(x => x.OwnerScope == notebook.OwnerScope && x.Id == notebook.Id) ??
+                await db.LabNotebooks.SingleOrDefaultAsync(x => x.OwnerScope == notebook.OwnerScope && x.Id == notebook.Id, ct);
+            if (row is null) { row = new() { OwnerScope = notebook.OwnerScope, Id = notebook.Id }; db.LabNotebooks.Add(row); }
+            row.Apply(notebook);
+        }
+        public async Task<LabMutationReceipt?> ReadLabReceiptAsync(string ownerScope, Guid operationId) =>
+            (db.LabMutationReceipts.Local.SingleOrDefault(x => x.OwnerScope == ownerScope && x.OperationId == operationId) ??
+                await db.LabMutationReceipts.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope && x.OperationId == operationId, ct))?.Contract();
+        public Task AddLabReceiptAsync(LabMutationReceipt receipt) { db.LabMutationReceipts.Add(LabMutationReceiptRow.From(receipt)); return Task.CompletedTask; }
         public async Task SaveForgeProgrammeAsync(ForgeProgramme programme) {
             var row = db.ForgeProgrammes.Local.SingleOrDefault(x => x.OwnerScope == programme.OwnerScope && x.Id == programme.Id) ??
                 await db.ForgeProgrammes.SingleOrDefaultAsync(x => x.OwnerScope == programme.OwnerScope && x.Id == programme.Id, ct);
