@@ -106,7 +106,7 @@ public sealed partial class RealtimeProtocolTests
         public readonly List<JsonElement> Sent = [];
         private WebSocketState state = WebSocketState.Open;
         public int Connections;
-        public bool ToolScenario, CancelTool, Coaching, EmitAudio;
+        public bool ToolScenario, CancelTool, Coaching, EmitAudio, ForgeStart;
         public string? RejectedSessionParameter;
         public bool RejectWithWrongEventId, RejectFallback;
         private int responses;
@@ -141,7 +141,7 @@ public sealed partial class RealtimeProtocolTests
             var starting = name == "core_practice_start";
             var args = Coaching ? JsonSerializer.Serialize(new { action = starting ? "start" : "answer", utterance_id = captured,
                 exercise_id = starting ? "point-first" : null, story_id = (Guid?)null, story_version = (int?)null, claim_index = (int?)null }) :
-                starting ? JsonSerializer.Serialize(new { utterance_id = captured, mode = "RapidDrill", topic = (string?)null, forge = false }) : JsonSerializer.Serialize(new { utterance_id = captured });
+                starting ? JsonSerializer.Serialize(new { utterance_id = captured, mode = "RapidDrill", topic = ForgeStart ? "SystemDesign" : (string?)null, forge = ForgeStart }) : JsonSerializer.Serialize(new { utterance_id = captured });
             if (Coaching) name = "core_coaching";
             var done = new { type = "response.done", response = new { id = "response-" + responses, status = CancelTool ? "cancelled" : "completed",
                 output = new[] { new { type = "function_call", call_id = "call-" + responses, name, arguments = args } }, usage = new { input_tokens = 10, output_tokens = 10 } } };
@@ -167,7 +167,7 @@ public sealed partial class RealtimeProtocolTests
                 case "response.create":
                     if (ToolScenario) {
                         responses++; Queue(new { type = "response.created", response = new { id = "response-" + responses } });
-                        if (responses == 1) Queue(new { type = "conversation.item.input_audio_transcription.completed", item_id = "user-start", transcript = Coaching ? "Please start point-first coaching." : "Please start a rapid technical drill." });
+                        if (responses == 1) Queue(new { type = "conversation.item.input_audio_transcription.completed", item_id = "user-start", transcript = Coaching ? "Please start point-first coaching." : ForgeStart ? "Forge practice system design" : "Please start a rapid technical drill." });
                         else if (responses == 3) Function("core_practice_answer");
                         else
                         {
