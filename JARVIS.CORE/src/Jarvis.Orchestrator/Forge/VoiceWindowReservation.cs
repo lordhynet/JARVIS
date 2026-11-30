@@ -23,7 +23,7 @@ public sealed class VoiceWindowReservation(ICoreTransaction transaction, IForgeA
         return transaction.ExecuteAsync(async writes =>
         {
             var session = global.RunId;
-            if (!writes.Runtime.ForgeRealtimeBindings.ContainsKey(session)) return new VoiceWindowGrant(writes.ReserveUsage(global), null);
+            if (!writes.Runtime.ForgeRealtimeBindings.TryGetValue(session, out var observed)) return new VoiceWindowGrant(writes.ReserveUsage(global), null);
             var forge = global with { Programme = UsageProgrammes.Forge };
             ForgeRealtimeBinding? binding = null; string? reason = null;
             // Only the read-only Forge eligibility checks are treated as a Forge refusal.
@@ -34,14 +34,17 @@ public sealed class VoiceWindowReservation(ICoreTransaction transaction, IForgeA
                 try
                 {
                     var reservation = writes.ReserveUsage(forge);   // the shared decision refuses before writing anything
-                    writes.Runtime.ForgeWindowAttributions[reservation.Id] = binding;
+                    writes.Runtime.ForgeWindowAttributions[reservation.Id] = ForgeWindowAttribution.From(binding);
                     return new VoiceWindowGrant(reservation, null);
                 }
                 // The Forge sub-allowance is a Forge refusal; every other reservation refusal (global ceiling, pause,
                 // reconciliation, replay) propagates exactly as for an ordinary window.
                 catch (DomainException allowance) when (allowance.Code == UsageProgrammes.ForgeAllowanceReached) { reason = allowance.Code; }
             }
-            writes.Runtime.ForgeRealtimeBindings.Remove(session);
+            // Compare-and-clear: remove only the exact binding this decision observed (full identity, including its continuity
+            // and any pending operation), so an older refusal never clears a newer valid Forge request. The removal commits
+            // with the ordinary window below; a global refusal still rolls everything back.
+            if (writes.Runtime.ForgeRealtimeBindings.TryGetValue(session, out var current) && current == observed) writes.Runtime.ForgeRealtimeBindings.Remove(session);
             return new VoiceWindowGrant(writes.ReserveUsage(global), reason);
         }, ct);
     }
