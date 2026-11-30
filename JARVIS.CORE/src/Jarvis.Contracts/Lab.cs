@@ -1,0 +1,30 @@
+namespace Jarvis.Contracts;
+
+// Engineering Lab notebooks (ADR 0043). One owner scope, derived by Core. A notebook has a stable ID and an incarnation that
+// is new on every create; delete is a tombstone that purges content and keeps the identity, so late retries can never recreate
+// it. Content is bounded vector JSON produced by the app; Core stores it and never interprets or executes it.
+public sealed record LabNotebook(Guid Id, string OwnerScope, Guid Incarnation, long Revision, string Title, string? Canvas,
+    string CanvasChecksum, long CreatedEpoch, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, DateTimeOffset? DeletedAt = null);
+
+// What a device sees: never the owner scope or tombstone internals.
+public sealed record LabNotebookView(Guid Id, Guid Incarnation, long Revision, string Title, string? Canvas, string CanvasChecksum,
+    DateTimeOffset UpdatedAt);
+
+public sealed record LabNotebookSummary(Guid Id, Guid Incarnation, long Revision, string Title, DateTimeOffset UpdatedAt);
+
+// Every mutation carries an operation ID (idempotency) chosen by the device. The owner and device never come from the body.
+public sealed record CreateLabNotebookRequest(Guid OperationId, Guid NotebookId, string Title, string? Canvas = null);
+public sealed record SaveLabCanvasRequest(Guid OperationId, Guid Incarnation, long BaseRevision, string Canvas);
+public sealed record DeleteLabNotebookRequest(Guid OperationId, Guid Incarnation, long BaseRevision);
+
+public enum LabMutationKind { Create = 1, SaveCanvas = 2, Delete = 3 }
+
+// The durable result of one mutation operation: an identical retry returns it without mutating again; the same operation ID
+// with different input refuses. Content-free (fingerprints only).
+public sealed record LabMutationReceipt(Guid OperationId, string OwnerScope, Guid NotebookId, Guid Incarnation, LabMutationKind Kind,
+    string InputFingerprint, long ResultRevision, DateTimeOffset At);
+
+public sealed record LabMutationResult(Guid NotebookId, Guid Incarnation, long Revision, bool Replayed);
+
+// A notebook's identity and state without its content, for counting and listing inside a transaction (never loads Canvas).
+public sealed record LabNotebookHeader(Guid Id, Guid Incarnation, long Revision, string Title, DateTimeOffset UpdatedAt, bool Deleted);
