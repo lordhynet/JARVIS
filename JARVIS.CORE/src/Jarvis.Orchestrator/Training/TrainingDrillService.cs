@@ -72,10 +72,19 @@ public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader ses
                 s.TrainingDrills[active.Id] = bound;
                 return View(s, bound);
             }
+            var drill = Create(s, request, clock.GetUtcNow());
+            s.TrainingDrills.Add(drill.Id, drill); return View(s, drill);
+        }, ct);
+    }
+
+    // Builds a new authored drill for a validated request from current state, without writing it. Shared by the authored start
+    // above and by callers that create the drill inside their own canonical transaction (Forge consumption).
+    internal static TrainingDrill Create(RuntimeState s, StartTrainingDrillRequest request, DateTimeOffset now)
+    {
             Guard.Require(s.TrainingDrills.Count < 1000, 409, "Drill history is full.");
             // Topic filtering happens first, so priority, due ordering and shuffling only ever see that topic.
             var candidates = QuestionBank.All.Where(q => (request.Topic is null || q.Domain == request.Topic) && DrillCatalog.Supports(request.Mode, q)).ToList();
-            if (request.Mode == TrainingMode.SpacedReview) candidates = candidates.Where(q => s.Learning.TryGetValue(q.Id, out var card) && card.DueAt <= clock.GetUtcNow()).ToList();
+            if (request.Mode == TrainingMode.SpacedReview) candidates = candidates.Where(q => s.Learning.TryGetValue(q.Id, out var card) && card.DueAt <= now).ToList();
             if (request.QuestionId is Guid chosen)
             {
                 Guard.Require(request.Mode != TrainingMode.RandomMixedInterview, 400, "Mixed interviews choose multiple domains; do not pin a question.");
@@ -86,7 +95,7 @@ public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader ses
                     : "That topic has no authored questions for this practice style. Try another style, such as a rapid drill."
                 : request.Mode == TrainingMode.SpacedReview ? "No matching technical questions are due. Use another mode for new practice." : "No authored scenario supports this question and mode.");
             double Priority(TrainingQuestion q) => s.Learning.TryGetValue(q.Id, out var item) && item.MasteryScore is double score && score < 3 ? score - 10 :
-                s.Learning.TryGetValue(q.Id, out item) && item.DueAt <= clock.GetUtcNow() ? -1 : !s.TrainingAttempts.Values.Any(a => a.QuestionId == q.Id && a.DeletedAt is null && !a.Skipped) ? 0 : 1;
+                s.Learning.TryGetValue(q.Id, out item) && item.DueAt <= now ? -1 : !s.TrainingAttempts.Values.Any(a => a.QuestionId == q.Id && a.DeletedAt is null && !a.Skipped) ? 0 : 1;
             var ordered = candidates.OrderBy(Priority).ThenBy(q => s.Learning.GetValueOrDefault(q.Id)?.DueAt ?? DateTimeOffset.MinValue).ThenBy(q => q.Id).ToList();
             if (request.Mode == TrainingMode.RandomMixedInterview)
             {
@@ -94,10 +103,9 @@ public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader ses
                 ordered = shuffled.GroupBy(x => x.Domain).Select(g => g.OrderBy(Priority).First()).OrderBy(Priority).Take(3).ToList();
             }
             else ordered = ordered.Take(1).ToList();
-            var drill = new TrainingDrill(request.RequestId, request.SessionId, request.Mode, request.QuestionId, 1, "Active", clock.GetUtcNow(),
+            var drill = new TrainingDrill(request.RequestId, request.SessionId, request.Mode, request.QuestionId, 1, "Active", now,
                 DrillCatalog.Build(request.Mode, ordered), [], request.Topic);
-            s.TrainingDrills.Add(drill.Id, drill); return View(s, drill);
-        }, ct);
+            return drill;
     }
     public Task<TrainingDrillView> CancelAsync(Guid id, int expectedRevision, CancellationToken ct) => store.UpdateAsync(s =>
     {

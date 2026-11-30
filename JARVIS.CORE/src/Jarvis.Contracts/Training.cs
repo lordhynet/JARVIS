@@ -16,7 +16,12 @@ public sealed record TrainingDrill(Guid Id, Guid SessionId, TrainingMode Mode, G
     // Request IDs that successfully resumed this drill, with their input fingerprint, so a replay stays bound here.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyDictionary<Guid, string>? ResumedBy = null,
     // Present only for drills whose questions are generated; authored drills keep exactly their existing shape and behaviour.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] GeneratedDrillState? Generated = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] GeneratedDrillState? Generated = null,
+    // Present only for a drill created by consuming an explicit Forge practice request: content-free programme identity, fixed at
+    // creation (VC2). Every other drill keeps exactly its existing shape.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] TrainingDrillForge? Forge = null);
+
+public sealed record TrainingDrillForge(Guid ProgrammeId, string OwnerScope, int ConfigurationVersion);
 
 // Core-owned binding for the next question a generated drill needs. Logical identity (drill revision, step, outline) plus the
 // current capture/authority binding (trigger utterance, privacy epoch, prepared route) that a generator response must match.
