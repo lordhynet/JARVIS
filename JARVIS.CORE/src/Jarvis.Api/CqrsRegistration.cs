@@ -42,6 +42,7 @@ public static class CqrsRegistration
         services.AddSingleton<Jarvis.Orchestrator.Forge.ForgeProgrammeService>();
         services.AddSingleton<Jarvis.Orchestrator.Forge.ForgeRealtimeAdmission>();
         services.AddSingleton<Jarvis.Orchestrator.Forge.VoiceWindowDispatch>();
+        services.AddSingleton<Jarvis.Orchestrator.Forge.ForgePracticeStart>();
         services.AddSingleton<Jarvis.Orchestrator.Forge.VoiceWindowReservation>();
         services.AddSingleton<Jarvis.Orchestrator.Cqrs.Forge.ForgeCommands>();
         services.AddSingleton<Jarvis.Orchestrator.Cqrs.Forge.ForgeQueries>();

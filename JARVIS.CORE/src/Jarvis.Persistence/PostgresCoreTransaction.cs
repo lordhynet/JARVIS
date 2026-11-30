@@ -54,6 +54,15 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
             (db.ForgeProgrammes.Local.SingleOrDefault(x => x.OwnerScope == ownerScope && x.Id == id) ??
                 await db.ForgeProgrammes.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope && x.Id == id, ct))?.Contract();
         public Task<int> CountForgeProgrammesAsync(string ownerScope) => db.ForgeProgrammes.CountAsync(x => x.OwnerScope == ownerScope && x.DeletedAt == null, ct);
+        // Current values, staged writes included (as in memory): persisted rows come back as their tracked instances, added rows
+        // are only in Local, and owner/deletion is filtered on those current values.
+        public async Task<IReadOnlyList<ForgeProgramme>> ReadLiveForgeProgrammesAsync(string ownerScope)
+        {
+            // Persisted-undeleted rows (a staged deletion still matches here and is filtered below on its tracked value).
+            var persisted = await db.ForgeProgrammes.Where(x => x.OwnerScope == ownerScope && x.DeletedAt == null).ToListAsync(ct);
+            return persisted.Concat(db.ForgeProgrammes.Local).Distinct().Where(x => x.OwnerScope == ownerScope && x.DeletedAt == null)
+                .Select(x => x.Contract()).OrderBy(x => x.Id).ToList();
+        }
         public async Task SaveForgeProgrammeAsync(ForgeProgramme programme) {
             var row = db.ForgeProgrammes.Local.SingleOrDefault(x => x.OwnerScope == programme.OwnerScope && x.Id == programme.Id) ??
                 await db.ForgeProgrammes.SingleOrDefaultAsync(x => x.OwnerScope == programme.OwnerScope && x.Id == programme.Id, ct);
