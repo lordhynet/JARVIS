@@ -63,6 +63,25 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
             return persisted.Concat(db.ForgeProgrammes.Local).Distinct().Where(x => x.OwnerScope == ownerScope && x.DeletedAt == null)
                 .Select(x => x.Contract()).OrderBy(x => x.Id).ToList();
         }
+        public async Task<LabNotebook?> ReadLabNotebookAsync(string ownerScope, Guid id) =>
+            (db.LabNotebooks.Local.SingleOrDefault(x => x.OwnerScope == ownerScope && x.Id == id) ??
+                await db.LabNotebooks.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope && x.Id == id, ct))?.Contract();
+        public async Task<IReadOnlyList<LabNotebook>> ListLabNotebooksAsync(string ownerScope)
+        {
+            var persisted = await db.LabNotebooks.Where(x => x.OwnerScope == ownerScope).ToListAsync(ct);
+            return persisted.Concat(db.LabNotebooks.Local).Distinct().Where(x => x.OwnerScope == ownerScope).Select(x => x.Contract()).OrderBy(x => x.Id).ToList();
+        }
+        public async Task SaveLabNotebookAsync(LabNotebook notebook)
+        {
+            var row = db.LabNotebooks.Local.SingleOrDefault(x => x.OwnerScope == notebook.OwnerScope && x.Id == notebook.Id) ??
+                await db.LabNotebooks.SingleOrDefaultAsync(x => x.OwnerScope == notebook.OwnerScope && x.Id == notebook.Id, ct);
+            if (row is null) { row = new() { OwnerScope = notebook.OwnerScope, Id = notebook.Id }; db.LabNotebooks.Add(row); }
+            row.Apply(notebook);
+        }
+        public async Task<LabMutationReceipt?> ReadLabReceiptAsync(string ownerScope, Guid operationId) =>
+            (db.LabMutationReceipts.Local.SingleOrDefault(x => x.OwnerScope == ownerScope && x.OperationId == operationId) ??
+                await db.LabMutationReceipts.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope && x.OperationId == operationId, ct))?.Contract();
+        public Task AddLabReceiptAsync(LabMutationReceipt receipt) { db.LabMutationReceipts.Add(LabMutationReceiptRow.From(receipt)); return Task.CompletedTask; }
         public async Task SaveForgeProgrammeAsync(ForgeProgramme programme) {
             var row = db.ForgeProgrammes.Local.SingleOrDefault(x => x.OwnerScope == programme.OwnerScope && x.Id == programme.Id) ??
                 await db.ForgeProgrammes.SingleOrDefaultAsync(x => x.OwnerScope == programme.OwnerScope && x.Id == programme.Id, ct);

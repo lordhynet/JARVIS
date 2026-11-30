@@ -18,6 +18,13 @@ public interface ICoreTransactionWrites
     Task<ForgeProgramme?> ReadForgeProgrammeAsync(string ownerScope, Guid id);
     Task<int> CountForgeProgrammesAsync(string ownerScope);
     // Every undeleted programme for an owner, read under this transaction (staged writes included). No permissive default.
+    // Engineering Lab notebooks and their mutation receipts (ADR 0043), read and written under this transaction. No permissive
+    // default: a writer without Lab storage refuses.
+    Task<LabNotebook?> ReadLabNotebookAsync(string ownerScope, Guid id) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task<IReadOnlyList<LabNotebook>> ListLabNotebooksAsync(string ownerScope) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task SaveLabNotebookAsync(LabNotebook notebook) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task<LabMutationReceipt?> ReadLabReceiptAsync(string ownerScope, Guid operationId) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task AddLabReceiptAsync(LabMutationReceipt receipt) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task<IReadOnlyList<ForgeProgramme>> ReadLiveForgeProgrammesAsync(string ownerScope) =>
         throw new DomainException(503, "Forge programmes cannot be read in this transaction.");
     Task SaveForgeProgrammeAsync(ForgeProgramme programme);
@@ -82,6 +89,22 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             return Task.FromResult(ids);
         }
         private readonly Dictionary<(string Owner, Guid Id), ForgeProgramme> stagedForge = [];
+        private readonly Dictionary<(string Owner, Guid Id), LabNotebook> stagedLab = [];
+        private readonly Dictionary<(string Owner, Guid Id), LabMutationReceipt> stagedLabReceipts = [];
+        public Task<LabNotebook?> ReadLabNotebookAsync(string ownerScope, Guid id) =>
+            Task.FromResult(stagedLab.GetValueOrDefault((ownerScope, id)) ?? boundary.LabNotebooks.GetValueOrDefault((ownerScope, id)));
+        public Task<IReadOnlyList<LabNotebook>> ListLabNotebooksAsync(string ownerScope) => Task.FromResult<IReadOnlyList<LabNotebook>>(
+            boundary.LabNotebooks.Values.Where(x => !stagedLab.ContainsKey((x.OwnerScope, x.Id))).Concat(stagedLab.Values)
+                .Where(x => x.OwnerScope == ownerScope).OrderBy(x => x.Id).ToList());
+        public Task SaveLabNotebookAsync(LabNotebook notebook) { stagedLab[(notebook.OwnerScope, notebook.Id)] = notebook; return Task.CompletedTask; }
+        public Task<LabMutationReceipt?> ReadLabReceiptAsync(string ownerScope, Guid operationId) =>
+            Task.FromResult(stagedLabReceipts.GetValueOrDefault((ownerScope, operationId)) ?? boundary.LabReceipts.GetValueOrDefault((ownerScope, operationId)));
+        public Task AddLabReceiptAsync(LabMutationReceipt receipt)
+        {
+            Guard.Require(!boundary.LabReceipts.ContainsKey((receipt.OwnerScope, receipt.OperationId)) && stagedLabReceipts.TryAdd((receipt.OwnerScope, receipt.OperationId), receipt),
+                409, "Lab operation was already recorded.");
+            return Task.CompletedTask;
+        }
         private readonly List<ForgeProtectedRecord> stagedProtected = [];
         private Dictionary<Guid, DeviceGrant>? stagedGrants;
         private readonly Dictionary<Guid, DeviceCommand> stagedCommands = [];
@@ -186,6 +209,8 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
         {
             foreach (var group in stagedGeneratedTombstones.GroupBy(p => p.Value)) runtime.TombstoneGeneratedQuestions(group.Select(p => p.Key).ToHashSet(), group.Key);
             foreach (var (key, programme) in stagedForge) boundary.ForgeProgrammes[key] = programme;
+            foreach (var (key, notebook) in stagedLab) boundary.LabNotebooks[key] = notebook;
+            foreach (var (key, receipt) in stagedLabReceipts) boundary.LabReceipts[key] = receipt;
             boundary.ForgeProtectedRecords.AddRange(stagedProtected);
             // Remove every encrypted revision and its retry material, including newly staged values.
             boundary.ForgeProtectedRecords.RemoveAll(x => boundary.ForgeProgrammes.GetValueOrDefault((x.OwnerScope, x.ProgrammeId)) is not { DeletedAt: null });

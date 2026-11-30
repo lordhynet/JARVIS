@@ -18,6 +18,8 @@ public sealed class MemoryPrivacyBoundary
     public Dictionary<Guid, PrivacyJob> Jobs { get; } = [];
     public Dictionary<Guid, DeviceGrant> DeviceGrants { get; internal set; } = [];
     internal Dictionary<(string Owner, Guid Id), ForgeProgramme> ForgeProgrammes { get; } = [];
+    internal Dictionary<(string Owner, Guid Id), LabNotebook> LabNotebooks { get; } = [];
+    internal Dictionary<(string Owner, Guid Id), LabMutationReceipt> LabReceipts { get; } = [];
     internal List<Jarvis.Orchestrator.Forge.ForgeProtectedRecord> ForgeProtectedRecords { get; } = [];
     public Jarvis.Orchestrator.Travel.TravelState Travel { get; internal set; } = new();
     public Jarvis.Orchestrator.Recordings.RecordingState Recordings { get; internal set; } = new();
@@ -145,6 +147,7 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
             return Task.FromResult(PrivacyData.Export(boundary.Status, State(), Sessions(), snapshot.Runs, snapshot.Events, boundary.Jobs.Values.ToList(), now) with {
                 TravelRoutes = boundary.Travel.Routes.Values.ToArray(), TravelLineStates = boundary.Travel.Lines.Values.ToArray(), InterviewRecordings = boundary.Recordings.Sessions.Values.Select(r => r.View).ToArray(),
                 ForgeProgrammes = boundary.ForgeProgrammes.Count == 0 ? null : boundary.ForgeProgrammes.Values.OrderBy(x => x.Id).ToArray(),
+                LabNotebooks = boundary.LabNotebooks.Count == 0 ? null : boundary.LabNotebooks.Values.OrderBy(x => x.Id).ToArray(),
                 ForgeProtectedRecords = protectedExport,
                 ExportSensitivity = protectedExport is null ? null : ForgeProtectedRevisionExport.Sensitivity,
                 ExportStorageAdvice = protectedExport is null ? null : ForgeProtectedRevisionExport.StorageAdvice });
@@ -190,7 +193,7 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
             {
                 DeviceGrants = boundary.DeviceGrants.Count, DeviceCommands = boundary.DeviceCommands.Count,
                 DeviceReceipts = boundary.DeviceReceipts.Values.Sum(x => x.Count), ContextMemories = state.ContextMemories.Count,
-                ForgeProgrammes = boundary.ForgeProgrammes.Count, CreationReceipts = state.CreationReceipts.Count
+                ForgeProgrammes = boundary.ForgeProgrammes.Count, CreationReceipts = state.CreationReceipts.Count, LabNotebooks = boundary.LabNotebooks.Count
             };
             removed = RecordingRetention.Counts(boundary.Recordings, removed);
             recordingFiles?.EraseAsync(ct).GetAwaiter().GetResult();
@@ -200,6 +203,8 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
             boundary.Travel = new();
             boundary.Recordings = new();
             boundary.ForgeProgrammes.Clear();
+            boundary.LabNotebooks.Clear();
+            boundary.LabReceipts.Clear();
             boundary.ForgeProtectedRecords.Clear();
             boundary.Status = new(boundary.Status.Epoch + 1, boundary.Status.Revision + 1, true, now, request.RequestId); boundary.ErasureKeyFingerprint = fingerprint;
             boundary.Jobs[request.RequestId] = new(request.RequestId, "erasure", PrivacyData.Hash("erasure:" + boundary.Status.Epoch), now, removed);
