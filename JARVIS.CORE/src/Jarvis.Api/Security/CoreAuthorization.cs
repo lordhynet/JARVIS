@@ -23,6 +23,8 @@ public static class CorePolicies
     public const string DomainManage = "CoreOwnerStepUp:domain.manage";
     public const string IntelligenceEvaluate = "CoreOwnerStepUp:" + Jarvis.Orchestrator.Intelligence.IntelligenceEvaluation.ManageScope;
     public const string BudgetManage = "CoreOwnerStepUp:budget.manage";
+    // Personal Engineering Lab: the owner, or an Android device with a current Lab grant for its presented credential (ADR 0042).
+    public const string LabDevice = "CoreLabDevice";
 }
 
 /// <summary>Turns the identity validated by ApiKeyMiddleware into the principal used by endpoint policies.</summary>
@@ -53,6 +55,22 @@ public sealed class JarvisItemAuthenticationHandler(
 public sealed record JarvisActorRequirement(string Actor) : IAuthorizationRequirement;
 public sealed record OwnerStepUpRequirement(string Scope) : IAuthorizationRequirement;
 public sealed class UndeclaredEndpointRequirement : IAuthorizationRequirement;
+public sealed class LabDeviceRequirement : IAuthorizationRequirement;
+
+// Re-reads current device, credential and grant state on every request; the UI mode never grants or removes access.
+public sealed class LabDeviceRequirementHandler(IRuntimeStore runtime, IDeviceGrantStore grants, TimeProvider clock, IHttpContextAccessor accessor)
+    : AuthorizationHandler<LabDeviceRequirement>
+{
+    protected override async Task HandleRequirementAsync(AuthorizationHandlerContext context, LabDeviceRequirement requirement)
+    {
+        var http = context.Resource as HttpContext ?? accessor.HttpContext;
+        if (http?.Items[ApiKeyMiddleware.ActorItem] is not CoreActor actor) return;
+        if (context.User.HasClaim("jarvis_actor", "owner")) { context.Succeed(requirement); return; }
+        var reported = http.Request.Headers[Jarvis.Contracts.LabProtocol.DeviceLockHeader];
+        if (reported.Count == 1 && await LabAccess.IsEntitledAsync(runtime, grants, actor.DeviceId, actor.CredentialHash, reported[0], clock.GetUtcNow(), http.RequestAborted))
+            context.Succeed(requirement);
+    }
+}
 
 public sealed class JarvisActorRequirementHandler : AuthorizationHandler<JarvisActorRequirement>
 {
@@ -110,12 +128,14 @@ public static class CoreAuthorizationRegistration
             options.AddPolicy(CorePolicies.Owner, p => p.RequireAuthenticatedUser().AddRequirements(new JarvisActorRequirement("owner")));
             options.AddPolicy(CorePolicies.Companion, p => p.RequireAuthenticatedUser().AddRequirements(new JarvisActorRequirement("companion")));
             options.AddPolicy(CorePolicies.OwnerOrCompanion, p => p.RequireAuthenticatedUser());
+            options.AddPolicy(CorePolicies.LabDevice, p => p.RequireAuthenticatedUser().AddRequirements(new LabDeviceRequirement()));
             options.FallbackPolicy = new AuthorizationPolicyBuilder(CorePolicies.Scheme).RequireAuthenticatedUser()
                 .AddRequirements(new UndeclaredEndpointRequirement()).Build();
         });
         services.AddSingleton<IAuthorizationPolicyProvider, CoreStepUpPolicyProvider>();
         services.AddSingleton<IAuthorizationHandler, JarvisActorRequirementHandler>();
         services.AddSingleton<IAuthorizationHandler, OwnerStepUpHandler>();
+        services.AddSingleton<IAuthorizationHandler, LabDeviceRequirementHandler>();
         services.AddSingleton<IAuthorizationHandler, UndeclaredEndpointHandler>();
         return services;
     }

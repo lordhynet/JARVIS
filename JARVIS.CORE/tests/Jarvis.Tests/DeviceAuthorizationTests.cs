@@ -86,7 +86,8 @@ public sealed class DeviceAuthorizationTests
     {
         using var host = new JarvisApiFactory(); var issued = await Enrol(host); using var phone = Companion(host, issued);
         var descriptors = await phone.GetFromJsonAsync<DeviceCapabilityDescriptor[]>("/api/device-capabilities", LifeScenarioTests.Json);
-        Assert.Equal(14, descriptors!.Length);
+        Assert.Equal(15, descriptors!.Length);   // 14 action capabilities plus the Lab access capability (ADR 0042)
+        Assert.Contains(descriptors, d => d.Id == LabAccess.CapabilityId && d.Version == LabAccess.CapabilityVersion && d.Risk == DeviceCapabilityRisk.Sensitive);
         Assert.All(WindowsDeviceCapabilities.All, installed => Assert.Contains(descriptors, descriptor => descriptor.Id == installed.Id && descriptor.Version == installed.Version));
         var descriptor = Assert.Single(descriptors, x => x.Id == BuiltInDeviceCapabilities.HomeAssistantTurn);
         Assert.Equal("homeassistant.turn", descriptor.Id);

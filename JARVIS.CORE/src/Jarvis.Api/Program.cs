@@ -218,13 +218,15 @@ builder.Services.AddSingleton<DeviceGrantService>();
 builder.Services.AddSingleton<DeviceCommandService>();
 builder.Services.AddSingleton<DeviceReceiptService>();
 builder.Services.AddSingleton<Jarvis.Orchestrator.Runtime.IDeviceCapabilityCatalog>(
-    _ => new Jarvis.Orchestrator.Runtime.DeviceCapabilityCatalog(Jarvis.Orchestrator.Runtime.BuiltInDeviceCapabilities.All.Concat(WindowsDeviceCapabilities.All)));
+    _ => new Jarvis.Orchestrator.Runtime.DeviceCapabilityCatalog(Jarvis.Orchestrator.Runtime.BuiltInDeviceCapabilities.All.Concat(WindowsDeviceCapabilities.All)
+        .Concat(Jarvis.Orchestrator.Runtime.LabAccess.All)));
 builder.Services.AddSingleton<OwnerAuthorization>();
 builder.Services.AddSingleton<BrowserOwnerAccess>();
 builder.Services.AddSingleton<Jarvis.Orchestrator.Domains.IWorkflowCatalog, Jarvis.Orchestrator.Domains.WorkflowCatalog>();
 builder.Services.AddSingleton<Jarvis.Orchestrator.Domains.ICapabilityCatalog>(s => new Jarvis.Orchestrator.Domains.CapabilityCatalog(
     Jarvis.Api.Voice.CoreVoiceTools.CapabilitiesFor(s.GetRequiredService<Jarvis.Orchestrator.Training.PracticeGenerationOptions>().Enabled).Concat(AgentCapabilityIds.BuiltIns).Concat(
-        s.GetRequiredService<IDeviceCapabilityCatalog>().Installed.Select(d => new Jarvis.Orchestrator.Domains.CapabilityDescriptor(d.Id, d.Description,
+        // Access capabilities (the Lab) are not actions: they never become agent or domain capabilities.
+        s.GetRequiredService<IDeviceCapabilityCatalog>().Installed.Where(d => !Jarvis.Orchestrator.Runtime.LabAccess.Is(d.Id, d.Version)).Select(d => new Jarvis.Orchestrator.Domains.CapabilityDescriptor(d.Id, d.Description,
             Jarvis.Orchestrator.Domains.CapabilityRisk.ExternalAction, d.Version, d.ArgumentSchemaJson, [ReasoningDataClass.Personal],
             d.Risk is DeviceCapabilityRisk.Sensitive or DeviceCapabilityRisk.Irreversible, d.Risk == DeviceCapabilityRisk.Irreversible, ActionRisk: d.Risk)))));
 builder.Services.AddSingleton<Jarvis.Orchestrator.Domains.ICapabilityRegistry>(s => s.GetRequiredService<Jarvis.Orchestrator.Domains.ICapabilityCatalog>());
@@ -355,6 +357,7 @@ app.MapSessionEndpoints();
 app.MapRuntimeEndpoints();
 app.MapHub<StatusHub>("/hubs/status").RequireAuthorization(CorePolicies.Owner);
 app.MapDeviceCapabilityEndpoints();
+app.MapLabEndpoints();
 app.MapDeviceGrantEndpoints();
 app.MapDeviceCommandEndpoints();
 

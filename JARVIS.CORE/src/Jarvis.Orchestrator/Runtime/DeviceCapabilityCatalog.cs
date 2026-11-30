@@ -68,12 +68,15 @@ public sealed class DeviceCapabilityCatalog : IDeviceCapabilityCatalog
         ? descriptor.Descriptor : throw new DomainException(404, "Device capability version is not installed.");
 
     public bool HasValidConstraints(string id, string version, string? constraintsJson) =>
+        LabAccess.Is(id, version) ? entries.ContainsKey((id, version)) && LabAccess.HasValidConstraints(constraintsJson) :
         WindowsDeviceCapabilities.Installed(id, version)
             ? entries.TryGetValue((id, version), out var windows) && DeviceJsonSchema.TryReadObject(constraintsJson, 8000, out var scope) &&
                 DeviceJsonSchema.Accepts(windows.Constraints, scope) && WindowsDeviceCapabilities.Constraints(id, version, constraintsJson)
             : TryReadAllowlist(id, version, constraintsJson, out _, out _, out _);
 
+    // An access capability (the Lab) is never a device action: it accepts no receipts and permits no command.
     public bool AcceptsReceipt(string id, string version, DeviceReceiptKind kind, string? payloadJson) =>
+        !LabAccess.Is(id, version) &&
         entries.TryGetValue((id, version), out var entry) &&
         DeviceJsonSchema.TryReadObject(payloadJson, 8_000, out var payload) && DeviceJsonSchema.Accepts(entry.Receipt, payload) &&
         (!(BuiltInDeviceCapabilities.IsHomeAssistant(id, version) || WindowsDeviceCapabilities.Installed(id, version)) ||
@@ -81,6 +84,7 @@ public sealed class DeviceCapabilityCatalog : IDeviceCapabilityCatalog
             accepted.ValueKind == (kind == DeviceReceiptKind.Failed ? JsonValueKind.False : JsonValueKind.True));
 
     public bool Permits(string id, string version, string? constraintsJson, string? argumentsJson) =>
+        !LabAccess.Is(id, version) && (
         WindowsDeviceCapabilities.Installed(id, version) ? entries.TryGetValue((id, version), out var windows) &&
             DeviceJsonSchema.TryReadObject(argumentsJson, 8000, out var parameters) && DeviceJsonSchema.Accepts(windows.Arguments, parameters) &&
             HasValidConstraints(id, version, constraintsJson) && WindowsDeviceCapabilities.Permits(id, version, constraintsJson, argumentsJson) :
@@ -88,7 +92,7 @@ public sealed class DeviceCapabilityCatalog : IDeviceCapabilityCatalog
         DeviceJsonSchema.TryReadObject(argumentsJson, 8_000, out var arguments) &&
         DeviceJsonSchema.Accepts(entry!.Arguments, arguments) &&
         arguments.TryGetProperty("entityId", out var entity) && entity.ValueKind == JsonValueKind.String &&
-        allowed.Contains(entity.GetString()!) && WithinConstraints(id, arguments, constraints);
+        allowed.Contains(entity.GetString()!) && WithinConstraints(id, arguments, constraints));
 
     private static bool WithinConstraints(string id, JsonElement arguments, JsonElement constraints)
     {
