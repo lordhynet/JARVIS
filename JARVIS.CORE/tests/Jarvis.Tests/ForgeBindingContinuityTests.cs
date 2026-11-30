@@ -67,8 +67,13 @@ public sealed class ForgeBindingContinuityTests
         Assert.Equal(UsageProgrammes.Forge, (await w.Reserve()).Reservation.Programme);
     }
 
-    [Fact]
-    public async Task A_Forge_window_prepared_before_a_reload_is_refused_at_dispatch_as_replaceable_and_keeps_its_label()
+    public static TheoryData<string> DispatchLosses => new() { "reload", "legacy-empty-host", "pending-owned", "other-host" };
+
+    // BC1: a continuity refusal at dispatch commits the invalidation of exactly the stale binding before the refusal is raised,
+    // without any later reservation or fallback, and leaves the prepared window's accounting and frozen attribution unchanged.
+    [Theory]
+    [MemberData(nameof(DispatchLosses))]
+    public async Task A_dispatch_continuity_refusal_is_replaceable_and_durably_clears_the_stale_binding(string loss)
     {
         using var root = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
         var w = await Build(root);
@@ -77,10 +82,45 @@ public sealed class ForgeBindingContinuityTests
         await bound.Admission.BindAsync(bound.Session, bound.Programme.Id);
         var prepared = (await bound.Reserve()).Reservation;
         Assert.Equal(UsageProgrammes.Forge, prepared.Programme);
-        bound.Reloads.Trigger();
+        if (loss == "reload") bound.Reloads.Trigger();
+        else await bound.Store.UpdateAsync(s =>
+        {
+            var b = s.ForgeRealtimeBindings[bound.Session];
+            s.ForgeRealtimeBindings[bound.Session] = loss switch
+            {
+                "legacy-empty-host" => b with { AvailabilityHost = Guid.Empty, AvailabilityGeneration = 0 },
+                "pending-owned" => b with { PendingOperationId = Guid.NewGuid() },
+                _ => b with { AvailabilityHost = Guid.NewGuid() }
+            };
+            return true;
+        });
+        var before = await bound.Store.ReadAsync(s => (s.UsageReservations[prepared.Id], s.ForgeWindowAttributions[prepared.Id]));
+
+        var error = await Assert.ThrowsAsync<DomainException>(() => bound.Services.GetRequiredService<VoiceWindowDispatch>().MarkDispatchedAsync(ticket.Lease, prepared.Id, default));
+
+        Assert.True(VoiceWindowDispatch.IsReplaceable(error));
+        Assert.False(await bound.Bound());   // committed, read straight after the refusal
+        var after = await bound.Store.ReadAsync(s => (s.UsageReservations[prepared.Id], s.ForgeWindowAttributions[prepared.Id], s.ProviderAttempts[prepared.Id].Outcome));
+        Assert.Equal(before.Item1, after.Item1);   // reservation, label and commitment unchanged
+        Assert.Equal(before.Item2, after.Item2);   // frozen attribution unchanged
+        Assert.Equal(ProviderAttemptOutcome.Preparing, after.Item3);
+    }
+
+    // A refusal that is not a continuity loss (here a paused programme) still commits nothing: the binding stays.
+    [Fact]
+    public async Task A_non_continuity_dispatch_refusal_still_rolls_back_and_keeps_the_binding()
+    {
+        using var root = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
+        var w = await Build(root);
+        var ticket = await LockedVoiceBoundaryTests.StartAsync(w.Services, locked: false);
+        var bound = w with { Session = ticket.Lease.SessionId };
+        await bound.Admission.BindAsync(bound.Session, bound.Programme.Id);
+        var prepared = (await bound.Reserve()).Reservation;
+        await bound.Services.GetRequiredService<ForgeProgrammeService>().PauseAsync(bound.Programme.Id, new(bound.Programme.Revision, true));
+        var binding = await bound.Store.ReadAsync(s => s.ForgeRealtimeBindings[bound.Session]);
         var error = await Assert.ThrowsAsync<DomainException>(() => bound.Services.GetRequiredService<VoiceWindowDispatch>().MarkDispatchedAsync(ticket.Lease, prepared.Id, default));
         Assert.True(VoiceWindowDispatch.IsReplaceable(error));
-        Assert.Equal(UsageProgrammes.Forge, await bound.Store.ReadAsync(s => s.UsageReservations[prepared.Id].Programme));
+        Assert.Equal(binding, await bound.Store.ReadAsync(s => s.ForgeRealtimeBindings[bound.Session]));
         Assert.Equal(ProviderAttemptOutcome.Preparing, await bound.Store.ReadAsync(s => s.ProviderAttempts[prepared.Id].Outcome));
     }
 
