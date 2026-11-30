@@ -21,7 +21,8 @@ data class ScreenState(
     val certificateTrust: String? = null, val pairingHost: String? = null,
     val handoffs: CompanionHandoffView? = null,
     // Lab mode (ADR 0041): which experience is shown, and the latest Lab access check. Presentation only.
-    val mode: AppMode = AppMode.AudioOnly, val lab: LabStatus? = null
+    val mode: AppMode = AppMode.AudioOnly, val lab: LabStatus? = null,
+    val labExplanations: List<LabExplanation> = emptyList(), val labExplanationNotice: String = ""
 )
 
 enum class LabStatus { Checking, Granted, NotGranted, Locked, Unreachable }
@@ -29,6 +30,7 @@ enum class LabStatus { Checking, Granted, NotGranted, Locked, Unreachable }
 /** Connection/device/audio transport only. Conversation and feature state live on Core. */
 class JarvisViewModel(application: Application) : AndroidViewModel(application) {
     private val vault = CredentialVault(application)
+    private val publicLessons = LabExplanationCache(application)
     private val mutable = MutableStateFlow(ScreenState())
     val state = mutable.asStateFlow()
     private var api: CoreApi? = null
@@ -38,6 +40,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private var acceptedSession: String? = null
     private var handoffOperation: Pair<String, String>? = null
     private var connectionRefreshNeeded = false
+    private var labCheckGeneration = 0L
     private fun locked() = getApplication<Application>().getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked
     private val uiPrefs = application.getSharedPreferences("jarvis.ui", android.content.Context.MODE_PRIVATE)
     private fun savedMode() = LabModePolicy.modeFrom(uiPrefs.getString("mode", null))
@@ -45,25 +48,51 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Switch the shown experience. Voice and audio ownership are untouched; Lab access is decided by Core, not by this switch. */
     fun setMode(mode: AppMode) {
+        labCheckGeneration++
         uiPrefs.edit().putString("mode", mode.name).apply()
-        mutable.update { it.copy(mode = mode, lab = null) }
+        mutable.update { it.copy(mode = mode, lab = null, labExplanations = emptyList(), labExplanationNotice = "") }
         if (mode == AppMode.Lab) checkLab()
     }
 
     /** Ask Core whether this device may use the Lab, reporting the current lock state. A locked phone is not asked at all. */
     fun checkLab() {
+        val checkGeneration = ++labCheckGeneration
         val client = api ?: run { mutable.update { it.copy(lab = LabStatus.Unreachable) }; return }
-        if (locked()) { mutable.update { it.copy(lab = LabStatus.Locked) }; return }
+        if (locked()) { mutable.update { it.copy(lab = LabStatus.Locked, labExplanations = emptyList()) }; return }
         mutable.update { it.copy(lab = LabStatus.Checking) }
+        val lessonGeneration = publicLessons.generation()
         viewModelScope.launch {
-            val status = try { if (client.labAccess(keyguardLocked = locked()).granted) LabStatus.Granted else LabStatus.NotGranted }
+            var lessons = emptyList<LabExplanation>()
+            var lessonNotice = ""
+            val status = try {
+                if (client.labAccess(keyguardLocked = locked()).granted) {
+                    try {
+                        lessons = client.labExplanations(keyguardLocked = locked())
+                        if (api === client) withContext(Dispatchers.IO) { publicLessons.save(lessons, lessonGeneration) }
+                    } catch (error: Exception) {
+                        if (error is CancellationException || revoked(error) || error is CoreHttpException && error.status == 403) throw error
+                        lessons = withContext(Dispatchers.IO) { publicLessons.read() }
+                        lessonNotice = "Core's examples could not be refreshed. Only previously saved public examples are available; no private notebook is opened."
+                    }
+                    LabStatus.Granted
+                } else LabStatus.NotGranted
+            }
                 catch (error: Exception) {
                     if (error is CancellationException) throw error
                     // A loss of authority (revoked credential, erased or changed Core data) goes through the existing
                     // revocation: stop voice, clear the connection, mark privacy revoked. An ordinary 403 is just "not granted".
-                    LabModePolicy.statusFor(error, revoked(error)) ?: run { revoke(client, CompanionAccessPolicy.eraseLegacyFor(error)); return@launch }
+                    val failure = LabModePolicy.statusFor(error, revoked(error)) ?: run { revoke(client, CompanionAccessPolicy.eraseLegacyFor(error)); return@launch }
+                    if (failure == LabStatus.Unreachable && error is java.io.IOException) {
+                        lessons = withContext(Dispatchers.IO) { publicLessons.read() }
+                        lessonNotice = "Offline: saved public worked examples only. Private Lab content still needs current Core access."
+                    }
+                    failure
                 }
-            if (api === client) mutable.update { it.copy(lab = status) }
+            if (api === client && mutable.value.mode == AppMode.Lab && checkGeneration == labCheckGeneration) {
+                if (status == LabStatus.NotGranted) { publicLessons.clear(); lessons = emptyList() }
+                mutable.update { it.copy(lab = if (locked()) LabStatus.Locked else status,
+                    labExplanations = if (locked()) emptyList() else lessons, labExplanationNotice = lessonNotice) }
+            }
         }
     }
     fun sendHandoff(target: CompanionHandoffTarget) = work { client ->
@@ -132,7 +161,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
     fun connect(url: String, token: String, pin: String? = null) {
-        if (vault.read() != SavedConnection(url.trim().trimEnd('/'), token.trim(), pin)) stopAudio()
+        if (vault.read() != SavedConnection(url.trim().trimEnd('/'), token.trim(), pin)) { stopAudio(); publicLessons.clear() }
         api?.invalidate(); viewModelScope.coroutineContext.cancelChildren(); api = null; connection = null; preparationId = null; acceptedSession = null; handoffOperation = null
         viewModelScope.launch {
             val offeredTrust = offer?.let { CertificatePin.trustLabel(it.certificateSha256, connected = false) }
@@ -258,6 +287,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
     private fun revoke(client: CoreApi, eraseLegacy: Boolean) {
         client.invalidate(); if (api !== client) return
+        publicLessons.clear()
         stopAudio(); val saved = connection; api = null; connection = null; preparationId = null; acceptedSession = null; handoffOperation = null
         viewModelScope.coroutineContext.cancelChildren()
         var cleaned = true
@@ -266,6 +296,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         mutable.value = ScreenState(privacyRevoked = true, notice = if (cleaned) "Core access changed. Voice stopped; reconnect with the current Core." else "Core access changed. Voice stopped; local legacy-file cleanup needs retry in Settings.")
     }
     fun disconnect() {
+        publicLessons.clear()
         stopAudio(); api?.invalidate(); api = null; connection = null; offer = null; preparationId = null; acceptedSession = null; handoffOperation = null
         viewModelScope.coroutineContext.cancelChildren()
         vault.clear()

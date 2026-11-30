@@ -10,8 +10,11 @@ import uk.jarvis.mobile.contracts.CoreLabProtocol
 /** ADR 0041: Lab mode and audio-only mode reach separate, non-overlapping Core surfaces. */
 class LabRoutesTest {
     @Test
-    fun labModeReachesOnlyTheLabAccessCheck() {
+    fun labModeReachesOnlyAccessAndPublicExamples() {
         assertTrue(LabRoutes.allowed(CoreLabProtocol.ACCESS, "GET"))
+        assertTrue(LabRoutes.allowed(CoreLabProtocol.EXPLANATIONS, "GET"))
+        assertFalse(LabRoutes.allowed(CoreLabProtocol.EXPLANATIONS, "POST"))
+        assertFalse(LabRoutes.allowed(CoreLabProtocol.EXPLANATIONS + "/../notebooks", "GET"))
         assertFalse(LabRoutes.allowed(CoreLabProtocol.ACCESS, "POST"))
         assertFalse(LabRoutes.allowed("/api/lab/v1/notebooks", "GET"))   // notebook routes come in a later slice
         assertFalse(LabRoutes.allowed("/api/learning", "GET"))
@@ -21,6 +24,7 @@ class LabRoutesTest {
     @Test
     fun theAudioCompanionNeverReachesLabRoutes() {
         assertFalse(CompanionRoutes.allowed(CoreLabProtocol.ACCESS, "GET"))
+        assertFalse(CompanionRoutes.allowed(CoreLabProtocol.EXPLANATIONS, "GET"))
         assertFalse(CompanionRoutes.allowed("/api/lab/v1/notebooks", "POST"))
     }
 

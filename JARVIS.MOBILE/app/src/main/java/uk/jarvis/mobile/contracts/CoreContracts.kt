@@ -26,6 +26,7 @@ internal object CoreRecordingProtocol {
 
 internal object CoreLabProtocol {
     const val ACCESS = "/api/lab/v1/access"
+    const val EXPLANATIONS = "/api/lab/v1/explanations"
     const val DEVICE_LOCK = "X-Jarvis-Device-Lock"
     const val UNLOCKED = "unlocked"
     const val LOCKED = "locked"

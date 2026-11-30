@@ -4,10 +4,10 @@ import uk.jarvis.mobile.contracts.CoreLabProtocol
 
 /**
  * Lab mode's own Core surface (ADR 0041/0042). Separate from the audio companion allowlist: Lab mode reaches only Lab
- * routes, and audio-only mode never reaches them. This slice allows only the access check; notebook routes come later.
+ * routes, and audio-only mode never reaches them. Public worked examples do not open any notebook or management route.
  */
 internal object LabRoutes {
-    fun allowed(path: String, method: String): Boolean = method == "GET" && path == CoreLabProtocol.ACCESS
+    fun allowed(path: String, method: String): Boolean = method == "GET" && path in setOf(CoreLabProtocol.ACCESS, CoreLabProtocol.EXPLANATIONS)
 
     /** The device's current lock state, reported on every Lab request. Core refuses anything but an explicit "unlocked". */
     fun lockReport(keyguardLocked: Boolean): String = if (keyguardLocked) CoreLabProtocol.LOCKED else CoreLabProtocol.UNLOCKED
