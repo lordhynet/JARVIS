@@ -247,14 +247,17 @@ public sealed class ForgePendingStartTests
         Assert.True(await w.Starts.StopAsync(w.Session));
 
         await w.Programme();
-        var error = await Assert.ThrowsAsync<DomainException>(() => w.Request(pending.UtteranceId));
+        // The stopped request has ended (PS2): its utterance can never restart, even on PostgreSQL.
+        Assert.Equal(ForgePracticeStart.Ended, (await Assert.ThrowsAsync<DomainException>(() => w.Request(pending.UtteranceId))).Code);
+        var fresh = await w.Say("Forge practice system design again");
+        var error = await Assert.ThrowsAsync<DomainException>(() => w.Request(fresh));
         Assert.Contains("More than one", error.Message);
         Assert.Equal((false, false), await w.State());
 
         var reader = host.Services.GetRequiredService<IForgeProgrammeReader>();
         var second = (await reader.ListAsync(ForgeProgrammePolicy.OwnerScope)).Single(p => p.Id != programme.Id);
         await host.Services.GetRequiredService<ForgeProgrammeService>().PauseAsync(second.Id, new(second.Revision, true));
-        await w.Request(pending.UtteranceId);
+        await w.Request(fresh);
         Assert.Equal((true, true), await w.State());
         Assert.True(await host.Services.GetRequiredService<ForgeProgrammeService>().DeleteAsync(programme.Id, programme.Revision));
         Assert.Equal((false, false), await w.State());
