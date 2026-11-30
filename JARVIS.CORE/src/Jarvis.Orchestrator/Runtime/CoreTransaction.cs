@@ -17,6 +17,9 @@ public interface ICoreTransactionWrites
     RuntimeState Runtime { get; }
     Task<ForgeProgramme?> ReadForgeProgrammeAsync(string ownerScope, Guid id);
     Task<int> CountForgeProgrammesAsync(string ownerScope);
+    // Every undeleted programme for an owner, read under this transaction (staged writes included). No permissive default.
+    Task<IReadOnlyList<ForgeProgramme>> ReadLiveForgeProgrammesAsync(string ownerScope) =>
+        throw new DomainException(503, "Forge programmes cannot be read in this transaction.");
     Task SaveForgeProgrammeAsync(ForgeProgramme programme);
     Task<ForgeProtectedRecord?> ReadForgeProtectedRecordAsync(ForgeProtectedKind kind, string ownerScope, Guid programmeId, Guid id);
     Task<ForgeProtectedRecord?> ReadForgeProtectedRequestAsync(ForgeProtectedKind kind, string ownerScope, Guid programmeId, Guid requestId);
@@ -90,6 +93,9 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
         public Task<int> CountForgeProgrammesAsync(string ownerScope) => Task.FromResult(
             boundary.ForgeProgrammes.Values.Where(x => !stagedForge.ContainsKey((x.OwnerScope, x.Id))).Concat(stagedForge.Values)
                 .Count(x => x.OwnerScope == ownerScope && x.DeletedAt is null));
+        public Task<IReadOnlyList<ForgeProgramme>> ReadLiveForgeProgrammesAsync(string ownerScope) => Task.FromResult<IReadOnlyList<ForgeProgramme>>(
+            boundary.ForgeProgrammes.Values.Where(x => !stagedForge.ContainsKey((x.OwnerScope, x.Id))).Concat(stagedForge.Values)
+                .Where(x => x.OwnerScope == ownerScope && x.DeletedAt is null).OrderBy(x => x.Id).ToList());
         public Task SaveForgeProgrammeAsync(ForgeProgramme programme) {
             stagedForge[(programme.OwnerScope, programme.Id)] = programme;
             return Task.CompletedTask;

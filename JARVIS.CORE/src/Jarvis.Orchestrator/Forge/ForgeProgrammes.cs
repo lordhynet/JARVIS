@@ -86,7 +86,9 @@ public sealed class ForgeProgrammeService(ICoreTransaction transaction, IForgeAv
             await writes.SaveForgeProgrammeAsync(current with { DeletedAt = now, UpdatedAt = now, Paused = true, Revision = checked(current.Revision + 1) });
             // A deleted programme leaves no conversation bound to it; later windows are global.
             foreach (var bound in writes.Runtime.ForgeRealtimeBindings.Values.Where(b => b.ProgrammeId == id).Select(b => b.SessionId).ToArray())
-                writes.Runtime.ForgeRealtimeBindings.Remove(bound);
+            { writes.Runtime.ForgeRealtimeBindings.Remove(bound); writes.Runtime.ForgePendingStarts.Remove(bound); }
+            foreach (var orphan in writes.Runtime.ForgePendingStarts.Values.Where(x => x.ProgrammeId == id).Select(x => x.SessionId).ToArray())
+                writes.Runtime.ForgePendingStarts.Remove(orphan);
             return true;
         }, ct);
     }

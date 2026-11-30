@@ -64,6 +64,18 @@ public sealed class ForgeRealtimeAdmission(ICoreTransaction transaction, IForgeA
         return programme;
     }
 
+    // Compare-and-clear: removes the binding only if it still equals the full record observed (continuity and pending fields
+    // included), together with the pending start it owns, so an older invalidation never clears a newer valid request. Runs
+    // inside the caller's composite transaction; accounting is never touched.
+    public static bool Invalidate(RuntimeState s, ForgeRealtimeBinding? observed)
+    {
+        if (observed is null || !s.ForgeRealtimeBindings.TryGetValue(observed.SessionId, out var current) || current != observed) return false;
+        s.ForgeRealtimeBindings.Remove(observed.SessionId);
+        if (observed.PendingOperationId is { } operation && s.ForgePendingStarts.TryGetValue(observed.SessionId, out var pending) &&
+            pending.OperationId == operation) s.ForgePendingStarts.Remove(observed.SessionId);
+        return true;
+    }
+
     public const string ContinuityLost = "forge_continuity_lost";
 
     // The desired binding may authorise new Forge work only while it is continuous with current availability: the same host

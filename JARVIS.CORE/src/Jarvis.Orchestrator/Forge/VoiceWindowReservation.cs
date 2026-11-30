@@ -44,7 +44,7 @@ public sealed class VoiceWindowReservation(ICoreTransaction transaction, IForgeA
             // Compare-and-clear: remove only the exact binding this decision observed (full identity, including its continuity
             // and any pending operation), so an older refusal never clears a newer valid Forge request. The removal commits
             // with the ordinary window below; a global refusal still rolls everything back.
-            if (writes.Runtime.ForgeRealtimeBindings.TryGetValue(session, out var current) && current == observed) writes.Runtime.ForgeRealtimeBindings.Remove(session);
+            ForgeRealtimeAdmission.Invalidate(writes.Runtime, observed);
             return new VoiceWindowGrant(writes.ReserveUsage(global), reason);
         }, ct);
     }
