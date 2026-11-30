@@ -322,3 +322,51 @@ If continuing authority **can't be established** (any check fails, or a recorded
 - reconnect, restart or handoff: inert;
 - a skipped window or more than 60 seconds: inert;
 - an uninterrupted start consumes once, and a duplicate replays.
+
+### Caller revision R4: continuity governs paid admission, not only consumption (responds to the R3 residual VC3)
+R3's continuity proof now runs **before any new paid Forge reservation and again at activation and dispatch**, not only when the drill is consumed.
+
+**Binding state.** The desired `ForgeRealtimeBinding` gains these identifier fields:
+- `AvailabilityGeneration` and `HostInstance`: from `ForgeSettings`, recorded at bind;
+- `PendingOperationId`: non-null while the binding is **pending-owned**, meaning created by an explicit start not yet consumed.
+
+The frozen per-window attribution becomes an explicit content-free projection, `ForgeWindowAttribution(SessionId, ProgrammeId, OwnerScope, ConfigurationVersion)`. It never copies generation, host or pending fields.
+
+**Continuity check (`RequireBindingContinuity`)** runs inside the same composite transaction as:
+- `VoiceWindowReservation.ReserveAsync` (before choosing Forge);
+- `RequireDispatchableAsync` (activation and dispatch).
+
+The session passes its held lease and window number (Core-held, like the lease today).
+
+For **any** binding:
+- the current availability generation and host instance must equal the recorded ones. An unobserved disable then re-enable, or a restart, fails this; a missed observation can't prove continuity, so it fails.
+
+For a **pending-owned** binding, additionally:
+- the pending record with the same `PendingOperationId` exists;
+- the latest unrestricted captured turn is still its utterance;
+- the current canonical lease matches the recorded fence, session and device;
+- the window is the immediate successor of the creating window on that connection;
+- age is at most 60 seconds.
+
+For an **active** binding (its pending start already consumed, so a Forge drill exists): continuity across a reconnect on the same host and generation is allowed, because the drill's own canonical write fence (VC2) still governs every effect.
+
+**On failure: an atomic compare-and-delete, never a blind clear.**
+- In the same transaction, remove the pending record **and** the binding only if the binding is unchanged since it was read: same `PendingOperationId` (or the same active generation) and the same programme and configuration.
+- A newer valid explicit start (a different operation ID) is never cleared by an older invalidation.
+- **Reservation** then proceeds as an ordinary, independently authorized global window (the #75 path), or refuses if global admission refuses.
+- **Dispatch** refuses with a replaceable code. #76's conditional known-undispatched discard applies: a `Preparing` attempt is released at zero and replaced by a global window, while `Dispatched` or `Uncertain` keeps its maximum and isn't replaced. Labels are never changed.
+
+**Consumption (R3) is unchanged except for one step:** the atomic consume also clears `PendingOperationId`, so the binding becomes active. It still re-runs the continuity proof.
+
+**Availability generation implementation constraint.**
+- `ForgeSettings` increments the generation from its `IConfiguration` reload change token whenever the effective `Forge:Enabled` value differs from the last observed value.
+- Startup sets a fresh host instance ID.
+- For configuration paths with no reload token, the generation can't prove continuity, so pending-owned and active bindings fail closed until a fresh start.
+- Tests cover coalesced reloads (disable then enable within one reload) and direct in-memory configuration changes.
+
+**Acceptance fixtures** (in addition to R3's):
+- **Stale pending before paid admission:** reconnect, restart, handoff, expired age, newer speech, and disable then re-enable with no reads. No new Forge reservation or attempt from that stale request; the binding and pending record are removed by compare-and-delete; an ordinary window passes normal global admission; a fresh explicit start passes full admission.
+- **A Forge candidate prepared before continuity is lost:** dispatch refuses; a `Preparing` attempt is discarded at zero and replaced by a global window; a `Dispatched` or `Uncertain` attempt keeps its maximum and isn't replaced; there's no relabel.
+- **A late invalidation of P racing a newer valid start Q:** Q survives.
+- **An active Forge drill after a reconnect on the same host and generation:** it continues, with effects fenced by VC2. After a generation change it requires a fresh start.
+- **An uninterrupted immediate successor** consumes once; a duplicate replays read-only; ordinary and interview voice stay ordinary; all budget checks stay shared.
