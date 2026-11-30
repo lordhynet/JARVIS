@@ -33,6 +33,7 @@ public sealed class LabAccessTests
         if (verify) await devices.VerifyAsync(deviceId);
         var issued = await Post<IssuedDeviceCredential>(owner, $"/api/devices/{deviceId}/credential", new { });
         var client = host.CreateClient(); client.DefaultRequestHeaders.Add("X-Jarvis-Key", issued.Secret);
+        client.DefaultRequestHeaders.Add(LabProtocol.DeviceLockHeader, LabProtocol.Unlocked);   // an unlocked, in-hand device
         return new(deviceId, issued.Secret, client);
     }
 
@@ -81,6 +82,7 @@ public sealed class LabAccessTests
         var rotated = await Post<IssuedDeviceCredential>(owner, $"/api/devices/{phone.DeviceId}/credential", new { });
         Assert.NotEqual(HttpStatusCode.OK, await Status(phone.Client, Access));   // the old credential no longer authenticates
         using var renewed = host.CreateClient(); renewed.DefaultRequestHeaders.Add("X-Jarvis-Key", rotated.Secret);
+        renewed.DefaultRequestHeaders.Add(LabProtocol.DeviceLockHeader, LabProtocol.Unlocked);
         Assert.Equal(HttpStatusCode.Forbidden, await Status(renewed, Access));   // the grant was bound to the old credential
     }
 
@@ -163,5 +165,78 @@ public sealed class LabAccessTests
         Assert.DoesNotContain(endpoints, e => e.RoutePattern.RawText is { } raw &&
             (raw.Contains("pilot", StringComparison.OrdinalIgnoreCase) || raw.Contains("student", StringComparison.OrdinalIgnoreCase) ||
              raw.Contains("cohort", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    private static async Task<HttpStatusCode> StatusWithLock(JarvisApiFactory host, Phone phone, params string[] lockValues)
+    {
+        using var client = host.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Jarvis-Key", phone.Secret);
+        foreach (var value in lockValues) client.DefaultRequestHeaders.Add(LabProtocol.DeviceLockHeader, value);
+        return await Status(client, Access);
+    }
+
+    // LA1: Lab access needs explicit current unlock context on the request itself; anything else refuses.
+    [Fact]
+    public async Task A_granted_device_must_report_itself_unlocked_on_each_request()
+    {
+        using var host = new JarvisApiFactory();
+        using var owner = host.CreateAuthorisedClient();
+        using var phone = await Pair(host, owner, "lab-lock-context-phone");
+        await Post<DeviceCapabilityGrantView>(owner, $"/api/devices/{phone.DeviceId}/grants", LabGrant());
+
+        Assert.Equal(HttpStatusCode.OK, await StatusWithLock(host, phone, LabProtocol.Unlocked));
+        Assert.Equal(HttpStatusCode.Forbidden, await StatusWithLock(host, phone));                          // no report
+        Assert.Equal(HttpStatusCode.Forbidden, await StatusWithLock(host, phone, LabProtocol.Locked));      // locked
+        Assert.Equal(HttpStatusCode.Forbidden, await StatusWithLock(host, phone, "UNLOCKED"));              // not exact
+        Assert.Equal(HttpStatusCode.Forbidden, await StatusWithLock(host, phone, "unknown"));
+        Assert.Equal(HttpStatusCode.Forbidden, await StatusWithLock(host, phone, LabProtocol.Unlocked, LabProtocol.Locked));   // ambiguous
+        Assert.Equal(HttpStatusCode.OK, await Status(owner, Access));   // the owner path needs no device lock report
+    }
+
+    // LA1: releasing (or expiring) a locked audio lease is never an unlock; only an explicit unlocked report reopens the Lab.
+    [Fact]
+    public async Task Releasing_or_expiring_a_locked_audio_lease_does_not_unlock_the_Lab()
+    {
+        using var host = new JarvisApiFactory();
+        using var owner = host.CreateAuthorisedClient();
+        using var phone = await Pair(host, owner, "lab-release-phone");
+        await Post<DeviceCapabilityGrantView>(owner, $"/api/devices/{phone.DeviceId}/grants", LabGrant());
+        var now = DateTimeOffset.UtcNow; var session = Guid.NewGuid();
+        await host.Services.GetRequiredService<Jarvis.Orchestrator.Sessions.ISessionStore>().AddAsync(new(session, ActivityType.General, "Lab lock",
+            SessionStatus.Active, phone.DeviceId, null, now, now, [], Messages: []));
+        var ownership = host.Services.GetRequiredService<AudioOwnership>();
+        var ticket = await ownership.StartAsync(new(session, phone.DeviceId, true, Locked: true), default);
+
+        Assert.Equal(HttpStatusCode.Forbidden, await StatusWithLock(host, phone, LabProtocol.Unlocked));   // still locked by its lease
+        Assert.True(await ownership.ReleaseAsync(ticket.Lease, default));
+        Assert.Equal(HttpStatusCode.Forbidden, await StatusWithLock(host, phone));                         // release is not an unlock
+        Assert.Equal(HttpStatusCode.Forbidden, await StatusWithLock(host, phone, LabProtocol.Locked));
+        Assert.Equal(HttpStatusCode.OK, await StatusWithLock(host, phone, LabProtocol.Unlocked));          // explicit unlock
+
+        await host.Services.GetRequiredService<IRuntimeStore>().UpdateAsync(s =>
+        {
+            s.AudioLease = ticket.Lease with { ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1) };   // an expired locked lease
+            return true;
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, await StatusWithLock(host, phone));                         // expiry is not an unlock
+        Assert.Equal(HttpStatusCode.OK, await StatusWithLock(host, phone, LabProtocol.Unlocked));
+    }
+
+    // Another device holding (even locked) audio neither blocks nor grants this device; no audio takeover is needed.
+    [Fact]
+    public async Task Another_devices_audio_lease_plays_no_part()
+    {
+        using var host = new JarvisApiFactory();
+        using var owner = host.CreateAuthorisedClient();
+        using var phone = await Pair(host, owner, "lab-own-phone");
+        await Post<DeviceCapabilityGrantView>(owner, $"/api/devices/{phone.DeviceId}/grants", LabGrant());
+        await host.Services.GetRequiredService<IRuntimeStore>().UpdateAsync(s =>
+        {
+            s.AudioLease = new AudioLease(Guid.NewGuid(), "some-other-device", 1, DateTimeOffset.UtcNow.AddMinutes(5), Locked: true);
+            return true;
+        });
+        Assert.Equal(HttpStatusCode.OK, await StatusWithLock(host, phone, LabProtocol.Unlocked));
+        Assert.Equal(HttpStatusCode.Forbidden, await StatusWithLock(host, phone));
+        Assert.Equal("some-other-device", await host.Services.GetRequiredService<IRuntimeStore>().ReadAsync(s => s.AudioLease!.DeviceId));
     }
 }

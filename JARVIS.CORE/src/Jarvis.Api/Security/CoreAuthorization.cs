@@ -66,7 +66,8 @@ public sealed class LabDeviceRequirementHandler(IRuntimeStore runtime, IDeviceGr
         var http = context.Resource as HttpContext ?? accessor.HttpContext;
         if (http?.Items[ApiKeyMiddleware.ActorItem] is not CoreActor actor) return;
         if (context.User.HasClaim("jarvis_actor", "owner")) { context.Succeed(requirement); return; }
-        if (await LabAccess.IsEntitledAsync(runtime, grants, actor.DeviceId, actor.CredentialHash, clock.GetUtcNow(), http.RequestAborted))
+        var reported = http.Request.Headers[Jarvis.Contracts.LabProtocol.DeviceLockHeader];
+        if (reported.Count == 1 && await LabAccess.IsEntitledAsync(runtime, grants, actor.DeviceId, actor.CredentialHash, reported[0], clock.GetUtcNow(), http.RequestAborted))
             context.Succeed(requirement);
     }
 }

@@ -27,11 +27,13 @@ public static class LabAccess
     // - the device is registered, its capabilities verified, and it is an Android companion;
     // - its credential is active and is the credential presented (a rotated or revoked credential fails);
     // - an unexpired, unrevoked Lab grant exists for exactly that device, capability version and credential;
-    // - the device is not reported locked by a current audio lease (Lab requests come from an unlocked, in-hand device).
-    public static async Task<bool> IsEntitledAsync(IRuntimeReader runtime, IDeviceGrantStore grants, string? deviceId, string? credentialHash,
+    // - explicit current lock context: this request reports the device "unlocked" (LabProtocol.DeviceLockHeader). A missing,
+    //   unknown or "locked" report refuses; so does an unexpired audio lease for this device that still reports it locked.
+    //   Releasing, losing or expiring audio is never an unlock, and another device's audio lease plays no part.
+    public static async Task<bool> IsEntitledAsync(IRuntimeReader runtime, IDeviceGrantStore grants, string? deviceId, string? credentialHash, string? reportedLock,
         DateTimeOffset now, CancellationToken ct = default)
     {
-        if (string.IsNullOrEmpty(deviceId) || string.IsNullOrEmpty(credentialHash)) return false;
+        if (string.IsNullOrEmpty(deviceId) || string.IsNullOrEmpty(credentialHash) || reportedLock != LabProtocol.Unlocked) return false;
         var device = await runtime.ReadAsync(s =>
             s.Devices.TryGetValue(deviceId, out var registered) && registered.CapabilitiesVerified &&
             registered.Registration.Kind == DeviceKind.AndroidCompanion &&
