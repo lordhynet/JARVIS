@@ -50,6 +50,69 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         if (mode == AppMode.Lab) checkLab()
     }
 
+    // Lab ink (slice 4a): the local encrypted notebook. One writer at a time; the lock is shared with wipe, so a save that
+    // was in flight can't recreate data after revocation or disconnect (the generation changes under the lock).
+    private val inkLock = Any()
+    private var inkGeneration = 0
+    private var inkLog: InkLog? = null
+    private var inkDocument = InkDocument()
+    private val inkWriter = Dispatchers.IO.limitedParallelism(1)
+    private val inkState = MutableStateFlow(InkView())
+    val ink = inkState.asStateFlow()
+
+    /** Opens the local notebook once Lab access is granted. A torn last stroke from a crash is dropped and reported. */
+    fun openInk() {
+        if (inkState.value.loaded) return
+        val generation = synchronized(inkLock) { inkGeneration }
+        viewModelScope.launch(inkWriter) {
+            synchronized(inkLock) {
+                if (generation != inkGeneration || inkLog != null) return@launch
+                try {
+                    val log = InkStore.open(getApplication())
+                    val loaded = log.load()
+                    val document = InkDocument()
+                    loaded.ops.forEach { op -> runCatching { document.apply(op) } }
+                    inkLog = log; inkDocument = document
+                    inkState.value = InkView(document.visible, InkViewPolicy.notice(loaded.recovery), loaded = true)
+                } catch (error: Exception) {
+                    inkState.value = InkView(notice = "The Lab notebook couldn't be opened on this phone.", loaded = false)
+                }
+            }
+        }
+    }
+
+    fun addStroke(stroke: InkStroke) = writeInk(listOf(InkOp.Add(stroke)))
+    fun undoInk() { inkDocument.undo()?.let { writeInk(listOf(it)) } }
+    fun clearInk() = writeInk(inkDocument.clear())
+
+    /** Validates against the document, then appends and syncs each operation; the screen shows only what was saved. */
+    private fun writeInk(ops: List<InkOp>) {
+        if (ops.isEmpty()) return
+        val generation = synchronized(inkLock) { inkGeneration }
+        viewModelScope.launch(inkWriter) {
+            synchronized(inkLock) {
+                val log = inkLog ?: return@launch
+                if (generation != inkGeneration) return@launch
+                var notice: String? = null
+                for (op in ops) {
+                    try { inkDocument.apply(op) } catch (error: IllegalArgumentException) { notice = error.message; break }
+                    try { log.append(op) } catch (error: Exception) {
+                        // The document changed but the save failed: reload from what is actually on storage.
+                        inkDocument = InkDocument().also { d -> log.load().ops.forEach { runCatching { d.apply(it) } } }
+                        notice = "That stroke couldn't be saved on this phone."; break
+                    }
+                }
+                inkState.value = InkView(inkDocument.visible, notice, loaded = true)
+            }
+        }
+    }
+
+    /** Deletes the local notebook, its identity and key (revocation, Core erasure, disconnect). */
+    private fun wipeInk(): Boolean = synchronized(inkLock) {
+        inkGeneration++; inkLog = null; inkDocument = InkDocument(); inkState.value = InkView()
+        InkStore.wipe(getApplication())
+    }
+
     /** Ask Core whether this device may use the Lab, reporting the current lock state. A locked phone is not asked at all. */
     fun checkLab() {
         val client = api ?: run { mutable.update { it.copy(lab = LabStatus.Unreachable) }; return }
@@ -262,6 +325,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.coroutineContext.cancelChildren()
         var cleaned = true
         if (eraseLegacy && saved != null) runCatching { LegacyDraftRecovery.eraseIdentity(getApplication(), saved) }.onFailure { cleaned = false }
+        if (!wipeInk()) cleaned = false
         if (vault.read()?.let { client.uses(it) } == true) vault.clear()
         mutable.value = ScreenState(privacyRevoked = true, notice = if (cleaned) "Core access changed. Voice stopped; reconnect with the current Core." else "Core access changed. Voice stopped; local legacy-file cleanup needs retry in Settings.")
     }
@@ -269,7 +333,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         stopAudio(); api?.invalidate(); api = null; connection = null; offer = null; preparationId = null; acceptedSession = null; handoffOperation = null
         viewModelScope.coroutineContext.cancelChildren()
         vault.clear()
-        try { LegacyDraftRecovery.eraseAll(getApplication()); mutable.value = ScreenState() }
+        val inkWiped = wipeInk()
+        try { LegacyDraftRecovery.eraseAll(getApplication()); check(inkWiped); mutable.value = ScreenState() }
         catch (_: Exception) { mutable.value = ScreenState(notice = "Connection removed, but local legacy files could not be erased. Retry cleanup.") }
     }
 }
