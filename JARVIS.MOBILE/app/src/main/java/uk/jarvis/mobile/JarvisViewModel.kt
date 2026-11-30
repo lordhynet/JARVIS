@@ -40,6 +40,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private var acceptedSession: String? = null
     private var handoffOperation: Pair<String, String>? = null
     private var connectionRefreshNeeded = false
+    private var labCheckGeneration = 0L
     private fun locked() = getApplication<Application>().getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked
     private val uiPrefs = application.getSharedPreferences("jarvis.ui", android.content.Context.MODE_PRIVATE)
     private fun savedMode() = LabModePolicy.modeFrom(uiPrefs.getString("mode", null))
@@ -47,6 +48,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Switch the shown experience. Voice and audio ownership are untouched; Lab access is decided by Core, not by this switch. */
     fun setMode(mode: AppMode) {
+        labCheckGeneration++
         uiPrefs.edit().putString("mode", mode.name).apply()
         mutable.update { it.copy(mode = mode, lab = null, labExplanations = emptyList(), labExplanationNotice = "") }
         if (mode == AppMode.Lab) checkLab()
@@ -54,6 +56,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Ask Core whether this device may use the Lab, reporting the current lock state. A locked phone is not asked at all. */
     fun checkLab() {
+        val checkGeneration = ++labCheckGeneration
         val client = api ?: run { mutable.update { it.copy(lab = LabStatus.Unreachable) }; return }
         if (locked()) { mutable.update { it.copy(lab = LabStatus.Locked, labExplanations = emptyList()) }; return }
         mutable.update { it.copy(lab = LabStatus.Checking) }
@@ -85,7 +88,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     failure
                 }
-            if (api === client && mutable.value.mode == AppMode.Lab) {
+            if (api === client && mutable.value.mode == AppMode.Lab && checkGeneration == labCheckGeneration) {
                 if (status == LabStatus.NotGranted) { publicLessons.clear(); lessons = emptyList() }
                 mutable.update { it.copy(lab = if (locked()) LabStatus.Locked else status,
                     labExplanations = if (locked()) emptyList() else lessons, labExplanationNotice = lessonNotice) }
