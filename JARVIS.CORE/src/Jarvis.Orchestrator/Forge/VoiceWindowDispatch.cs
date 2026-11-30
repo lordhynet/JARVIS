@@ -38,7 +38,7 @@ public sealed class VoiceWindowDispatch(ICoreTransaction transaction, IForgeAvai
             {
                 // Compare-and-clear the exact stale binding observed here (full record), never a newer valid request; the
                 // reservation, its frozen attribution and its Preparing attempt are untouched.
-                ForgeRealtimeAdmission.Invalidate(s, observed);
+                await ForgeRealtimeAdmission.InvalidateAsync(writes, observed);
                 return lost;
             }
             catch (DomainException other) when (other.Code != ForgeRealtimeAdmission.WindowMismatch)

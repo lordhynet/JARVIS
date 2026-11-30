@@ -221,4 +221,70 @@ public sealed class ForgePendingContinuityTests
         Assert.Equal(newer.OperationId, await w.Store.ReadAsync(s => s.ForgeRealtimeBindings[w.Session].PendingOperationId));
         Assert.False(await w.Store.ReadAsync(s => s.ForgeEndedStarts.ContainsKey(w.Session)));
     }
+
+    private async Task<Guid> Capture(World w, string text)
+    {
+        var id = Guid.NewGuid();
+        await w.Services.GetRequiredService<ISessionStore>().UpdateAsync(w.Session, s => s with
+            { Messages = [.. s.Messages ?? [], new(id, ChatRoles.User, text, DateTimeOffset.UtcNow)] });
+        return id;
+    }
+
+    private static Task<ForgePendingStart> Request(World w, Guid utterance, long window) =>
+        w.Services.GetRequiredService<ForgePracticeStart>().RequestAsync(new(w.Ticket.Lease, window, true), utterance,
+            TrainingMode.ArchitectureChallenge, LearningDomain.SystemDesign);
+
+    // PC2 R2: an old dangling binding P must not overwrite the ended marker of the conversation's newer, stopped request Q.
+    [Theory]
+    [MemberData(nameof(MissingRecordBoundaries))]
+    public async Task A_dangling_old_binding_never_overwrites_the_ended_marker_of_the_latest_stopped_request(string boundary)
+    {
+        using var root = Root();
+        var w = await Build(root);
+        var prepared = boundary == "dispatch" ? (await w.Reserve()).Reservation : null;
+        var bindingP = await w.Store.ReadAsync(s => s.ForgeRealtimeBindings[w.Session]);
+        var q = await Request(w, await Capture(w, "Forge practice queues"), Creating);
+        Assert.True(await w.Services.GetRequiredService<ForgePracticeStart>().StopAsync(w.Session));
+        Assert.Equal(q.OperationId, await w.Store.ReadAsync(s => s.ForgeEndedStarts[w.Session]));
+        // Synthetic incomplete metadata: only P's binding comes back, with no pending record.
+        await w.Store.UpdateAsync(s => { s.ForgeRealtimeBindings[w.Session] = bindingP; return true; });
+        var reservationsBefore = await w.Store.ReadAsync(s => s.UsageReservations.Count);
+
+        if (prepared is null)
+        {
+            var grant = await w.Reserve();
+            Assert.Null(grant.Reservation.Programme);
+            Assert.Equal(reservationsBefore + 1, await w.Store.ReadAsync(s => s.UsageReservations.Count));   // only the ordinary fallback
+        }
+        else
+        {
+            Assert.True(VoiceWindowDispatch.IsReplaceable(await Assert.ThrowsAsync<DomainException>(() => w.Dispatch(prepared.Id))));
+            Assert.Equal(ProviderAttemptOutcome.Preparing, await w.Store.ReadAsync(s => s.ProviderAttempts[prepared.Id].Outcome));
+            Assert.Equal(reservationsBefore, await w.Store.ReadAsync(s => s.UsageReservations.Count));
+        }
+        Assert.False(await w.Store.ReadAsync(s => s.ForgeRealtimeBindings.ContainsKey(w.Session)));
+        Assert.Equal(q.OperationId, await w.Store.ReadAsync(s => s.ForgeEndedStarts[w.Session]));   // Q's marker survives
+
+        var replay = await Assert.ThrowsAsync<DomainException>(() => Request(w, q.UtteranceId, 7));
+        Assert.Equal(ForgePracticeStart.Ended, replay.Code);
+        Assert.False(await w.Store.ReadAsync(s => s.ForgePendingStarts.ContainsKey(w.Session) || s.ForgeRealtimeBindings.ContainsKey(w.Session)));
+
+        var r = await Request(w, await Capture(w, "Forge practice caching"), 7);
+        Assert.NotEqual(q.OperationId, r.OperationId);
+    }
+
+    // Inverse order: the held marker is older than the dangling operation, whose utterance is still the latest capture, so the
+    // dangling operation is recorded and its utterance can't be re-queued.
+    [Fact]
+    public async Task A_dangling_latest_request_replaces_an_older_ended_marker()
+    {
+        using var root = Root();
+        var w = await Build(root);
+        var older = Guid.NewGuid();
+        await w.Store.UpdateAsync(s => { s.ForgeEndedStarts[w.Session] = older; s.ForgePendingStarts.Remove(w.Session); return true; });
+        var grant = await w.Reserve();
+        Assert.Null(grant.Reservation.Programme);
+        Assert.Equal(w.Pending.OperationId, await w.Store.ReadAsync(s => s.ForgeEndedStarts[w.Session]));
+        Assert.Equal(ForgePracticeStart.Ended, (await Assert.ThrowsAsync<DomainException>(() => Request(w, w.Pending.UtteranceId, 7))).Code);
+    }
 }

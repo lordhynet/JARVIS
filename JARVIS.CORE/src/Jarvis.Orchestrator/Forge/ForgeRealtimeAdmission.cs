@@ -66,24 +66,44 @@ public sealed class ForgeRealtimeAdmission(ICoreTransaction transaction, IForgeA
 
     // Compare-and-clear: removes the binding only if it still equals the full record observed (continuity and pending fields
     // included), together with the pending start it owns, so an older invalidation never clears a newer valid request. Runs
-    // inside the caller's composite transaction; accounting is never touched.
-    public static bool Invalidate(RuntimeState s, ForgeRealtimeBinding? observed)
+    // inside the caller's composite transaction; accounting is never touched. The callers use InvalidateAsync, which supplies
+    // the conversation's current request authority for the dangling case.
+    public static async Task<bool> InvalidateAsync(ICoreTransactionWrites writes, ForgeRealtimeBinding? observed)
+    {
+        Guid? latest = null;
+        if (observed is { PendingOperationId: not null } && writes.Runtime.ForgeRealtimeBindings.GetValueOrDefault(observed.SessionId) == observed &&
+            !(writes.Runtime.ForgePendingStarts.TryGetValue(observed.SessionId, out var pending) && pending.OperationId == observed.PendingOperationId))
+        {
+            ChatMessage? capture = null;
+            await writes.UpdateSessionAsync(observed.SessionId, value => { capture = value.Messages?.LastOrDefault(m => m.Role == ChatRoles.User); return value; });
+            if (capture is not null) latest = Training.VoicePracticeService.Operation("start", observed.SessionId, capture.RequestId);
+        }
+        return Invalidate(writes.Runtime, observed, latest);
+    }
+
+    // latestOperation: the start operation of the conversation's latest captured user turn, the only request that can ever be
+    // replayed (a request must be the latest capture). Null when unknown.
+    public static bool Invalidate(RuntimeState s, ForgeRealtimeBinding? observed, Guid? latestOperation = null)
     {
         if (observed is null || !s.ForgeRealtimeBindings.TryGetValue(observed.SessionId, out var current) || current != observed) return false;
         s.ForgeRealtimeBindings.Remove(observed.SessionId);
-        // The binding's own operation always ends with it, even when its pending record is missing or legacy: the identity is
-        // known from the binding, so the same utterance can never be re-queued with fresh continuity. No payload is invented.
         if (observed.PendingOperationId is { } operation)
         {
             if (s.ForgePendingStarts.TryGetValue(observed.SessionId, out var pending) && pending.OperationId == operation)
                 ForgePracticeStart.EndPending(s, observed.SessionId);
-            else s.ForgeEndedStarts[observed.SessionId] = operation;
+            // Dangling (pending record missing or legacy): the binding proves only its own operation, which is recorded as ended
+            // so its utterance can't be re-queued. One marker per conversation, so if another ended operation is already held:
+            // - it is the conversation's current request (latest capture): keep it, since only that request can be replayed;
+            // - the current request is unknown: keep it (fail closed);
+            // - otherwise the held marker can no longer be replayed: record this operation instead.
+            else if (!s.ForgeEndedStarts.TryGetValue(observed.SessionId, out var ended) ||
+                     latestOperation is { } latest && ended != latest)
+                s.ForgeEndedStarts[observed.SessionId] = operation;
         }
         return true;
     }
 
     public const string ContinuityLost = "forge_continuity_lost";
-
     public const int PendingSeconds = 60;
 
     // The desired binding may authorise new Forge work only while it is continuous with current availability: the same host
