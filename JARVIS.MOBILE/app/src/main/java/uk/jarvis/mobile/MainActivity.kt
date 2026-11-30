@@ -173,7 +173,9 @@ private fun VoiceCompanion(model: JarvisViewModel, start: (Boolean) -> Unit, ena
             // One app, two modes (ADR 0041). Shown once connected; the switch is presentation only.
             if (state.connected && !state.pairingOffered) ModeSwitch(state.mode, model::setMode)
             if (LabModePolicy.showLab(state.connected, state.mode, state.pairingOffered, recordingActive)) {
-                LabPanel(state.lab, voice.active, model::checkLab, state.labExplanations, state.labExplanationNotice,
+                LabPanel(if (state.offline && state.lab == LabStatus.Granted) LabStatus.Unreachable else state.lab,
+                    voice.active, model::checkLab, state.labExplanations,
+                    if (state.offline) "Offline: public saved examples only; no private notebook is opened." else state.labExplanationNotice,
                     audioBusy = !LabExplanationTimeline.narrationAvailable(voice.active || state.audioStarting || voice.wakeArbitrating,
                         voice.wakeListening, recordingActive))
                 return@Column
