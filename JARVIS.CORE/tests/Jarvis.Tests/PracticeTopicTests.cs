@@ -30,7 +30,7 @@ public sealed class PracticeTopicTests
     {
         var utterance = await Say(services, session, text);
         using var doc = JsonDocument.Parse(await services.GetRequiredService<CoreVoiceTools>().ExecuteAsync("core_practice_start",
-            JsonSerializer.Serialize(new { utterance_id = utterance, mode, topic }), session, new HashSet<Guid> { utterance }, default));
+            JsonSerializer.Serialize(new { utterance_id = utterance, mode, topic, forge = false }), session, new HashSet<Guid> { utterance }, default));
         return doc.RootElement.Clone();
     }
     private static Task<List<TrainingDrill>> Drills(IServiceProvider services) =>
@@ -215,7 +215,7 @@ public sealed class PracticeTopicTests
     private static async Task<JsonElement> StartWith(IServiceProvider services, Guid session, Guid utterance, string mode, string? topic)
     {
         using var doc = JsonDocument.Parse(await services.GetRequiredService<CoreVoiceTools>().ExecuteAsync("core_practice_start",
-            JsonSerializer.Serialize(new { utterance_id = utterance, mode, topic }), session, new HashSet<Guid> { utterance }, default));
+            JsonSerializer.Serialize(new { utterance_id = utterance, mode, topic, forge = false }), session, new HashSet<Guid> { utterance }, default));
         return doc.RootElement.Clone();
     }
 
