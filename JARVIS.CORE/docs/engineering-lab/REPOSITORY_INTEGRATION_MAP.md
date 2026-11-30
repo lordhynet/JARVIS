@@ -48,7 +48,7 @@ LAB-06–11 and LAB-15 are pilot gates and are **deferred**. Phase 1 adds a test
 ## 5. Dependency and device investigation (to do in Phase 1, nothing chosen yet)
 - **Jetpack Ink:** check its stability and API level against minSdk 29 with an actual build; the fallback is Compose `Canvas` plus `Path` with a recorded latency test. No version is chosen in this document.
 - **ML Kit Digital Ink:** optional, Phase 2; check its licence, model size and offline behaviour.
-- **Device matrix:** **the owner's phone first** (model recorded at first test; touch, plus stylus if present), then the owner's Samsung S Pen tablet (SKU to be recorded, not assumed), a generic stylus, and touch only. Pressure and hover are optional capabilities, never assumed.
+- **Device matrix:** **the owner's phone first: Samsung Galaxy S24 Ultra** (owner, 30 November 2026), which has a built-in S Pen. Touch and S Pen input are both tested. Pressure, tilt and hover support, the Android and One UI version, and stroke latency are **measured on the device at first test, not assumed**. then the owner's Samsung S Pen tablet (SKU to be recorded, not assumed), a generic stylus, and touch only. Pressure and hover are optional capabilities, never assumed.
 - **Measured goals, not claims:** stroke p95 25 ms or less, 10k strokes, a 60-minute session with no unbounded memory growth, and zero confirmed stroke loss offline. These are recorded per device, OS and build.
 
 ## 6. First implementation slices after this plan is reviewed (each its own draft PR)
