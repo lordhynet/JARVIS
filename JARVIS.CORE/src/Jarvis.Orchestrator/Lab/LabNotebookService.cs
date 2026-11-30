@@ -114,8 +114,11 @@ public sealed class LabNotebookService(ICoreTransaction transaction, IDeviceGran
                     410, "This notebook was deleted.");
                 return new LabMutationResult(receipt.NotebookId, receipt.Incarnation, receipt.ResultRevision, true);
             }
-            Guard.Require(await writes.CountLabReceiptsAsync(OwnerScope) < maximumReceipts, 409,
-                "Lab change history is full. Erase Lab data before making more changes.");
+            // NB5: deletion stays available at capacity. A delete can succeed at most once per notebook (afterwards the
+            // tombstone refuses with 410 before any receipt), so terminal delete receipts beyond the cap are bounded by the
+            // notebook-row cap: total receipts never exceed maximumReceipts + maximumNotebookRows.
+            Guard.Require(kind == LabMutationKind.Delete || await writes.CountLabReceiptsAsync(OwnerScope) < maximumReceipts, 409,
+                "Lab change history is full. Delete notebooks you no longer need, or erase Lab data, before making more changes.");
             var now = clock.GetUtcNow();
             var result = await write(writes, now);
             await writes.AddLabReceiptAsync(new LabMutationReceipt(operationId, OwnerScope, result.Id, result.Incarnation, kind, fingerprint, result.Revision, now));

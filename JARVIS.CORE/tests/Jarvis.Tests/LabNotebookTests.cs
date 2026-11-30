@@ -299,6 +299,38 @@ public sealed class LabNotebookTests
         Assert.True((await service.CreateAsync(owner, new(first, id, "Payment queue", Ink))).Replayed);
     }
 
+    // NB5: at the receipt cap, ordinary changes stay blocked but every live notebook can still be deleted (purged and
+    // tombstoned) under current authority; delete retries replay; a second delete operation on the tombstone refuses with
+    // no receipt; total receipts stay within cap + notebook rows.
+    [Fact]
+    public async Task At_capacity_notebooks_can_still_be_deleted_within_a_bounded_allowance()
+    {
+        using var host = new JarvisApiFactory(); using var lab = await Build(host);
+        var service = Bounded(host, rows: 10, receipts: 3); var owner = new LabActor(true, null, null);
+        var a = Guid.NewGuid(); var b = Guid.NewGuid();
+        var createdA = await service.CreateAsync(owner, new(Guid.NewGuid(), a, "A", Ink));
+        var createdB = await service.CreateAsync(owner, new(Guid.NewGuid(), b, "B", Ink));
+        await service.SaveCanvasAsync(owner, a, new(Guid.NewGuid(), createdA.Incarnation, 1, MoreInk));   // cap reached (3)
+        Assert.Equal(409, (await Assert.ThrowsAsync<DomainException>(() => service.SaveCanvasAsync(owner, b, new(Guid.NewGuid(), createdB.Incarnation, 1, MoreInk)))).StatusCode);
+
+        // Current authority still applies at capacity: a device without an unlocked report can't delete.
+        var locked = new LabActor(false, lab.DeviceId, PrivacyData.Hash(lab.Secret), null);
+        Assert.Equal(403, (await Assert.ThrowsAsync<DomainException>(() => service.DeleteAsync(locked, a, new(Guid.NewGuid(), createdA.Incarnation, 2)))).StatusCode);
+
+        var deleteA = Guid.NewGuid();
+        Assert.Equal(3, (await service.DeleteAsync(owner, a, new(deleteA, createdA.Incarnation, 2))).Revision);
+        Assert.True((await service.DeleteAsync(owner, a, new(deleteA, createdA.Incarnation, 2))).Replayed);
+        Assert.Equal(410, (await Assert.ThrowsAsync<DomainException>(() => service.DeleteAsync(owner, a, new(Guid.NewGuid(), createdA.Incarnation, 3)))).StatusCode);
+        await service.DeleteAsync(owner, b, new(Guid.NewGuid(), createdB.Incarnation, 1));
+        Assert.Empty(await service.ListAsync(owner));
+
+        var tx = host.Services.GetRequiredService<ICoreTransaction>();
+        var stored = await tx.ExecuteAsync(w => w.ReadLabNotebookAsync(LabNotebookService.OwnerScope, a));
+        Assert.Equal((null, "", true), (stored!.Canvas, stored.Title, stored.DeletedAt is not null));
+        Assert.Equal(5, await tx.ExecuteAsync(w => w.CountLabReceiptsAsync(LabNotebookService.OwnerScope)));   // 3 + 2 terminal deletes <= 3 + rows
+        Assert.Equal(409, (await Assert.ThrowsAsync<DomainException>(() => service.CreateAsync(owner, new(Guid.NewGuid(), Guid.NewGuid(), "C", Ink)))).StatusCode);   // ordinary work still blocked
+    }
+
     // NB4: the header projection used for listing and counting is applied in SQL and never selects Canvas.
     [Fact]
     public void The_PostgreSQL_header_query_never_selects_canvas_content()
