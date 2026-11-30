@@ -20,6 +20,8 @@ public sealed class LabExplanationTests
         {
             Assert.True(lesson.Version > 0);
             Assert.NotEmpty(lesson.Concept); Assert.NotEmpty(lesson.AnalogyLimit);
+            Assert.Equal(lesson.AnalogyLimit, lesson.Scenes[^1].Caption);
+            Assert.Equal(lesson.AnalogyLimit, lesson.Scenes[^1].Narration);
             Assert.InRange(lesson.Scenes.Count, 2, 12);
             Assert.True(lesson.Scenes[0].Analogy);
             Assert.Contains(lesson.Scenes, x => !x.Analogy);

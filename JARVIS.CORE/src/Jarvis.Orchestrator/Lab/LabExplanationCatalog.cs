@@ -8,7 +8,7 @@ public static class LabExplanationCatalog
 {
     public static IReadOnlyList<LabExplanation> Build() =>
     [
-        new("message-queue", 1, "How a message queue works", "messaging.queue",
+        WithLimits(new("message-queue", 1, "How a message queue works", "messaging.queue",
             "Real queues can process in parallel and deliver messages again. A shop's waiting line does not explain every delivery guarantee.",
         [
             new("Start with a shop", "A customer joins a waiting line before an assistant serves them.",
@@ -25,8 +25,8 @@ public static class LabExplanationCatalog
                 "If the acknowledgement is lost, the message may arrive again. A repeated delivery must not cause a second payment.", ["Retry", "Queue / broker", "Worker"], 1, 2, 9, false),
             new("Protect the business action", "An idempotency key and an atomic check with the business write can make repeated processing safe. This diagram does not execute payments.",
                 "Use a stable idempotency key and an atomic business write to handle repeats safely. This is an illustration, not a payment simulation.", ["Worker", "Key + write", "Recorded result"], 0, 1, 10, false)
-        ]),
-        new("web-request", 1, "What happens when you open a page", "web.request",
+        ])),
+        WithLimits(new("web-request", 1, "What happens when you open a page", "web.request",
             "A restaurant analogy simplifies the journey. Networks add DNS, secure connections, many services and failure cases; one response may lead to more requests.",
         [
             new("Start with an order", "A diner asks a waiter for a meal. The waiter carries the request to the kitchen.",
@@ -40,8 +40,8 @@ public static class LabExplanationCatalog
                 "The server checks the request and sends back a response. The status tells the browser what happened.", ["Browser", "Network", "Server"], 2, 0, 9, false),
             new("Showing the page", "The browser interprets the response. Images, scripts or data may require further requests. A timeout can leave the outcome unknown.",
                 "The browser builds the page. It may ask for more files. If a request times out, its outcome may still be unknown.", ["Response", "Browser", "Page"], 0, 1, 9, false)
-        ]),
-        new("cache", 1, "Why a cache makes some reads faster", "storage.cache",
+        ])),
+        WithLimits(new("cache", 1, "Why a cache makes some reads faster", "storage.cache",
             "A nearby copy helps only while it is suitable to use. Real caches have expiry, eviction, consistency and privacy rules; a cache is not automatically a backup.",
         [
             new("Keep a useful copy nearby", "A cook keeps a frequently used recipe on the worktop instead of finding the book every time.",
@@ -55,6 +55,13 @@ public static class LabExplanationCatalog
                 "On a cache miss, read from the origin. A suitable result can be saved in the cache for later.", ["Client", "Cache", "Origin"], 2, 1, 9, false),
             new("Copies can become stale", "Expiry and invalidation rules limit stale data. Authorisation and scope must still be checked; private values must not cross users.",
                 "Copies can become stale. Set expiry and invalidation rules, and never share a private user's cached value with another user.", ["Changed origin", "Invalidate / expire", "Fresh read"], 0, 1, 10, false)
-        ])
+        ]))
     ];
+
+    // The qualification is part of the scene sequence, so it cannot disappear in an exported video or narration.
+    private static LabExplanation WithLimits(LabExplanation lesson) => lesson with
+    {
+        Scenes = [.. lesson.Scenes, new("Where this analogy stops", lesson.AnalogyLimit, lesson.AnalogyLimit,
+            ["Everyday example", "Technical flow", "Limits"], 0, 2, 12, false)]
+    };
 }

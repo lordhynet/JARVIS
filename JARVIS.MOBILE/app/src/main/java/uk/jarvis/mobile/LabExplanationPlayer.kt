@@ -122,7 +122,7 @@ private fun LabExplanationPlayer(lesson: LabExplanation, audioBusy: Boolean) {
             narrationJob = currentCoroutineContext()[Job]
             speaking = true
             try {
-                if (!playFallbackPrompt(context, scene.narration)) {
+                if (!playFallbackPrompt(context, scene.narration, timeoutMillis = 30_000)) {
                     narrate = false; message = "Local narration is unavailable or interrupted. Captions remain usable; no paid fallback was used."
                 }
             } finally { speaking = false }
