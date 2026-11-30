@@ -133,7 +133,7 @@ public static class PrivacyData
             if (state.ProviderAttempts.TryGetValue(id, out var attempt)) state.ProviderAttempts[id] = attempt with { Fingerprint = "" };
         }
         foreach (var id in state.DeviceVoiceAuthorities.Where(p => selection.Sessions.Contains(p.Value.SessionId) || voiceIds.Contains(p.Value.SourceId)).Select(p => p.Key).ToArray()) state.DeviceVoiceAuthorities.Remove(id);
-        foreach (var id in selection.Sessions) { state.RetiredSessions.Add(id); state.AgentVoiceReviews.Remove(id); state.PracticeContextManifests.Remove(id); state.ForgeRealtimeBindings.Remove(id); state.ForgePendingStarts.Remove(id);
+        foreach (var id in selection.Sessions) { state.RetiredSessions.Add(id); state.AgentVoiceReviews.Remove(id); state.PracticeContextManifests.Remove(id); state.ForgeRealtimeBindings.Remove(id); state.ForgePendingStarts.Remove(id); state.ForgeEndedStarts.Remove(id);
             foreach (var window in state.ForgeWindowAttributions.Where(p => p.Value.SessionId == id).Select(p => p.Key).ToArray()) state.ForgeWindowAttributions.Remove(window); ReasoningLifecycle.Retire(state, id); }
         foreach (var recall in state.VoiceRecalls.Values.Where(x => selection.Sessions.Contains(x.SessionId) ||
             voiceIds.Contains(x.StartUtteranceId) || x.AnswerUtteranceId is Guid answer && voiceIds.Contains(answer) ||

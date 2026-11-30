@@ -83,7 +83,7 @@ public sealed class ForgePendingStartTests
     public static TheoryData<string> Refusals => new()
     {
         "plain-practise", "not-latest", "restricted", "forged-id", "not-continuous", "no-programme", "two-programmes",
-        "paused-only", "lease-replaced", "locked", "retired", "forge-disabled"
+        "paused-only", "lease-replaced", "locked", "retired", "private-interview", "forge-disabled"
     };
 
     [Theory]
@@ -105,6 +105,7 @@ public sealed class ForgePendingStartTests
             case "lease-replaced": await w.Store.UpdateAsync(s => { s.AudioLease = s.AudioLease! with { Fence = s.AudioLease.Fence + 1 }; return true; }); break;
             case "locked": await w.Store.UpdateAsync(s => { s.AudioLease = s.AudioLease! with { Locked = true }; return true; }); break;
             case "retired": await w.Store.UpdateAsync(s => s.RetiredSessions.Add(w.Session)); break;
+            case "private-interview": await w.Store.UpdateAsync(s => { var id = Guid.NewGuid(); s.VoiceCoachings[id] = new(id, w.Session, "private-recording", null, null, null, Guid.NewGuid(), DateTimeOffset.UtcNow) { SourceRecordingId = Guid.NewGuid() }; return true; }); break;
         }
         var starts = w.Starts;
         if (kind == "forge-disabled")
@@ -118,7 +119,7 @@ public sealed class ForgePendingStartTests
         {
             "plain-practise" => "Say \"Forge practice\"", "not-latest" or "restricted" or "forged-id" => "latest unrestricted captured",
             "not-continuous" => "continuous voice", "no-programme" or "paused-only" => "no active Forge programme", "two-programmes" => "More than one",
-            "lease-replaced" => "lease expired", "locked" => "Unlock", "retired" => "retired", _ => "Forge"
+            "lease-replaced" => "lease expired", "locked" => "Unlock", "retired" => "retired", "private-interview" => "private interview", _ => "Forge"
         }, error.Message);
         if (kind == "forge-disabled") Assert.Equal(404, error.StatusCode);
         Assert.Equal((false, false), await w.State());
@@ -134,6 +135,44 @@ public sealed class ForgePendingStartTests
         Assert.NotEqual(first.OperationId, second.OperationId);
         Assert.Equal(second, await w.Store.ReadAsync(s => s.ForgePendingStarts[w.Session]));
         Assert.Equal(second.OperationId, await w.Store.ReadAsync(s => s.ForgeRealtimeBindings[w.Session].PendingOperationId));
+    }
+
+    public static TheoryData<string> Endings => new() { "stop", "fallback", "delete" };
+
+    // PS2: once a request ends (stop, fallback invalidation, programme delete), repeating the same captured utterance never
+    // queues or binds again and never refreshes its continuity; a new explicit capture starts normally.
+    [Theory]
+    [MemberData(nameof(Endings))]
+    public async Task An_ended_request_is_never_resurrected_by_repeating_its_utterance_but_a_new_request_starts(string ending)
+    {
+        using var root = Root();
+        var w = await Build(root);
+        var u1 = await w.Say("Forge practice system design");
+        var first = await w.Request(u1);
+        switch (ending)
+        {
+            case "stop": Assert.True(await w.Starts.StopAsync(w.Session)); break;
+            case "fallback":
+                await w.Services.GetRequiredService<VoiceWindowReservation>().ReserveAsync(new(Guid.NewGuid(), w.Session, Route.Model, 0.01m,
+                    new(5, 5, 5, 5, 5, ForgeMonthlyGbp: 5), UsageLane.Voice, Route.Provider, VoiceMode.Everyday, Route, null, null), default);
+                break;
+            default:
+                var programme = (await w.Services.GetRequiredService<IForgeProgrammeReader>().ListAsync(ForgeProgrammePolicy.OwnerScope)).Single();
+                Assert.True(await w.Services.GetRequiredService<ForgeProgrammeService>().DeleteAsync(programme.Id, programme.Revision));
+                await w.Programme();   // so only the ended request, not a missing programme, can refuse the repeat
+                break;
+        }
+        Assert.Equal((false, false), await w.State());
+        Assert.Equal(first.OperationId, await w.Store.ReadAsync(s => s.ForgeEndedStarts[w.Session]));
+
+        var error = await Assert.ThrowsAsync<DomainException>(() => w.Starts.RequestAsync(new(w.Ticket.Lease, 7, true), u1,
+            TrainingMode.ArchitectureChallenge, LearningDomain.SystemDesign));
+        Assert.Equal(ForgePracticeStart.Ended, error.Code);
+        Assert.Equal((false, false), await w.State());
+
+        var second = await w.Request(await w.Say("Forge practice queues"));
+        Assert.NotEqual(first.OperationId, second.OperationId);
+        Assert.Equal((true, true), await w.State());
     }
 
     [Fact]
@@ -219,5 +258,27 @@ public sealed class ForgePendingStartTests
         Assert.Equal((true, true), await w.State());
         Assert.True(await host.Services.GetRequiredService<ForgeProgrammeService>().DeleteAsync(programme.Id, programme.Revision));
         Assert.Equal((false, false), await w.State());
+    }
+
+    // PS3: the PostgreSQL live-programme read sees writes staged earlier in the same composite transaction, like memory.
+    [PostgresFact]
+    public async Task Postgres_live_programme_read_includes_staged_additions_and_excludes_staged_deletions()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        using var root = new PostgresApiFactory(database.ConnectionString);
+        using var host = root.WithWebHostBuilder(b => b.UseSetting(ConfigKeys.ForgeEnabled, "true"));
+        var committed = await host.Services.GetRequiredService<ForgeProgrammeService>().CreateAsync(new(Guid.NewGuid(),
+            ForgeCalendar.DefaultStart.ToString("yyyy-MM-dd"), ForgeCalendar.DefaultGraduation.ToString("yyyy-MM-dd"), ForgeCalendar.DefaultTimeZone));
+        var staged = committed with { Id = Guid.NewGuid() };
+        var seen = await host.Services.GetRequiredService<ICoreTransaction>().ExecuteAsync(async writes =>
+        {
+            var before = (await writes.ReadLiveForgeProgrammesAsync(ForgeProgrammePolicy.OwnerScope)).Select(p => p.Id).ToHashSet();
+            await writes.SaveForgeProgrammeAsync(staged);
+            await writes.SaveForgeProgrammeAsync(committed with { DeletedAt = committed.UpdatedAt, Paused = true, Revision = committed.Revision + 1 });
+            var after = (await writes.ReadLiveForgeProgrammesAsync(ForgeProgrammePolicy.OwnerScope)).Select(p => p.Id).ToHashSet();
+            return (before, after);
+        });
+        Assert.Equal([committed.Id], seen.before);
+        Assert.Equal([staged.Id], seen.after);
     }
 }

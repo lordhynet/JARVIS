@@ -72,7 +72,7 @@ public sealed class ForgeRealtimeAdmission(ICoreTransaction transaction, IForgeA
         if (observed is null || !s.ForgeRealtimeBindings.TryGetValue(observed.SessionId, out var current) || current != observed) return false;
         s.ForgeRealtimeBindings.Remove(observed.SessionId);
         if (observed.PendingOperationId is { } operation && s.ForgePendingStarts.TryGetValue(observed.SessionId, out var pending) &&
-            pending.OperationId == operation) s.ForgePendingStarts.Remove(observed.SessionId);
+            pending.OperationId == operation) ForgePracticeStart.EndPending(s, observed.SessionId);
         return true;
     }
 

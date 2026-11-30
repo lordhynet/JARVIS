@@ -55,10 +55,18 @@ public sealed partial class ForgePracticeStart(ICoreTransaction transaction, IFo
                 "Audio lease expired.");
             Guard.Require(!s.RetiredSessions.Contains(session), 409, "This session was retired by retention.");
             Guard.Require(!VoiceAccessRules.Restricted(s, session), 403, "Unlock before starting Forge practice.");
+            // The canonical private-interview policy, in this transaction: a private conversation only supports its selected
+            // coaching activity, so it never records Forge intent.
+            Guard.Require(!Recordings.RecordedPracticePrivacy.PrivateSession(s, session), 403,
+                "This private interview conversation only supports its selected coaching activity.");
             var availability = feature.Snapshot;
             Guard.Require(availability is { Enabled: true } && availability.HostInstance != Guid.Empty, 503, "Forge availability can't be verified.");
             var operation = VoicePracticeService.Operation("start", session, utteranceId);
             if (s.ForgePendingStarts.TryGetValue(session, out var replay) && replay.OperationId == operation) return replay;
+            // No resurrection: a request that was stopped, invalidated or cleared stays ended. Only a new explicit capture (a new
+            // operation) can start Forge again; its old utterance never receives fresh continuity.
+            Guard.Require(!(s.ForgeEndedStarts.TryGetValue(session, out var ended) && ended == operation), 409,
+                "That Forge practice request has ended. Say Forge practice again to start.", Ended);
             // The single active owner programme, resolved in this transaction. None or several refuses.
             var active = (await writes.ReadLiveForgeProgrammesAsync(ForgeProgrammePolicy.OwnerScope)).Where(p => !p.Paused).ToList();
             Guard.Require(active.Count > 0, 409, "There's no active Forge programme.");
@@ -83,8 +91,20 @@ public sealed partial class ForgePracticeStart(ICoreTransaction transaction, IFo
     public Task<bool> StopAsync(Guid sessionId, CancellationToken ct = default) =>
         transaction.ExecuteAsync(writes =>
         {
-            var pending = writes.Runtime.ForgePendingStarts.Remove(sessionId);
+            var pending = EndPending(writes.Runtime, sessionId);
             var bound = writes.Runtime.ForgeRealtimeBindings.Remove(sessionId);
             return Task.FromResult(pending || bound);
         }, ct);
+
+    public const string Ended = "forge_request_ended";
+
+    // Removes an unconsumed pending start and remembers its operation as ended for that conversation: one identifier per
+    // conversation (the latest ended request), never text or history. Since a request must be the latest captured turn, only the
+    // most recent request can ever be repeated, so one identifier suffices. Cleared with the conversation on retirement.
+    public static bool EndPending(RuntimeState s, Guid sessionId)
+    {
+        if (!s.ForgePendingStarts.Remove(sessionId, out var pending)) return false;
+        s.ForgeEndedStarts[sessionId] = pending.OperationId;
+        return true;
+    }
 }
