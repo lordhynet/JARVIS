@@ -57,6 +57,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val client = api ?: run { mutable.update { it.copy(lab = LabStatus.Unreachable) }; return }
         if (locked()) { mutable.update { it.copy(lab = LabStatus.Locked, labExplanations = emptyList()) }; return }
         mutable.update { it.copy(lab = LabStatus.Checking) }
+        val lessonGeneration = publicLessons.generation()
         viewModelScope.launch {
             var lessons = emptyList<LabExplanation>()
             var lessonNotice = ""
@@ -64,7 +65,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 if (client.labAccess(keyguardLocked = locked()).granted) {
                     try {
                         lessons = client.labExplanations(keyguardLocked = locked())
-                        if (api === client) withContext(Dispatchers.IO) { publicLessons.save(lessons) }
+                        if (api === client) withContext(Dispatchers.IO) { publicLessons.save(lessons, lessonGeneration) }
                     } catch (error: Exception) {
                         if (error is CancellationException || revoked(error) || error is CoreHttpException && error.status == 403) throw error
                         lessons = withContext(Dispatchers.IO) { publicLessons.read() }

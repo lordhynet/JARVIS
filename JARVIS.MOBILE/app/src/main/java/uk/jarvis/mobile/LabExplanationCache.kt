@@ -11,7 +11,10 @@ import java.io.File
  * reviewed extension of existing notebook persistence; they must never be passed to this cache. Excluded from backups. */
 internal class LabExplanationCache(context: Context) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "lab-public-explanations.json"))
-    fun save(lessons: List<LabExplanation>) {
+    private var generation = 0L
+    @Synchronized fun generation(): Long = generation
+    @Synchronized fun save(lessons: List<LabExplanation>, expectedGeneration: Long) {
+        check(generation == expectedGeneration) { "Lab access changed before the examples could be saved." }
         require(lessons.size in 1..12); lessons.forEach(LabExplanation::validate)
         val bytes = Gson().toJson(lessons).toByteArray(Charsets.UTF_8)
         require(bytes.size <= 65_536)
@@ -19,12 +22,12 @@ internal class LabExplanationCache(context: Context) {
         try { output.write(bytes); file.finishWrite(output) }
         catch (error: Exception) { file.failWrite(output); throw error }
     }
-    fun read(): List<LabExplanation> = runCatching {
+    @Synchronized fun read(): List<LabExplanation> = runCatching {
         require(file.baseFile.length() in 1..65_536)
         Gson().fromJson<List<LabExplanation>>(file.openRead().bufferedReader().use { it.readText() },
             TypeToken.getParameterized(List::class.java, LabExplanation::class.java).type).also { lessons ->
             require(lessons.size in 1..12); lessons.forEach(LabExplanation::validate)
         }
     }.getOrDefault(emptyList())
-    fun clear() = file.delete()
+    @Synchronized fun clear() { generation++; file.delete() }
 }

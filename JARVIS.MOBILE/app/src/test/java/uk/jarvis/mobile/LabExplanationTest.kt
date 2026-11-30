@@ -12,7 +12,7 @@ class LabExplanationTest {
     @Test fun invalid_scene_routes_limits_and_future_payloads_are_refused_before_rendering() {
         lesson().validate()
         val invalid = listOf(
-            lesson().copy(version = 0), lesson().copy(scenes = emptyList()),
+            lesson().copy(version = 0), lesson().copy(kind = "private-generated"), lesson().copy(scenes = emptyList()),
             lesson().copy(scenes = listOf(scene().copy(to = 3), scene())),
             lesson().copy(scenes = listOf(scene().copy(to = 0), scene())),
             lesson().copy(scenes = listOf(scene().copy(nodes = listOf("A")), scene())),

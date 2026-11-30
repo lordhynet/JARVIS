@@ -206,7 +206,9 @@ internal object LabVideoExport {
                     val size = extractor.readSampleData(buffer, 0)
                     if (size < 0) break
                     check(size <= buffer.capacity())
-                    info.set(0, size, extractor.sampleTime, extractor.sampleFlags)
+                    check(extractor.sampleFlags and (MediaExtractor.SAMPLE_FLAG_ENCRYPTED or MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) == 0)
+                    val flags = if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                    info.set(0, size, extractor.sampleTime, flags)
                     muxer.writeSampleData(tracks[i], buffer, info)
                     extractor.advance()
                 }
