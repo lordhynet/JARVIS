@@ -7,7 +7,15 @@ namespace Jarvis.Orchestrator.Forge;
 // The conversation's desired Forge attribution. Programme, owner scope and configuration version come from the owner-authorised
 // programme read, never from a model or request body. ConfigurationVersion is a configuration identity, not a revocation token:
 // current availability, pause and deletion are re-read at every boundary. AdmittedAt is audit metadata only.
-public sealed record ForgeRealtimeBinding(Guid SessionId, Guid ProgrammeId, string OwnerScope, int ConfigurationVersion, DateTimeOffset AdmittedAt);
+public sealed record ForgeRealtimeBinding(Guid SessionId, Guid ProgrammeId, string OwnerScope, int ConfigurationVersion, DateTimeOffset AdmittedAt,
+    Guid AvailabilityHost = default, long AvailabilityGeneration = 0, Guid? PendingOperationId = null);
+
+// The frozen, content-free attribution of one admitted window: programme, owner and configuration identity only. It never
+// copies availability continuity or pending fields, so per-window history cannot carry request state.
+public sealed record ForgeWindowAttribution(Guid SessionId, Guid ProgrammeId, string OwnerScope, int ConfigurationVersion)
+{
+    public static ForgeWindowAttribution From(ForgeRealtimeBinding b) => new(b.SessionId, b.ProgrammeId, b.OwnerScope, b.ConfigurationVersion);
+}
 
 public sealed class ForgeRealtimeAdmission(ICoreTransaction transaction, IForgeAvailability feature, TimeProvider clock)
 {
@@ -26,11 +34,15 @@ public sealed class ForgeRealtimeAdmission(ICoreTransaction transaction, IForgeA
             Guard.Require(!s.RetiredSessions.Contains(sessionId), 409, "This session was retired by retention.");
             Guard.Require(!VoiceAccessRules.Restricted(s, sessionId), 403, "Unlock before starting Forge practice.");
             var programme = await CurrentProgrammeAsync(writes, feature, ForgeProgrammePolicy.OwnerScope, programmeId);
+            // The availability snapshot this binding is continuous with; an unprovable snapshot cannot authorise Forge work.
+            var availability = feature.Snapshot;
+            Guard.Require(availability is { Enabled: true } && availability.HostInstance != Guid.Empty, 503, "Forge availability can't be verified.");
             if (s.ForgeRealtimeBindings.TryGetValue(sessionId, out var existing) && existing.ProgrammeId == programme.Id &&
-                existing.ConfigurationVersion == programme.ConfigurationVersion) return existing;
+                existing.ConfigurationVersion == programme.ConfigurationVersion && existing.AvailabilityHost == availability.HostInstance &&
+                existing.AvailabilityGeneration == availability.Generation && existing.PendingOperationId is null) return existing;
             Guard.Require(s.ForgeRealtimeBindings.ContainsKey(sessionId) || s.ForgeRealtimeBindings.Count < MaximumBindings, 409, "Too many conversations are bound to Forge.");
             var binding = new ForgeRealtimeBinding(sessionId, programme.Id, programme.OwnerScope, programme.ConfigurationVersion,
-                ForgeProgrammePolicy.Timestamp(clock.GetUtcNow()));
+                ForgeProgrammePolicy.Timestamp(clock.GetUtcNow()), availability.HostInstance, availability.Generation);
             s.ForgeRealtimeBindings[sessionId] = binding;
             return binding;
         }, ct);
@@ -42,12 +54,26 @@ public sealed class ForgeRealtimeAdmission(ICoreTransaction transaction, IForgeA
 
     // The re-check every Forge boundary runs inside its own composite transaction (admission, prepared activation, dispatch,
     // canonical effects): availability, then the bound programme current for its owner, unpaused, undeleted, same configuration.
-    public static async Task<ForgeProgramme> RequireCurrentAsync(ICoreTransactionWrites writes, IForgeAvailability feature, ForgeRealtimeBinding binding)
+    public static Task<ForgeProgramme> RequireCurrentAsync(ICoreTransactionWrites writes, IForgeAvailability feature, ForgeRealtimeBinding binding) =>
+        RequireCurrentAsync(writes, feature, ForgeWindowAttribution.From(binding));
+
+    public static async Task<ForgeProgramme> RequireCurrentAsync(ICoreTransactionWrites writes, IForgeAvailability feature, ForgeWindowAttribution attribution)
     {
-        var programme = await CurrentProgrammeAsync(writes, feature, binding.OwnerScope, binding.ProgrammeId);
-        Guard.Require(programme.ConfigurationVersion == binding.ConfigurationVersion, 409, "This Forge programme's configuration changed. Start Forge practice again.");
+        var programme = await CurrentProgrammeAsync(writes, feature, attribution.OwnerScope, attribution.ProgrammeId);
+        Guard.Require(programme.ConfigurationVersion == attribution.ConfigurationVersion, 409, "This Forge programme's configuration changed. Start Forge practice again.");
         return programme;
     }
+
+    public const string ContinuityLost = "forge_continuity_lost";
+
+    // The desired binding may authorise new Forge work only while it is continuous with current availability: the same host
+    // instance and generation it was recorded under (any reload or restart since breaks continuity), a provable host, and no
+    // unconsumed pending start (pending continuity is proven by the pending-start slice; until then it cannot be proven).
+    // Missing or legacy metadata fails closed. Programme configuration and accounting are untouched by this check.
+    public static void RequireContinuity(ForgeAvailabilitySnapshot availability, ForgeRealtimeBinding binding) =>
+        Guard.Require(availability.Enabled && availability.HostInstance != Guid.Empty && binding.AvailabilityHost == availability.HostInstance &&
+            binding.AvailabilityGeneration == availability.Generation && binding.PendingOperationId is null, 409,
+            "Forge practice was interrupted. Say Forge practice again to continue.", ContinuityLost);
 
     // Admits one Forge-attributed window: the conversation's current binding is re-checked and the reservation written in the
     // same composite transaction, so a pause, deletion, configuration change or disable that commits first refuses it.
@@ -57,8 +83,8 @@ public sealed class ForgeRealtimeAdmission(ICoreTransaction transaction, IForgeA
         var binding = await RequireAdmissibleAsync(writes, feature, sessionId, request);
         var reservation = writes.ReserveUsage(request);
         // The prepared candidate's frozen attribution: fixed with its reservation, separate from the conversation's desired
-        // binding, and never changed afterwards.
-        writes.Runtime.ForgeWindowAttributions[reservation.Id] = binding;
+        // binding, content-free, and never changed afterwards.
+        writes.Runtime.ForgeWindowAttributions[reservation.Id] = ForgeWindowAttribution.From(binding);
         return reservation;
     }
 
@@ -76,6 +102,7 @@ public sealed class ForgeRealtimeAdmission(ICoreTransaction transaction, IForgeA
         Guard.Require(!writes.Runtime.RetiredSessions.Contains(sessionId), 409, "This session was retired by retention.");
         // Current canonical device lock, in the reservation transaction: a binding made before a lock never admits work after it.
         Guard.Require(!VoiceAccessRules.Restricted(writes.Runtime, sessionId), 403, "Unlock before continuing Forge practice.");
+        RequireContinuity(feature.Snapshot, binding);   // before any new paid Forge reservation
         await RequireCurrentAsync(writes, feature, binding);
         Guard.Require(request.Limits.ForgeMonthlyGbp is > 0 and <= 200, 503,
             "Configure a positive Forge monthly GBP allowance before paid Forge practice. Offline and unpaid practice remain available.");
@@ -117,6 +144,7 @@ public sealed class ForgeRealtimeAdmission(ICoreTransaction transaction, IForgeA
             desired.ConfigurationVersion == frozen.ConfigurationVersion, 409, "Forge practice changed, so this prepared window can't start.", WindowMismatch);
         Guard.Require(!s.RetiredSessions.Contains(session), 409, "This session was retired by retention.");
         Guard.Require(!VoiceAccessRules.Restricted(s, session), 403, "Unlock before continuing Forge practice.");
+        RequireContinuity(feature.Snapshot, desired);   // again at activation and dispatch
         await RequireCurrentAsync(writes, feature, frozen);
     }
 

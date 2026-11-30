@@ -15,10 +15,12 @@ namespace Jarvis.Orchestrator.Forge;
 // A refusal commits nothing; the window stays undispatched under the existing accounting and is never relabelled.
 public sealed class VoiceWindowDispatch(ICoreTransaction transaction, IForgeAvailability feature, TimeProvider clock)
 {
-    public Task MarkDispatchedAsync(AudioLease held, Guid reservationId, CancellationToken ct)
+    public async Task MarkDispatchedAsync(AudioLease held, Guid reservationId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(held);
-        return transaction.ExecuteAsync(async writes =>
+        // A continuity refusal commits its conditional binding invalidation and is raised only after the transaction, so the
+        // cleanup is never rolled back. Every other refusal throws inside and changes nothing, exactly as before.
+        var refused = await transaction.ExecuteAsync<DomainException?>(async writes =>
         {
             var s = writes.Runtime;
             Guard.Require(s.UsageReservations.TryGetValue(reservationId, out var reservation) && reservation.RunId == held.SessionId, 409,
@@ -30,14 +32,24 @@ public sealed class VoiceWindowDispatch(ICoreTransaction transaction, IForgeAvai
                 "Audio lease expired before provider dispatch.");
             // Forge attribution and eligibility refusals carry a code so the caller can replace the prepared window; audio,
             // session and identity refusals above do not, and must end the window instead.
+            var observed = s.ForgeRealtimeBindings.GetValueOrDefault(held.SessionId);
             try { await ForgeRealtimeAdmission.RequireDispatchableAsync(writes, feature, reservationId); }
-            catch (DomainException refused) when (refused.Code != ForgeRealtimeAdmission.WindowMismatch)
+            catch (DomainException lost) when (lost.Code == ForgeRealtimeAdmission.ContinuityLost)
             {
-                throw new DomainException(refused.StatusCode, refused.Message, AttributionRefused);
+                // Compare-and-clear the exact stale binding observed here (full record), never a newer valid request; the
+                // reservation, its frozen attribution and its Preparing attempt are untouched.
+                if (observed is not null && s.ForgeRealtimeBindings.TryGetValue(held.SessionId, out var now) && now == observed)
+                    s.ForgeRealtimeBindings.Remove(held.SessionId);
+                return lost;
+            }
+            catch (DomainException other) when (other.Code != ForgeRealtimeAdmission.WindowMismatch)
+            {
+                throw new DomainException(other.StatusCode, other.Message, AttributionRefused);
             }
             UsageBudget.MarkVoiceDispatched(s, reservationId);
-            return true;
+            return null;
         }, ct);
+        if (refused is not null) throw new DomainException(refused.StatusCode, refused.Message, AttributionRefused);
     }
 
     public const string AttributionRefused = "forge_attribution_refused";

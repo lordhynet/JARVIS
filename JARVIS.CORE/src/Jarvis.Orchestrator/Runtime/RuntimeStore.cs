@@ -73,7 +73,7 @@ public sealed class RuntimeState
     // Desired Forge attribution per conversation (realtime admission). Cold, retired with its conversation, cleared on programme delete.
     public Dictionary<Guid, Jarvis.Orchestrator.Forge.ForgeRealtimeBinding> ForgeRealtimeBindings { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];
     // Frozen attribution of each admitted Forge window, keyed by its reservation. Cold; retired with its conversation.
-    public Dictionary<Guid, Jarvis.Orchestrator.Forge.ForgeRealtimeBinding> ForgeWindowAttributions { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];
+    public Dictionary<Guid, Jarvis.Orchestrator.Forge.ForgeWindowAttribution> ForgeWindowAttributions { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];
     public Dictionary<Guid, UsageReservation> UsageReservations { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];
     public Dictionary<Guid, ProviderResult> ProviderResults { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];
     public AgentControls AgentControls { get; set; } = new();
