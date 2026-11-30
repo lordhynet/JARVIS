@@ -30,9 +30,14 @@ public sealed class ForgeDrillFenceTests
         }
         public SubmitTrainingAnswerRequest Answer(Guid requestId, string text = "Use an idempotency key at the ledger.") =>
             new(requestId, Session, Drill.Steps[0].QuestionId, Drill.Steps[0].QuestionVersion, Drill.Mode, text, DrillId: Drill.Id, StepIndex: 0);
-        public Task<TrainingAttempt> Submit(Guid utterance, Guid? window = null, SubmitTrainingAnswerRequest? request = null) =>
-            Services.GetRequiredService<ForgeDrillWrites>().SubmitAnswerAsync(new(Ticket.Lease, Creating + 1, true), window ?? Window, utterance,
-                request ?? Answer(Guid.NewGuid()));
+        public Task<TrainingAttempt> Submit(Guid utterance, Guid? window = null) =>
+            Services.GetRequiredService<ForgeDrillWrites>().SubmitAnswerAsync(new(Ticket.Lease, Creating + 1, true), window ?? Window, Drill.Id, utterance);
+        // Everything a refused answer must leave untouched.
+        public Task<string> Snapshot() => Store.ReadAsync(s => System.Text.Json.JsonSerializer.Serialize(new
+        {
+            Drill = s.TrainingDrills[Drill.Id], Attempts = s.TrainingAttempts.Keys.Order().ToArray(), Learning = s.Learning.Keys.Order().ToArray(),
+            s.NextTrainingSequence, Operations = s.TrainingOperations.Keys.Order().ToArray()
+        }));
         public Task<(string Status, int Attempts, string? Reason)> DrillState() => Store.ReadAsync(s =>
             (s.TrainingDrills[Drill.Id].Status, s.TrainingDrills[Drill.Id].AttemptIds.Count, s.TrainingDrills[Drill.Id].Forge!.EndedReason));
     }
@@ -47,7 +52,7 @@ public sealed class ForgeDrillFenceTests
         await services.GetRequiredService<ISessionStore>().UpdateAsync(ticket.Lease.SessionId, s => s with
             { Messages = [.. s.Messages ?? [], new(utterance, ChatRoles.User, "Forge practice system design", DateTimeOffset.UtcNow)] });
         var starts = services.GetRequiredService<ForgePracticeStart>();
-        await starts.RequestAsync(new(ticket.Lease, Creating, true), utterance, TrainingMode.RapidDrill, LearningDomain.SystemDesign);
+        await starts.RequestAsync(new(ticket.Lease, Creating, true), utterance, TrainingMode.DeepDive, LearningDomain.SystemDesign);   // multi-step
         var window = (await services.GetRequiredService<VoiceWindowReservation>().ReserveAsync(new(Guid.NewGuid(), ticket.Lease.SessionId, Route.Model, 0.01m,
             new(5, 5, 5, 5, 5, ForgeMonthlyGbp: 5), UsageLane.Voice, Route.Provider, VoiceMode.Everyday, Route, null, null), default, ticket.Lease, Creating + 1)).Reservation;
         var drill = await starts.ConsumeAsync(new(ticket.Lease, Creating + 1, true), window.Id);
@@ -61,12 +66,58 @@ public sealed class ForgeDrillFenceTests
     {
         using var root = Root();
         var w = await Build(root);
-        var request = w.Answer(Guid.NewGuid());
         var utterance = await w.Say("Use an idempotency key at the ledger.");
-        var attempt = await w.Submit(utterance, request: request);
+        var attempt = await w.Submit(utterance);
         Assert.Equal((w.Drill.Id, 0), (attempt.DrillId!.Value, attempt.StepIndex!.Value));
-        Assert.Equal(attempt.Id, (await w.Submit(utterance, request: request)).Id);   // identical retry replays
+        Assert.Equal(VoicePracticeService.Operation("answer", w.Session, utterance), attempt.Id);
+        Assert.Equal("Use an idempotency key at the ledger.", attempt.Answers.Single().Text);   // the captured text, nothing else
+        Assert.Equal(attempt.Id, (await w.Submit(utterance)).Id);   // identical retry replays
         Assert.Equal(1, (await w.DrillState()).Attempts);
+    }
+
+    // CF1: one capture answers one step. Repeating the same captured answer can never advance the next step, whatever ID a
+    // caller would propose; it returns the original attempt and leaves all state as it was.
+    [Fact]
+    public async Task A_repeated_capture_cannot_answer_the_next_step()
+    {
+        using var root = Root();
+        var w = await Build(root);
+        Assert.True(w.Drill.Steps.Count > 1);
+        var utterance = await w.Say("I do not know yet.");
+        var first = await w.Submit(utterance);
+        var before = await w.Snapshot();
+        Assert.Equal(first.Id, (await w.Submit(utterance)).Id);
+        Assert.Equal(before, await w.Snapshot());
+        Assert.Equal(1, (await w.DrillState()).Attempts);
+    }
+
+    // CF1: the consumed "Forge practice" request is not an answer, and nothing is written.
+    [Fact]
+    public async Task The_consumed_start_capture_cannot_answer_the_first_step()
+    {
+        using var root = Root();
+        var w = await Build(root);
+        var start = await w.Store.ReadAsync(s => s.TrainingDrills[w.Drill.Id].Id);
+        var startUtterance = (await w.Services.GetRequiredService<ISessionStore>().GetAsync(w.Session))!.Messages!.Last(m => m.Role == ChatRoles.User).RequestId;
+        Assert.Equal(VoicePracticeService.Operation("start", w.Session, startUtterance), start);
+        var before = await w.Snapshot();
+        var error = await Assert.ThrowsAsync<DomainException>(() => w.Submit(startUtterance));
+        Assert.Contains("not an answer", error.Message);
+        Assert.Equal(before, await w.Snapshot());
+    }
+
+    // CF1: a valid capture ID can't carry other text; the saved answer is exactly what was captured (the API takes no text), and
+    // a capture that is no longer the latest turn refuses with nothing written.
+    [Fact]
+    public async Task The_saved_answer_is_exactly_the_latest_capture()
+    {
+        using var root = Root();
+        var w = await Build(root);
+        var older = await w.Say("I do not know yet.");
+        await w.Say("Actually: an idempotency key at the ledger.");
+        var before = await w.Snapshot();
+        await Assert.ThrowsAsync<DomainException>(() => w.Submit(older));
+        Assert.Equal(before, await w.Snapshot());
     }
 
     // The ordinary answer and resume paths can never continue a Forge drill.
@@ -78,7 +129,7 @@ public sealed class ForgeDrillFenceTests
         var answer = await Assert.ThrowsAsync<DomainException>(() => w.Services.GetRequiredService<TrainingService>().SubmitAsync(w.Answer(Guid.NewGuid()), default));
         Assert.Contains("live Forge voice session", answer.Message);
         var resume = await Assert.ThrowsAsync<DomainException>(() => w.Services.GetRequiredService<TrainingDrillService>().StartAsync(
-            new(Guid.NewGuid(), w.Session, TrainingMode.RapidDrill), default, resumeActiveInSession: true));
+            new(Guid.NewGuid(), w.Session, w.Drill.Mode, Topic: w.Drill.RequestedTopic), default, resumeActiveInSession: true));
         Assert.Contains("live Forge voice session", resume.Message);
         Assert.Equal(("Active", 0, (string?)null), await w.DrillState());
     }

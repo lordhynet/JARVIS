@@ -20,20 +20,24 @@ public sealed class ForgeDrillWrites(ICoreTransaction transaction, IForgeAvailab
 {
     public const string DrillEnded = "forge_drill_ended";
 
-    public async Task<TrainingAttempt> SubmitAnswerAsync(ForgeVoiceContext context, Guid reservationId, Guid utteranceId,
-        SubmitTrainingAnswerRequest request, CancellationToken ct = default)
+    // CF1: the answer is derived from the transaction's current capture, never from caller-supplied text or identity: the operation
+    // ID is VoicePracticeService.Operation("answer", session, utterance) (one capture, one answer), the text is the captured turn's
+    // text, the question is the drill's current step, and the consumed start or any speech from before the drill existed is
+    // refused as an answer (the same eligibility as ordinary voice practice).
+    public async Task<TrainingAttempt> SubmitAnswerAsync(ForgeVoiceContext context, Guid reservationId, Guid drillId, Guid utteranceId,
+        CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(context);
         Guard.Require(context.Continuous, 409, "Forge practice needs continuous voice.");
         var held = context.Lease;
-        Guard.Require(request.SessionId == held.SessionId && request.DrillId is not null, 409, "This answer belongs to a different conversation or drill.");
-        var prepared = TrainingService.Prepare(request);
+        Guard.Require(drillId != Guid.Empty && utteranceId != Guid.Empty, 400, "A drill and a captured answer are required.");
         var outcome = await transaction.ExecuteAsync<(TrainingAttempt? Attempt, DomainException? Refused)>(async writes =>
         {
             var s = writes.Runtime;
-            var session = request.SessionId;
+            var session = held.SessionId;
+            var operation = VoicePracticeService.Operation("answer", session, utteranceId);
             var now = clock.GetUtcNow();
-            Guard.Require(s.TrainingDrills.TryGetValue(request.DrillId!.Value, out var drill) && drill.SessionId == session && drill.Forge is { } attribution,
+            Guard.Require(s.TrainingDrills.TryGetValue(drillId, out var drill) && drill.SessionId == session && drill.Forge is { } attribution,
                 409, "This is not a Forge practice drill.");
             var forge = drill.Forge!;
 
@@ -54,9 +58,16 @@ public sealed class ForgeDrillWrites(ICoreTransaction transaction, IForgeAvailab
             var frozenDrill = new ForgeWindowAttribution(session, forge.ProgrammeId, forge.OwnerScope, forge.ConfigurationVersion);
             await ForgeRealtimeAdmission.RequireCurrentAsync(writes, feature, frozenDrill);
 
-            // Replay after current authority: an identical retry returns its stored attempt without a new effect.
-            if (s.TrainingOperations.ContainsKey(request.RequestId)) return (TrainingService.Apply(s, prepared, SessionStatus.Active, now, forge: true), null);
+            // Replay after current authority: this capture's answer, if already saved, is returned (a removed answer refuses), so
+            // the same capture can never answer another step, whatever the caller proposes.
+            if (s.TrainingAttempts.TryGetValue(operation, out var previous))
+            {
+                Guard.Require(previous.DeletedAt is null, 409, "That saved answer was removed; it cannot be replayed.");
+                return (previous, null);
+            }
             Guard.Require(drill.Status == "Active", 409, "This Forge practice has ended.");
+            Guard.Require(drill.Id != VoicePracticeService.Operation("start", session, utteranceId) && latest!.At >= drill.CreatedAt, 409,
+                "The practice-start instruction is not an answer. Ask the question and wait for the user.");
 
             // Continuity: active binding equal to the drill, continuous availability, and the current window is its Forge window.
             var binding = s.ForgeRealtimeBindings.GetValueOrDefault(session);
@@ -76,6 +87,10 @@ public sealed class ForgeDrillWrites(ICoreTransaction transaction, IForgeAvailab
                     Forge = forge with { EndedReason = ForgeRealtimeAdmission.WindowMismatch } };
                 return (null, new DomainException(409, "Forge practice changed, so this practice has ended.", DrillEnded));
             }
+            // The answer is the captured turn's own text, for the drill's current step.
+            var step = drill.Steps[drill.AttemptIds.Count];
+            var prepared = TrainingService.Prepare(new SubmitTrainingAnswerRequest(operation, session, step.QuestionId, step.QuestionVersion,
+                drill.Mode, latest!.Text, DrillId: drill.Id, StepIndex: step.Index));
             return (TrainingService.Apply(s, prepared, SessionStatus.Active, now, forge: true), null);
         }, ct);
         if (outcome.Refused is { } refused) throw refused;
