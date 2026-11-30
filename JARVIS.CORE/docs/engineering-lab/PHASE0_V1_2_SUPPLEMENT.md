@@ -53,6 +53,23 @@ Status: **proposed, for review**. This is a design document only. No v1.2 code, 
 | LeetCode, HackerRank | `link` only (§18). **Never fetched or copied.** |
 | Engineering postmortems | `link` per publisher. |
 
+### First source checked: the Google SRE books (owner, 30 November 2026: "check books")
+The terms were read on 30 November 2026 and are recorded here as the first registry terms check. These are notes, not legal advice.
+
+| Book | Where | Notice found | Proposed operations |
+|---|---|---|---|
+| *Site Reliability Engineering* (2017) | `https://sre.google/sre-book/` | Footer: "Copyright © 2017 Google, Inc. Published by O'Reilly Media, Inc. Licensed under CC BY-NC-ND 4.0" | `link`, `excerpt`, `store-full`, **personal, non-commercial, attributed with a licence link**. `derive-exercise` for **private personal use only**: original questions written in JARVIS's own words, never distributed. |
+| *The Site Reliability Workbook* (2018) | `https://sre.google/workbook/` | Footer: "Copyright © 2018 Google, Inc. … Licensed under CC BY-NC-ND 4.0" | Same as above. |
+| *Building Secure & Reliable Systems* | `google.github.io/building-secure-and-reliable-systems/` | **No licence notice found** on the table-of-contents page | `link` only until its licence is found. |
+| *Site Reliability Engineering*, 2nd ed. | Google Books (purchase) | Not readable online | Excluded. |
+
+- **`robots.txt`:** `sre.google/robots.txt` disallows only `/*authuser*` and `/*cache*`, so the chapter pages are allowed. The site footer links Google's general Terms; no book-specific terms were found.
+- **Licence constraints:**
+  - CC BY-NC-ND 4.0 forbids commercial use and **distributing modified material**. Anything derived from these books therefore stays owner-private.
+  - **Any future family, pilot or commercial use needs a fresh licence review.** That's another reason those stages stay deferred.
+  - The deed summarises the licence; its legal code governs and hasn't been reviewed here.
+- **Proposed first real fetch (V12-06):** one SRE-book chapter, fetched under the §4 controls, then a cited lesson and one original question kept private.
+
 - **Owner controls:** pause, exclude or approve a source. Approval allows routine ingestion within policy.
 - **Dashboard (Phase 2):** sources, last run, pending or quarantined items, cost and failures.
 
@@ -119,12 +136,13 @@ Status: **proposed, for review**. This is a design document only. No v1.2 code, 
 | V12-13 | 3 | Owner-scope, revision and handoff tests | Not started |
 | V12-14 | all | Architecture test: no family, student or pilot routes, tables or migrations | Required in every Lab PR |
 
-## 9. Decisions requested
-- **Owner:**
-  1. whether to approve building a bounded outbound fetcher (§4) at all in Phase 2;
-  2. which **one** source to verify first for the V12-06 real fetch;
-  3. the sandbox direction (§5), or keep it deferred.
-- **Reviewer:**
+## 9. Decisions
+- **Owner, 30 November 2026:**
+  1. **A bounded outbound fetcher in Phase 2: approved ("yes").** It's still built only after the §4 threat model is reviewed, and enabled per source after a recorded terms check.
+  2. **First source: the books ("check books").** The Google SRE books were checked; see §3.
+  3. **Sandbox: "check with the reviewer for best option."** The §5 options are put to the reviewer for a recommendation, and executable grading stays deferred until that is decided.
+- **Reviewer requested:**
+  - the sandbox recommendation (§5);
   - the entity mapping (§2);
   - the threat model (§4);
   - the layer decision for slice 4 (§7).

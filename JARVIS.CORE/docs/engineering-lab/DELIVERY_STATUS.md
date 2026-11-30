@@ -8,11 +8,11 @@ Required by addendum v1.2 §24. Each stage is tracked separately: implemented, t
 | 1a access capability (EL1) | `Orchestrator/Lab`, `Contracts/LabProtocol.cs` | yes | Core CI | approved | #82 | no | No live grant has been issued. |
 | 1b notebook storage (EL2) | `Orchestrator/Lab/LabNotebookService.cs`, migration `20261130134633_LabNotebooks` | yes | Core and Postgres CI | approved | #84 | no | |
 | 1c Android mode switch (V12-01 part) | `JARVIS.MOBILE/.../LabMode.kt`, `LabRoutes.kt` | yes | Android CI (unit, lint, debug build) | approved | #86 | no | Owner S24 Ultra check pending |
-| Phase 0 v1.2 supplement | `docs/engineering-lab/PHASE0_V1_2_SUPPLEMENT.md`, this file | yes (docs) | n/a | pending | no | n/a | |
+| Phase 0 v1.2 supplement | `docs/engineering-lab/PHASE0_V1_2_SUPPLEMENT.md`, this file | yes (docs) | n/a | pending | no | n/a | Owner: fetcher approved for Phase 2; SRE books checked first (CC BY-NC-ND 4.0) |
 | 1d canvas, local ink store, sync | — | no | — | — | — | — | Next. Owner ink stored as its own layer (supplement §7). |
 
 **Blocked gates**, from supplement §5 and §9:
-- executable grading: no approved sandbox;
+- executable grading: no approved sandbox; recommendation requested from the reviewer (owner, 30 November 2026);
 - real source fetch (V12-06): needs owner approval and the threat-model review.
 
 **Costs to date:** none. No paid provider call has been made for Lab work.
