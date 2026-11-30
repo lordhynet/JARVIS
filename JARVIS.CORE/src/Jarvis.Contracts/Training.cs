@@ -21,7 +21,9 @@ public sealed record TrainingDrill(Guid Id, Guid SessionId, TrainingMode Mode, G
     // creation (VC2). Every other drill keeps exactly its existing shape.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] TrainingDrillForge? Forge = null);
 
-public sealed record TrainingDrillForge(Guid ProgrammeId, string OwnerScope, int ConfigurationVersion);
+// EndedReason: set when a Forge write found the drill no longer continuable (wrong window or changed binding) and ended it.
+public sealed record TrainingDrillForge(Guid ProgrammeId, string OwnerScope, int ConfigurationVersion,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? EndedReason = null);
 
 // Core-owned binding for the next question a generated drill needs. Logical identity (drill revision, step, outline) plus the
 // current capture/authority binding (trigger utterance, privacy epoch, prepared route) that a generator response must match.

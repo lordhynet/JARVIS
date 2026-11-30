@@ -63,6 +63,8 @@ public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader ses
                 // a drill that became active on another host) can resume it through the authored writer.
                 Guard.Require(active.Generated is null, 409,
                     "This AI-generated practice can only continue from the current live voice session.");
+                // A Forge drill continues only through the fenced Forge path (VC2), never through the authored resume.
+                Guard.Require(active.Forge is null, 409, "This Forge practice can only continue from the live Forge voice session.");
                 // Bind this request to the drill it resumed, in the same update, so a later replay cannot start fresh work.
                 // Revision is unchanged: the receipt is metadata, not a change to the drill's progress.
                 var resumedBy = new Dictionary<Guid, string>(active.ResumedBy ?? new Dictionary<Guid, string>());
