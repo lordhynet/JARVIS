@@ -4,7 +4,15 @@ using Jarvis.Orchestrator.Runtime;
 
 namespace Jarvis.Orchestrator.Forge;
 
-public interface IForgeAvailability { bool Enabled { get; } }
+// Availability plus a continuity proof: HostInstance is fresh per process and Generation increments on every configuration
+// reload and on any read-observed change, so an unchanged (HostInstance, Generation) means no availability change can have
+// happened in between on a supported path. An empty HostInstance proves nothing and continuity checks must fail closed.
+public sealed record ForgeAvailabilitySnapshot(bool Enabled, Guid HostInstance, long Generation);
+public interface IForgeAvailability
+{
+    bool Enabled { get; }
+    ForgeAvailabilitySnapshot Snapshot => new(Enabled, Guid.Empty, 0);
+}
 public interface IForgeProgrammeReader
 {
     Task<ForgeProgramme?> GetAsync(string ownerScope, Guid id, CancellationToken ct = default);

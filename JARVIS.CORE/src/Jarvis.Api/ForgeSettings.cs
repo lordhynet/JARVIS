@@ -1,11 +1,46 @@
 using System.Globalization;
 using Jarvis.Orchestrator.Forge;
+using Microsoft.Extensions.Primitives;
 
 namespace Jarvis.Api;
 
-public sealed class ForgeSettings(IConfiguration configuration) : IForgeAvailability
+// Forge availability with a continuity proof. The supported ways to change availability are observable: a configuration
+// source that publishes the root reload token, or a process restart (a new HostInstance). The generation increments on
+// every reload callback, whatever the resulting value, so a disable then enable coalesced into one reload is still visible;
+// and on any read that observes a different value, as defence in depth. Reads of value and generation are coherent.
+public sealed class ForgeSettings : IForgeAvailability, IDisposable
 {
-    public bool Enabled => configuration.GetValue("Forge:Enabled", false);
+    private readonly IConfiguration configuration;
+    private readonly IDisposable reloads;
+    private readonly Lock gate = new();
+    private long generation;
+    private bool? lastObserved;
+
+    public ForgeSettings(IConfiguration configuration)
+    {
+        this.configuration = configuration;
+        reloads = ChangeToken.OnChange(configuration.GetReloadToken, () => { lock (gate) generation++; });
+    }
+
+    public Guid HostInstance { get; } = Guid.NewGuid();
+
+    public bool Enabled => Snapshot.Enabled;
+
+    public ForgeAvailabilitySnapshot Snapshot
+    {
+        get
+        {
+            lock (gate)
+            {
+                var enabled = configuration.GetValue(ConfigKeys.ForgeEnabled, false);
+                if (lastObserved is bool previous && previous != enabled) generation++;
+                lastObserved = enabled;
+                return new(enabled, HostInstance, generation);
+            }
+        }
+    }
+
+    public void Dispose() => reloads.Dispose();
 
     // Owner-set sub-allowance inside the global GBP ceiling. Missing or malformed means no paid Forge work,
     // because UsageBudget refuses Forge-attributed reservations without a positive allowance.
