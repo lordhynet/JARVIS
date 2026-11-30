@@ -153,6 +153,16 @@ public sealed class LabAccessTests
         Assert.DoesNotContain(registry.Installed, c => c.Key == LabAccess.CapabilityId);
     }
 
+
+    // The Android Lab allowlist uses LabProtocol.AccessRoute (generated into its contracts); it must be the route Core serves.
+    [Fact]
+    public void The_shared_Lab_access_route_is_the_route_Core_serves()
+    {
+        using var host = new JarvisApiFactory();
+        var routes = host.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>().Select(e => "/" + e.RoutePattern.RawText!.TrimStart('/'));
+        Assert.Contains(LabProtocol.AccessRoute, routes);
+        Assert.Equal(LabEndpoints.Prefix + "/access", LabProtocol.AccessRoute);
+    }
     // LAB-15 and ADR 0042: every Lab route requires LabDevice, and no pilot, student or research route exists.
     [Fact]
     public void Every_Lab_route_requires_the_LabDevice_policy_and_no_pilot_route_exists()

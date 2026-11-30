@@ -8,4 +8,6 @@ public static class LabProtocol
     public const string DeviceLockHeader = "X-Jarvis-Device-Lock";
     public const string Unlocked = "unlocked";
     public const string Locked = "locked";
+    // The Lab access check route (LabEndpoints maps it under its /api/lab/v1 prefix); shared with the Android Lab allowlist.
+    public const string AccessRoute = "/api/lab/v1/access";
 }

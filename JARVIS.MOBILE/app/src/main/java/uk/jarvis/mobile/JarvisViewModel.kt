@@ -19,8 +19,12 @@ data class ScreenState(
     val audioStarting: Boolean = false, val privacyRevoked: Boolean = false,
     val verified: Boolean = false, val voice: AiCapabilityStatus? = null, val legacyDrafts: Boolean = false,
     val certificateTrust: String? = null, val pairingHost: String? = null,
-    val handoffs: CompanionHandoffView? = null
+    val handoffs: CompanionHandoffView? = null,
+    // Lab mode (ADR 0041): which experience is shown, and the latest Lab access check. Presentation only.
+    val mode: AppMode = AppMode.AudioOnly, val lab: LabStatus? = null
 )
+
+enum class LabStatus { Checking, Granted, NotGranted, Locked, Unreachable }
 
 /** Connection/device/audio transport only. Conversation and feature state live on Core. */
 class JarvisViewModel(application: Application) : AndroidViewModel(application) {
@@ -35,6 +39,28 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private var handoffOperation: Pair<String, String>? = null
     private var connectionRefreshNeeded = false
     private fun locked() = getApplication<Application>().getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked
+    private val uiPrefs = application.getSharedPreferences("jarvis.ui", android.content.Context.MODE_PRIVATE)
+    init { mutable.update { it.copy(mode = if (uiPrefs.getString("mode", null) == AppMode.Lab.name) AppMode.Lab else AppMode.AudioOnly) } }
+
+    /** Switch the shown experience. Voice and audio ownership are untouched; Lab access is decided by Core, not by this switch. */
+    fun setMode(mode: AppMode) {
+        uiPrefs.edit().putString("mode", mode.name).apply()
+        mutable.update { it.copy(mode = mode, lab = null) }
+        if (mode == AppMode.Lab) checkLab()
+    }
+
+    /** Ask Core whether this device may use the Lab, reporting the current lock state. A locked phone is not asked at all. */
+    fun checkLab() {
+        val client = api ?: run { mutable.update { it.copy(lab = LabStatus.Unreachable) }; return }
+        if (locked()) { mutable.update { it.copy(lab = LabStatus.Locked) }; return }
+        mutable.update { it.copy(lab = LabStatus.Checking) }
+        viewModelScope.launch {
+            val status = try { if (client.labAccess(keyguardLocked = locked()).granted) LabStatus.Granted else LabStatus.NotGranted }
+                catch (error: CoreHttpException) { if (error.status == 403) LabStatus.NotGranted else LabStatus.Unreachable }
+                catch (error: Exception) { if (error is CancellationException) throw error; LabStatus.Unreachable }
+            if (api === client) mutable.update { it.copy(lab = status) }
+        }
+    }
     fun sendHandoff(target: CompanionHandoffTarget) = work { client ->
         check(!locked()) { "Unlock before moving a conversation." }
         val session = mutable.value.handoffs?.activeSessionId ?: error("Start a conversation on this phone first.")
