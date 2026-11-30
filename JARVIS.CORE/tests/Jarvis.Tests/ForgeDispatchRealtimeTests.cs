@@ -16,7 +16,13 @@ namespace Jarvis.Tests;
 // Fixture provider socket and test-only settings; no paid call, no live configuration.
 public sealed partial class RealtimeProtocolTests
 {
-    private sealed record ForgeVoiceRun(JsonElement Final, ProviderSocket Provider, (string Outcome, string? Programme)[] Windows, bool StillBound);
+    private sealed record ForgeVoiceRun(JsonElement Final, ProviderSocket Provider, (string Outcome, string? Programme, decimal? ActualUsd)[] Windows, bool StillBound);
+
+    // Whether a voice window was actually sent to the provider, whatever moment it is observed at. Settlement moves a dispatched
+    // (or uncertain) voice attempt to Completed with its usage, and an undispatched Preparing one to Refused (UsageAccounting.Settle),
+    // so a dispatched window is either still Dispatched (not yet settled) or Completed with settled usage. Never a sleep or race.
+    internal static bool Sent(string outcome, decimal? actualUsd) =>
+        outcome == ProviderAttemptOutcome.Dispatched && actualUsd is null || outcome == ProviderAttemptOutcome.Completed && actualUsd is not null;
 
     private static async Task<ForgeVoiceRun> RunVoiceWithForge(bool wantForge, string? allowance)
     {
@@ -46,7 +52,7 @@ public sealed partial class RealtimeProtocolTests
         var final = await RealtimeGateway.ReadAsync(socket, 4096, timeout.Token);
         if (final.GetProperty("type").GetString() == "ready") await Send(socket, new { type = "stop" }, timeout.Token);
         var store = host.Services.GetRequiredService<IRuntimeStore>();
-        var windows = await store.ReadAsync(s => s.ProviderAttempts.Values.Select(a => (a.Outcome, s.UsageReservations[a.Id].Programme)).ToArray());
+        var windows = await store.ReadAsync(s => s.ProviderAttempts.Values.Select(a => (a.Outcome, s.UsageReservations[a.Id].Programme, s.UsageReservations[a.Id].ActualUsd)).ToArray());
         var bound = await store.ReadAsync(s => s.ForgeRealtimeBindings.ContainsKey(id));
         return new(final.Clone(), provider, windows, bound);
     }
@@ -57,7 +63,9 @@ public sealed partial class RealtimeProtocolTests
         var run = await RunVoiceWithForge(wantForge: true, allowance: "5");
         Assert.Equal("ready", run.Final.GetProperty("type").GetString());
         Assert.Contains(run.Provider.Sent, x => x.GetProperty("type").ValueEquals("session.update"));
-        Assert.Contains((ProviderAttemptOutcome.Dispatched, (string?)UsageProgrammes.Forge), run.Windows);
+        var window = Assert.Single(run.Windows);   // exactly one window, Forge-attributed and sent
+        Assert.Equal(UsageProgrammes.Forge, window.Programme);
+        Assert.True(Sent(window.Outcome, window.ActualUsd), $"{window}");
         Assert.DoesNotContain(run.Windows, w => w.Programme is null);
         Assert.True(run.StillBound);
     }
@@ -67,7 +75,9 @@ public sealed partial class RealtimeProtocolTests
     {
         var run = await RunVoiceWithForge(wantForge: true, allowance: null);   // no Forge allowance configured
         Assert.Equal("ready", run.Final.GetProperty("type").GetString());
-        Assert.Contains((ProviderAttemptOutcome.Dispatched, (string?)null), run.Windows);
+        var window = Assert.Single(run.Windows);   // exactly one window, ordinary and sent
+        Assert.Null(window.Programme);
+        Assert.True(Sent(window.Outcome, window.ActualUsd), $"{window}");
         Assert.DoesNotContain(run.Windows, w => w.Programme == UsageProgrammes.Forge);
         Assert.False(run.StillBound);   // a global window never coexists with desired Forge practice
     }
@@ -78,7 +88,40 @@ public sealed partial class RealtimeProtocolTests
         var run = await RunVoiceWithForge(wantForge: false, allowance: null);
         Assert.Equal("ready", run.Final.GetProperty("type").GetString());
         Assert.Contains(run.Provider.Sent, x => x.GetProperty("type").ValueEquals("session.update"));
-        Assert.Contains((ProviderAttemptOutcome.Dispatched, (string?)null), run.Windows);
+        var window = Assert.Single(run.Windows);   // exactly one window, ordinary and sent
+        Assert.Null(window.Programme);
+        Assert.True(Sent(window.Outcome, window.ActualUsd), $"{window}");
+    }
+
+
+    // QA1: the Sent classification against the real accounting transitions, in each observation order, deterministically:
+    // a window settled while still Preparing is Refused (never sent); a dispatched window is Sent whether observed before
+    // settlement (Dispatched) or after it (Completed with its usage).
+    [Fact]
+    public async Task The_sent_classification_holds_whether_a_window_is_observed_before_or_after_settlement()
+    {
+        using var factory = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
+        var route = new ModelRoute("openai", "realtime-fixture", "Realtime", "policy-1", "rates-1", new DateOnly(2026, 11, 1), 1, 1, 100);
+        var services = factory.Services; var store = services.GetRequiredService<IRuntimeStore>();
+        async Task<Guid> Reserve() => (await services.GetRequiredService<VoiceWindowReservation>().ReserveAsync(new(Guid.NewGuid(), Guid.NewGuid(),
+            route.Model, 0.01m, new(5, 5, 5, 5, 5), UsageLane.Voice, route.Provider, VoiceMode.Everyday, route, null, null), default)).Reservation.Id;
+        Task<(string, decimal?)> Observe(Guid id) => store.ReadAsync(s => (s.ProviderAttempts[id].Outcome, s.UsageReservations[id].ActualUsd));
+
+        var undispatched = await Reserve();
+        await store.UpdateAsync(s => { Jarvis.Orchestrator.Workflows.UsageAccounting.Settle(s, undispatched, 0m, 0, 0); return true; });
+        var (refused, zero) = await Observe(undispatched);
+        Assert.Equal(ProviderAttemptOutcome.Refused, refused);
+        Assert.False(Sent(refused, zero));
+
+        var dispatched = await Reserve();
+        await store.UpdateAsync(s => { Jarvis.Orchestrator.Workflows.UsageBudget.MarkVoiceDispatched(s, dispatched); return true; });
+        var (before, none) = await Observe(dispatched);
+        Assert.Equal(ProviderAttemptOutcome.Dispatched, before);
+        Assert.True(Sent(before, none));   // observed before completion
+        await store.UpdateAsync(s => { Jarvis.Orchestrator.Workflows.UsageAccounting.Settle(s, dispatched, 0.00002m, 10, 10); return true; });
+        var (after, usage) = await Observe(dispatched);
+        Assert.Equal(ProviderAttemptOutcome.Completed, after);
+        Assert.True(Sent(after, usage));    // observed after completion
     }
 
     // Pauses the bound programme on the first provider connect: after the Forge window was reserved, before its dispatch.
@@ -122,8 +165,10 @@ public sealed partial class RealtimeProtocolTests
         var store = services.GetRequiredService<IRuntimeStore>();
         var windows = await store.ReadAsync(s => s.ProviderAttempts.Values.Select(a => (a.Outcome, s.UsageReservations[a.Id].Programme, s.UsageReservations[a.Id].ActualUsd)).ToArray());
         // The Forge window prepared before the pause was discarded at zero and never dispatched; the replacement is ordinary.
-        Assert.Contains(windows, w => w.Programme == UsageProgrammes.Forge && w.Outcome != ProviderAttemptOutcome.Dispatched && w.ActualUsd == 0);
-        Assert.Contains(windows, w => w.Programme is null && w.Outcome == ProviderAttemptOutcome.Dispatched);
+        Assert.Equal(2, windows.Length);   // the discarded Forge candidate and exactly one ordinary replacement
+        Assert.Contains(windows, w => w.Programme == UsageProgrammes.Forge && w.Outcome == ProviderAttemptOutcome.Refused && w.ActualUsd == 0);
+        Assert.Contains(windows, w => w.Programme is null && Sent(w.Outcome, w.ActualUsd));
+        Assert.DoesNotContain(windows, w => w.Programme == UsageProgrammes.Forge && Sent(w.Outcome, w.ActualUsd));
         Assert.False(await store.ReadAsync(s => s.ForgeRealtimeBindings.ContainsKey(id)));
         Assert.Contains(provider.Sent, x => x.GetProperty("type").ValueEquals("session.update"));
     }

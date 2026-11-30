@@ -79,6 +79,9 @@ public sealed class DeviceGrantService(IRuntimeReader runtime, IDeviceCapability
             Guard.Require(!WindowsDeviceCapabilities.Installed(descriptor.Id, descriptor.Version) ||
                 state.Devices[deviceId].Registration.Kind == DeviceKind.WindowsAgent && state.Devices[deviceId].Registration.Capabilities.Extra.Contains(CompanionVoiceProtocol.NativeWindows),
                 403, "Windows actions require an enrolled native Windows agent.");
+            // Lab access goes only to a verified Android device: the Engineering Lab runs in the Android app's Lab mode (ADR 0041/0042).
+            Guard.Require(!LabAccess.Is(descriptor.Id, descriptor.Version) || state.Devices[deviceId].Registration.Kind == DeviceKind.AndroidCompanion &&
+                state.Devices[deviceId].CapabilitiesVerified, 403, "Lab access requires a verified Android device.");
             Guard.Require(state.DeviceCredentials.TryGetValue(deviceId, out var credential) && !credential.Revoked, 409,
                 "An active device credential is required before granting a capability.");
             var grant = await writes.AddDeviceGrantAsync(new(request.RequestId, deviceId, descriptor.Id, descriptor.Version,
