@@ -71,8 +71,14 @@ public sealed class ForgeRealtimeAdmission(ICoreTransaction transaction, IForgeA
     {
         if (observed is null || !s.ForgeRealtimeBindings.TryGetValue(observed.SessionId, out var current) || current != observed) return false;
         s.ForgeRealtimeBindings.Remove(observed.SessionId);
-        if (observed.PendingOperationId is { } operation && s.ForgePendingStarts.TryGetValue(observed.SessionId, out var pending) &&
-            pending.OperationId == operation) ForgePracticeStart.EndPending(s, observed.SessionId);
+        // The binding's own operation always ends with it, even when its pending record is missing or legacy: the identity is
+        // known from the binding, so the same utterance can never be re-queued with fresh continuity. No payload is invented.
+        if (observed.PendingOperationId is { } operation)
+        {
+            if (s.ForgePendingStarts.TryGetValue(observed.SessionId, out var pending) && pending.OperationId == operation)
+                ForgePracticeStart.EndPending(s, observed.SessionId);
+            else s.ForgeEndedStarts[observed.SessionId] = operation;
+        }
         return true;
     }
 
@@ -101,6 +107,7 @@ public sealed class ForgeRealtimeAdmission(ICoreTransaction transaction, IForgeA
     //   the lease the request was made under;
     // - immediate successor: this window is the creating window plus one;
     // - bounded age: at most PendingSeconds since the request, by Core time.
+    // - current authority: the canonical conversation is active on the held device and not a private interview conversation.
     private static async Task RequirePendingAsync(ICoreTransactionWrites writes, ForgeRealtimeBinding binding, ForgeWindowContext? window)
     {
         var s = writes.Runtime;
@@ -116,7 +123,11 @@ public sealed class ForgeRealtimeAdmission(ICoreTransaction transaction, IForgeA
         Guard.Require(window.Window == pending.CreatingWindow + 1, 409, Interrupted, ContinuityLost);
         Guard.Require(window.Now >= pending.CreatedAt && window.Now - pending.CreatedAt <= TimeSpan.FromSeconds(PendingSeconds), 409, Interrupted, ContinuityLost);
         ChatMessage? latest = null;
-        await writes.UpdateSessionAsync(session, value => { latest = value.Messages?.LastOrDefault(m => m.Role == ChatRoles.User); return value; });
+        var conversation = await writes.UpdateSessionAsync(session, value => { latest = value.Messages?.LastOrDefault(m => m.Role == ChatRoles.User); return value; });
+        // Current canonical authority, not only the stored runtime lease: the conversation is still active on the held device
+        // and has not become a private interview conversation since the request.
+        Guard.Require(conversation is { Status: SessionStatus.Active } && conversation.ActiveDeviceId == held.DeviceId &&
+            !Recordings.RecordedPracticePrivacy.PrivateSession(s, session), 409, Interrupted, ContinuityLost);
         Guard.Require(latest is { Restricted: false } && latest.RequestId == pending.UtteranceId, 409, Interrupted, ContinuityLost);
     }
 

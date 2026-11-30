@@ -127,4 +127,98 @@ public sealed class ForgePendingContinuityTests
         Assert.Equal(UsageProgrammes.Forge, await w.Store.ReadAsync(s => s.UsageReservations[prepared.Id].Programme));
         Assert.Equal(ProviderAttemptOutcome.Preparing, await w.Store.ReadAsync(s => s.ProviderAttempts[prepared.Id].Outcome));
     }
+
+    public static TheoryData<string> Authority => new() { "ended-session", "moved-device", "private-interview" };
+
+    private static Task ChangeAuthority(World w, string kind) => kind switch
+    {
+        // Committed canonical-row changes while the stored runtime lease is left in place.
+        "ended-session" => w.Services.GetRequiredService<ISessionStore>().UpdateAsync(w.Session, s => s with { Status = SessionStatus.Ended }),
+        "moved-device" => w.Services.GetRequiredService<ISessionStore>().UpdateAsync(w.Session, s => s with { ActiveDeviceId = "another-device" }),
+        _ => w.Store.UpdateAsync(s => { var id = Guid.NewGuid(); s.VoiceCoachings[id] = new(id, w.Session, "private-recording", null, null, null,
+            Guid.NewGuid(), DateTimeOffset.UtcNow) { SourceRecordingId = Guid.NewGuid() }; return true; })
+    };
+
+    // PC1: a pending request admits paid Forge work only under current canonical authority, not merely a stored lease.
+    [Theory]
+    [MemberData(nameof(Authority))]
+    public async Task A_pending_request_whose_conversation_ended_moved_or_became_private_never_admits_Forge(string kind)
+    {
+        using var root = Root();
+        var w = await Build(root);
+        await ChangeAuthority(w, kind);
+        var grant = await w.Reserve();
+        Assert.Null(grant.Reservation.Programme);
+        Assert.Equal(ForgeRealtimeAdmission.ContinuityLost, grant.ForgeFallback);
+        Assert.DoesNotContain(UsageProgrammes.Forge, await w.Store.ReadAsync(s => s.UsageReservations.Values.Select(r => r.Programme).ToArray()));
+        Assert.Equal((false, false, true), await w.State());
+    }
+
+    [Fact]
+    public async Task A_pending_request_that_became_private_after_admission_is_never_marked_dispatched()
+    {
+        using var root = Root();
+        var w = await Build(root);
+        var prepared = (await w.Reserve()).Reservation;
+        Assert.Equal(UsageProgrammes.Forge, prepared.Programme);
+        await ChangeAuthority(w, "private-interview");
+        var error = await Assert.ThrowsAsync<DomainException>(() => w.Dispatch(prepared.Id));
+        Assert.True(VoiceWindowDispatch.IsReplaceable(error));
+        Assert.Equal(ProviderAttemptOutcome.Preparing, await w.Store.ReadAsync(s => s.ProviderAttempts[prepared.Id].Outcome));
+        Assert.Equal(UsageProgrammes.Forge, await w.Store.ReadAsync(s => s.UsageReservations[prepared.Id].Programme));
+        Assert.Equal((false, false, true), await w.State());
+    }
+
+    public static TheoryData<string> MissingRecordBoundaries => new() { "reservation", "dispatch" };
+
+    // PC2: a pending-owned binding whose pending record is missing is unprovable; invalidating it ends the binding's known
+    // operation, so repeating the same utterance stays refused with no refreshed continuity, and a fresh request still starts.
+    [Theory]
+    [MemberData(nameof(MissingRecordBoundaries))]
+    public async Task A_dangling_pending_binding_ends_its_known_operation_so_the_utterance_cannot_be_requeued(string boundary)
+    {
+        using var root = Root();
+        var w = await Build(root);
+        var prepared = boundary == "dispatch" ? (await w.Reserve()).Reservation : null;
+        await w.Store.UpdateAsync(s => s.ForgePendingStarts.Remove(w.Session));
+        if (prepared is null)
+        {
+            var grant = await w.Reserve();
+            Assert.Null(grant.Reservation.Programme);
+            Assert.Equal(ForgeRealtimeAdmission.ContinuityLost, grant.ForgeFallback);
+        }
+        else Assert.True(VoiceWindowDispatch.IsReplaceable(await Assert.ThrowsAsync<DomainException>(() => w.Dispatch(prepared.Id))));
+        Assert.Equal((false, false, true), await w.State());
+
+        var starts = w.Services.GetRequiredService<ForgePracticeStart>();
+        var repeat = await Assert.ThrowsAsync<DomainException>(() => starts.RequestAsync(new(w.Ticket.Lease, 7, true), w.Pending.UtteranceId,
+            TrainingMode.ArchitectureChallenge, LearningDomain.SystemDesign));
+        Assert.Equal(ForgePracticeStart.Ended, repeat.Code);
+        Assert.Equal((false, false, true), await w.State());
+
+        var fresh = Guid.NewGuid();
+        await w.Services.GetRequiredService<ISessionStore>().UpdateAsync(w.Session, s => s with
+            { Messages = [.. s.Messages ?? [], new(fresh, ChatRoles.User, "Forge practice queues", DateTimeOffset.UtcNow)] });
+        var next = await starts.RequestAsync(new(w.Ticket.Lease, 7, true), fresh, TrainingMode.ArchitectureChallenge, LearningDomain.SystemDesign);
+        Assert.NotEqual(w.Pending.OperationId, next.OperationId);
+        Assert.Equal(next.OperationId, await w.Store.ReadAsync(s => s.ForgeRealtimeBindings[w.Session].PendingOperationId));
+    }
+
+    // Control: an older invalidation that observed a superseded binding changes nothing, including the ended marker.
+    [Fact]
+    public async Task A_stale_invalidation_never_touches_a_newer_request_or_its_ended_marker()
+    {
+        using var root = Root();
+        var w = await Build(root);
+        var stale = await w.Store.ReadAsync(s => s.ForgeRealtimeBindings[w.Session]);
+        var fresh = Guid.NewGuid();
+        await w.Services.GetRequiredService<ISessionStore>().UpdateAsync(w.Session, s => s with
+            { Messages = [.. s.Messages ?? [], new(fresh, ChatRoles.User, "Forge practice queues", DateTimeOffset.UtcNow)] });
+        var newer = await w.Services.GetRequiredService<ForgePracticeStart>().RequestAsync(new(w.Ticket.Lease, Creating, true), fresh,
+            TrainingMode.ArchitectureChallenge, LearningDomain.SystemDesign);
+        Assert.False(await w.Store.UpdateAsync(s => ForgeRealtimeAdmission.Invalidate(s, stale)));
+        Assert.Equal(newer, await w.Store.ReadAsync(s => s.ForgePendingStarts[w.Session]));
+        Assert.Equal(newer.OperationId, await w.Store.ReadAsync(s => s.ForgeRealtimeBindings[w.Session].PendingOperationId));
+        Assert.False(await w.Store.ReadAsync(s => s.ForgeEndedStarts.ContainsKey(w.Session)));
+    }
 }
