@@ -20,18 +20,18 @@ public sealed record LabActor(bool Owner, string? DeviceId, string? CredentialHa
 //    conflict that reports only the current revision, never another write's content).
 // Delete is a tombstone: content purged, identity kept, so no late create or save can resurrect it.
 public sealed class LabNotebookService(ICoreTransaction transaction, IDeviceGrantStore grants, TimeProvider clock,
-    int maximumNotebookRows = LabNotebookService.MaximumNotebookRows, int keepReceipts = LabNotebookService.KeepReceipts)
+    int maximumNotebookRows = LabNotebookService.MaximumNotebookRows, int maximumReceipts = LabNotebookService.MaximumReceipts)
 {
     public const string OwnerScope = "owner";
     public const int MaximumTitle = 120;
     public const int MaximumCanvasChars = 2_000_000;
     public const int MaximumNotebooks = 500;
-    // NB3: tombstones are the barrier against recreating removed content, so they are never pruned; total rows (live and
-    // deleted) are capped with a clear full response. Receipts are kept per notebook up to KeepReceipts, newest first: an
-    // older pruned save or delete retried later hits the revision or tombstone checks and is never reapplied, and a pruned
-    // create hits the retained notebook ID.
+    // NB3: retained metadata is bounded by admission caps, never by pruning. Tombstones are the barrier against recreating
+    // removed content and receipts bind every operation ID to its original input, so neither is ever deleted (only a
+    // whole-Core erase releases them). New work is refused with a clear full response once either cap is reached; replays
+    // of existing operations keep working.
     public const int MaximumNotebookRows = 5000;
-    public const int KeepReceipts = 20;
+    public const int MaximumReceipts = 100_000;
 
     public Task<LabMutationResult> CreateAsync(LabActor actor, CreateLabNotebookRequest request, CancellationToken ct = default)
     {
@@ -114,10 +114,11 @@ public sealed class LabNotebookService(ICoreTransaction transaction, IDeviceGran
                     410, "This notebook was deleted.");
                 return new LabMutationResult(receipt.NotebookId, receipt.Incarnation, receipt.ResultRevision, true);
             }
+            Guard.Require(await writes.CountLabReceiptsAsync(OwnerScope) < maximumReceipts, 409,
+                "Lab change history is full. Erase Lab data before making more changes.");
             var now = clock.GetUtcNow();
             var result = await write(writes, now);
             await writes.AddLabReceiptAsync(new LabMutationReceipt(operationId, OwnerScope, result.Id, result.Incarnation, kind, fingerprint, result.Revision, now));
-            await writes.PruneLabReceiptsAsync(OwnerScope, result.Id, keepReceipts);
             return new LabMutationResult(result.Id, result.Incarnation, result.Revision, false);
         }, ct);
 

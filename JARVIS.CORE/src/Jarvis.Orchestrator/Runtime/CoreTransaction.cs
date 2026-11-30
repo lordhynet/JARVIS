@@ -23,8 +23,9 @@ public interface ICoreTransactionWrites
     Task<LabNotebook?> ReadLabNotebookAsync(string ownerScope, Guid id) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     // Headers only (no canvas), live and deleted, with staged values applied. Counting and listing never load content.
     Task<IReadOnlyList<LabNotebookHeader>> ListLabNotebookHeadersAsync(string ownerScope) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
-    // Keeps the newest `keep` receipts of one notebook (this transaction's included) and removes older ones.
-    Task<int> PruneLabReceiptsAsync(string ownerScope, Guid notebookId, int keep) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    // All retained Lab operation receipts for an owner (this transaction's included). Receipts are never pruned: each operation ID
+    // stays bound to its original input, so storage is bounded by an admission cap instead.
+    Task<int> CountLabReceiptsAsync(string ownerScope) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task SaveLabNotebookAsync(LabNotebook notebook) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task<LabMutationReceipt?> ReadLabReceiptAsync(string ownerScope, Guid operationId) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task AddLabReceiptAsync(LabMutationReceipt receipt) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
@@ -100,18 +101,11 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             boundary.LabNotebooks.Values.Where(x => !stagedLab.ContainsKey((x.OwnerScope, x.Id))).Concat(stagedLab.Values)
                 .Where(x => x.OwnerScope == ownerScope).OrderBy(x => x.Id)
                 .Select(x => new LabNotebookHeader(x.Id, x.Incarnation, x.Revision, x.Title, x.UpdatedAt, x.DeletedAt is not null)).ToList());
-        private readonly HashSet<(string Owner, Guid Id)> prunedLabReceipts = [];
-        public Task<int> PruneLabReceiptsAsync(string ownerScope, Guid notebookId, int keep)
-        {
-            var old = boundary.LabReceipts.Values.Concat(stagedLabReceipts.Values)
-                .Where(x => x.OwnerScope == ownerScope && x.NotebookId == notebookId && !prunedLabReceipts.Contains((x.OwnerScope, x.OperationId)))
-                .OrderByDescending(x => x.ResultRevision).ThenByDescending(x => x.At).Skip(keep).ToList();
-            foreach (var receipt in old) { prunedLabReceipts.Add((receipt.OwnerScope, receipt.OperationId)); stagedLabReceipts.Remove((receipt.OwnerScope, receipt.OperationId)); }
-            return Task.FromResult(old.Count);
-        }
+        public Task<int> CountLabReceiptsAsync(string ownerScope) => Task.FromResult(
+            boundary.LabReceipts.Values.Count(x => x.OwnerScope == ownerScope) + stagedLabReceipts.Values.Count(x => x.OwnerScope == ownerScope));
         public Task SaveLabNotebookAsync(LabNotebook notebook) { stagedLab[(notebook.OwnerScope, notebook.Id)] = notebook; return Task.CompletedTask; }
         public Task<LabMutationReceipt?> ReadLabReceiptAsync(string ownerScope, Guid operationId) =>
-            prunedLabReceipts.Contains((ownerScope, operationId)) ? Task.FromResult<LabMutationReceipt?>(null) : Task.FromResult(stagedLabReceipts.GetValueOrDefault((ownerScope, operationId)) ?? boundary.LabReceipts.GetValueOrDefault((ownerScope, operationId)));
+            Task.FromResult(stagedLabReceipts.GetValueOrDefault((ownerScope, operationId)) ?? boundary.LabReceipts.GetValueOrDefault((ownerScope, operationId)));
         public Task AddLabReceiptAsync(LabMutationReceipt receipt)
         {
             Guard.Require(!boundary.LabReceipts.ContainsKey((receipt.OwnerScope, receipt.OperationId)) && stagedLabReceipts.TryAdd((receipt.OwnerScope, receipt.OperationId), receipt),
@@ -224,7 +218,6 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             foreach (var (key, programme) in stagedForge) boundary.ForgeProgrammes[key] = programme;
             foreach (var (key, notebook) in stagedLab) boundary.LabNotebooks[key] = notebook;
             foreach (var (key, receipt) in stagedLabReceipts) boundary.LabReceipts[key] = receipt;
-            foreach (var key in prunedLabReceipts) boundary.LabReceipts.Remove(key);
             boundary.ForgeProtectedRecords.AddRange(stagedProtected);
             // Remove every encrypted revision and its retry material, including newly staged values.
             boundary.ForgeProtectedRecords.RemoveAll(x => boundary.ForgeProgrammes.GetValueOrDefault((x.OwnerScope, x.ProgrammeId)) is not { DeletedAt: null });

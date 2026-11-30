@@ -74,14 +74,9 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
                 .ToDictionary(x => x.Id, x => new LabNotebookHeader(x.Id, x.Incarnation, x.Revision, x.Title, x.UpdatedAt, x.DeletedAt != null));
             return persisted.Where(x => !tracked.ContainsKey(x.Id)).Concat(tracked.Values).OrderBy(x => x.Id).ToList();
         }
-        public async Task<int> PruneLabReceiptsAsync(string ownerScope, Guid notebookId, int keep)
-        {
-            var persisted = await db.LabMutationReceipts.Where(x => x.OwnerScope == ownerScope && x.NotebookId == notebookId).ToListAsync(ct);
-            var old = persisted.Concat(db.LabMutationReceipts.Local.Where(x => x.OwnerScope == ownerScope && x.NotebookId == notebookId)).Distinct()
-                .OrderByDescending(x => x.ResultRevision).ThenByDescending(x => x.At).Skip(keep).ToList();
-            db.LabMutationReceipts.RemoveRange(old);
-            return old.Count;
-        }
+        public async Task<int> CountLabReceiptsAsync(string ownerScope) =>
+            await db.LabMutationReceipts.CountAsync(x => x.OwnerScope == ownerScope, ct) +
+            db.ChangeTracker.Entries<LabMutationReceiptRow>().Count(e => e.State == EntityState.Added && e.Entity.OwnerScope == ownerScope);
         public async Task SaveLabNotebookAsync(LabNotebook notebook)
         {
             var row = db.LabNotebooks.Local.SingleOrDefault(x => x.OwnerScope == notebook.OwnerScope && x.Id == notebook.Id) ??

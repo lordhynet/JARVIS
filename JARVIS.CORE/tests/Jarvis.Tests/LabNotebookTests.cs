@@ -234,15 +234,15 @@ public sealed class LabNotebookTests
         Assert.Equal(409, (await Assert.ThrowsAsync<DomainException>(() => service.SaveCanvasAsync(owner, id, new(s, created.Incarnation, 1, Ink)))).StatusCode);
     }
 
-    private static LabNotebookService Bounded(JarvisApiFactory host, int rows, int keep) => new(host.Services.GetRequiredService<ICoreTransaction>(),
-        host.Services.GetRequiredService<IDeviceGrantStore>(), TimeProvider.System, rows, keep);
+    private static LabNotebookService Bounded(JarvisApiFactory host, int rows, int receipts) => new(host.Services.GetRequiredService<ICoreTransaction>(),
+        host.Services.GetRequiredService<IDeviceGrantStore>(), TimeProvider.System, rows, receipts);
 
     // NB3: total notebook rows (live and tombstones) are capped with a clear full response and an atomic no-write refusal.
     [Fact]
     public async Task Notebook_rows_including_tombstones_are_capped()
     {
         using var host = new JarvisApiFactory();
-        var service = Bounded(host, rows: 3, keep: 20); var owner = new LabActor(true, null, null);
+        var service = Bounded(host, rows: 3, receipts: 100); var owner = new LabActor(true, null, null);
         for (var i = 0; i < 3; i++)
         {
             var id = Guid.NewGuid();
@@ -256,32 +256,47 @@ public sealed class LabNotebookTests
         Assert.Equal(3, await host.Services.GetRequiredService<ICoreTransaction>().ExecuteAsync(async w => (await w.ListLabNotebookHeadersAsync(LabNotebookService.OwnerScope)).Count));
     }
 
-    // NB3: receipts are kept per notebook up to the limit. A pruned older save retried later hits the revision barrier (409)
-    // and is never reapplied; recent retries still replay; the notebook's receipt count stays bounded.
+    // NB3 (R2): operation IDs stay bound to their original input however many changes follow. Reusing an early save ID with
+    // the CURRENT base and a changed canvas, or an early create ID for a different notebook, refuses with nothing written.
     [Fact]
-    public async Task Receipts_are_bounded_per_notebook_and_a_pruned_retry_is_never_reapplied()
+    public async Task An_operation_id_stays_bound_to_its_original_change_after_many_later_changes()
     {
         using var host = new JarvisApiFactory();
-        var service = Bounded(host, rows: 10, keep: 2); var owner = new LabActor(true, null, null);
-        var id = Guid.NewGuid(); var ops = new List<Guid>();
-        var created = await service.CreateAsync(owner, new(Guid.NewGuid(), id, "Payment queue", Ink));
-        for (var revision = 1; revision <= 4; revision++)
-        {
-            var op = Guid.NewGuid(); ops.Add(op);
-            await service.SaveCanvasAsync(owner, id, new(op, created.Incarnation, revision, "{\"n\":" + revision + "}"));
-        }
-        var receipts = await host.Services.GetRequiredService<ICoreTransaction>().ExecuteAsync(async w =>
-        {
-            var found = 0;
-            foreach (var op in ops) if (await w.ReadLabReceiptAsync(LabNotebookService.OwnerScope, op) is not null) found++;
-            return found;
-        });
-        Assert.Equal(2, receipts);
-        var stale = await Assert.ThrowsAsync<DomainException>(() => service.SaveCanvasAsync(owner, id, new(ops[0], created.Incarnation, 1, "{\"n\":1}")));
-        Assert.Equal(409, stale.StatusCode);   // pruned: the revision barrier refuses, nothing reapplied
-        Assert.True((await service.SaveCanvasAsync(owner, id, new(ops[3], created.Incarnation, 4, "{\"n\":4}"))).Replayed);
-        var view = await service.GetAsync(owner, id);
-        Assert.Equal((5L, "{\"n\":4}"), (view.Revision, view.Canvas));
+        var service = host.Services.GetRequiredService<LabNotebookService>(); var owner = new LabActor(true, null, null);
+        var a = Guid.NewGuid(); var c = Guid.NewGuid(); var s = Guid.NewGuid();
+        var created = await service.CreateAsync(owner, new(c, a, "Payment queue", Ink));
+        await service.SaveCanvasAsync(owner, a, new(s, created.Incarnation, 1, MoreInk));
+        for (var revision = 2; revision <= 25; revision++)
+            await service.SaveCanvasAsync(owner, a, new(Guid.NewGuid(), created.Incarnation, revision, "{\"n\":" + revision + "}"));
+        var before = await service.GetAsync(owner, a);
+
+        var reusedSave = await Assert.ThrowsAsync<DomainException>(() => service.SaveCanvasAsync(owner, a, new(s, created.Incarnation, before.Revision, "{\"changed\":true}")));
+        Assert.Equal(409, reusedSave.StatusCode);
+        var b = Guid.NewGuid();
+        var reusedCreate = await Assert.ThrowsAsync<DomainException>(() => service.CreateAsync(owner, new(c, b, "Another", Ink)));
+        Assert.Equal(409, reusedCreate.StatusCode);
+
+        Assert.Equal(before, await service.GetAsync(owner, a));   // nothing written to A
+        Assert.Single(await service.ListAsync(owner));             // B never created
+        Assert.True((await service.SaveCanvasAsync(owner, a, new(s, created.Incarnation, 1, MoreInk))).Replayed);   // the original still replays
+    }
+
+    // NB3 (R2): receipts are never pruned; once the receipt cap is reached new changes refuse with a clear full response and
+    // nothing written, while replays of existing operations keep working.
+    [Fact]
+    public async Task New_changes_refuse_at_the_receipt_cap_and_existing_operations_still_replay()
+    {
+        using var host = new JarvisApiFactory();
+        var service = Bounded(host, rows: 10, receipts: 3); var owner = new LabActor(true, null, null);
+        var id = Guid.NewGuid(); var first = Guid.NewGuid();
+        var created = await service.CreateAsync(owner, new(first, id, "Payment queue", Ink));
+        await service.SaveCanvasAsync(owner, id, new(Guid.NewGuid(), created.Incarnation, 1, MoreInk));
+        await service.SaveCanvasAsync(owner, id, new(Guid.NewGuid(), created.Incarnation, 2, Ink));
+        var full = await Assert.ThrowsAsync<DomainException>(() => service.SaveCanvasAsync(owner, id, new(Guid.NewGuid(), created.Incarnation, 3, MoreInk)));
+        Assert.Equal(409, full.StatusCode);
+        Assert.Contains("full", full.Message);
+        Assert.Equal((3L, Ink), ((await service.GetAsync(owner, id)).Revision, (await service.GetAsync(owner, id)).Canvas));
+        Assert.True((await service.CreateAsync(owner, new(first, id, "Payment queue", Ink))).Replayed);
     }
 
     // NB4: the header projection used for listing and counting is applied in SQL and never selects Canvas.
@@ -319,6 +334,9 @@ public sealed partial class PostgresSessionTests
         Assert.Equal(409, (await Assert.ThrowsAsync<DomainException>(() => notebooks.SaveCanvasAsync(owner, id, new(saveOp, created.Incarnation, 1, """{"strokes":[2]}""")))).StatusCode);
         Assert.Equal(409, (await Assert.ThrowsAsync<DomainException>(() => notebooks.SaveCanvasAsync(owner, id, new(Guid.NewGuid(), created.Incarnation, 1, """{"x":1}""")))).StatusCode);
 
+        // NB3 (R2) on PostgreSQL: the save ID stays bound even with the current base and changed input; receipts are counted, not pruned.
+        Assert.Equal(409, (await Assert.ThrowsAsync<DomainException>(() => notebooks.SaveCanvasAsync(owner, id, new(saveOp, created.Incarnation, 2, """{"z":1}""")))).StatusCode);
+        Assert.Equal(2, await services.GetRequiredService<ICoreTransaction>().ExecuteAsync(w => w.CountLabReceiptsAsync(LabNotebookService.OwnerScope)));
         var privacy = services.GetRequiredService<IPrivacyStore>();
         Assert.Equal(id, Assert.Single((await privacy.ExportAsync(DateTimeOffset.UtcNow)).LabNotebooks!).Id);
 
