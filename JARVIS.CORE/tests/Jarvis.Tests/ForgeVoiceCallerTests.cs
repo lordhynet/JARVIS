@@ -1,0 +1,283 @@
+using System.Text.Json;
+using Jarvis.Api;
+using Jarvis.Api.Voice;
+using Jarvis.Contracts;
+using Jarvis.Orchestrator.Forge;
+using Jarvis.Orchestrator.Runtime;
+using Jarvis.Orchestrator.Sessions;
+using Jarvis.Orchestrator.Training;
+using Jarvis.Orchestrator.Workflows;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Jarvis.Tests;
+
+// The Forge voice caller at the tool boundary, with one ForgeTurn per window as the live session uses it: "Forge practice"
+// records a pending request and drains the window; the admitted Forge successor starts the drill in Core; answers on a Forge
+// drill go only through the fenced Forge write; a stop is validated against the current capture and audio before it changes
+// anything. Fixture route; no provider.
+public sealed class ForgeVoiceCallerTests
+{
+    private static readonly ModelRoute Route = new("openai", "realtime-fixture", "Realtime", "policy-1", "rates-1", new DateOnly(2026, 11, 1), 1, 1, 100);
+
+    private sealed record World(IServiceProvider Services, VoiceTicket Ticket, ForgeProgramme Programme)
+    {
+        public Guid Session => Ticket.Lease.SessionId;
+        public IRuntimeStore Store => Services.GetRequiredService<IRuntimeStore>();
+        public CoreVoiceTools Tools => Services.GetRequiredService<CoreVoiceTools>();
+        public async Task<ForgeTurn> Window(long window, AudioLease? lease = null)
+        {
+            var reservation = (await Services.GetRequiredService<VoiceWindowReservation>().ReserveAsync(new(Guid.NewGuid(), Session, Route.Model, 0.01m,
+                new(5, 5, 5, 5, 5, ForgeMonthlyGbp: 5), UsageLane.Voice, Route.Provider, VoiceMode.Everyday, Route, null, null), default,
+                Ticket.Lease, window)).Reservation;
+            return new ForgeTurn(lease ?? Ticket.Lease, window, true, reservation.Id);
+        }
+        public Task<string?> Label(ForgeTurn turn) => Store.ReadAsync(s => s.UsageReservations[turn.ReservationId].Programme);
+        public async Task<Guid> Say(string text)
+        {
+            var id = Guid.NewGuid();
+            await Services.GetRequiredService<ISessionStore>().UpdateAsync(Session, s => s with
+                { Messages = [.. s.Messages ?? [], new(id, ChatRoles.User, text, DateTimeOffset.UtcNow)] });
+            return id;
+        }
+        public async Task<JsonElement> Call(string name, object args, Guid? captured, ForgeTurn? turn, params Guid[] alsoInWindow)
+        {
+            var ids = new HashSet<Guid>(alsoInWindow);
+            if (captured is { } c) ids.Add(c);
+            using var doc = JsonDocument.Parse(await Tools.ExecuteAsync(name, JsonSerializer.Serialize(args), Session, ids, default,
+                captured ?? Guid.Empty, forgeTurn: turn));
+            return doc.RootElement.Clone();
+        }
+        public Task<(bool Pending, bool Bound, int Drills, int ForgeDrills, int Active)> State() => Store.ReadAsync(s => (
+            s.ForgePendingStarts.ContainsKey(Session), s.ForgeRealtimeBindings.ContainsKey(Session),
+            s.TrainingDrills.Values.Count(d => d.SessionId == Session), s.TrainingDrills.Values.Count(d => d.SessionId == Session && d.Forge is not null),
+            s.TrainingDrills.Values.Count(d => d.SessionId == Session && d.Status == "Active")));
+        public Task<int> Attempts() => Store.ReadAsync(s => s.TrainingAttempts.Values.Count(a => a.SessionId == Session));
+        // Request Forge practice in an ordinary window and return that window's turn (now draining).
+        public async Task<(ForgeTurn Turn, Guid Request)> Request(long window = 3)
+        {
+            var turn = await Window(window);
+            Assert.NotEqual(UsageProgrammes.Forge, await Label(turn));
+            var request = await Say("Forge practice system design");
+            var pending = await Call("core_practice_start", Start(request, forge: true), request, turn);
+            Assert.True(pending.GetProperty("ok").GetBoolean(), pending.ToString());
+            Assert.Equal("forge_admission_pending", pending.GetProperty("result").GetProperty("status").GetString());
+            Assert.True(turn.BoundaryRequested);
+            return (turn, request);
+        }
+    }
+
+    private static async Task<World> Build(ProviderFactory root)
+    {
+        var services = root.WithWebHostBuilder(b => b.UseSetting(ConfigKeys.ForgeEnabled, "true")).Services;
+        var ticket = await LockedVoiceBoundaryTests.StartAsync(services, locked: false);
+        var programme = await services.GetRequiredService<ForgeProgrammeService>().CreateAsync(new(Guid.NewGuid(),
+            ForgeCalendar.DefaultStart.ToString("yyyy-MM-dd"), ForgeCalendar.DefaultGraduation.ToString("yyyy-MM-dd"), ForgeCalendar.DefaultTimeZone));
+        return new World(services, ticket, programme);
+    }
+
+    private static ProviderFactory Root() => new(_ => throw new InvalidOperationException("No provider call"));
+    private static object Start(Guid utterance, bool forge) => new { utterance_id = utterance, mode = "RapidDrill", topic = "SystemDesign", forge };
+
+    [Fact]
+    public async Task Request_drains_the_window_then_Core_starts_the_Forge_drill_and_answers_stay_fenced()
+    {
+        using var root = Root();
+        var w = await Build(root);
+        var (turn, request) = await w.Request();
+        Assert.Equal((true, true, 0, 0, 0), await w.State());
+
+        // VCALL1: the same window's context drains: another Forge request and an ordinary start (the collision route) are refused.
+        Assert.False((await w.Call("core_practice_start", Start(request, forge: true), request, turn)).GetProperty("ok").GetBoolean());
+        Assert.False((await w.Call("core_practice_start", Start(request, forge: false), request, turn)).GetProperty("ok").GetBoolean());
+        Assert.Equal((true, true, 0, 0, 0), await w.State());
+
+        // The admitted Forge successor: Core starts the drill (no model call) and hands the first question to the model.
+        var next = await w.Window(4);
+        Assert.Equal(UsageProgrammes.Forge, await w.Label(next));
+        var note = await w.Tools.StartPendingForgeAsync(w.Session, next, default);
+        Assert.StartsWith("Forge practice has started", note);
+        Assert.Equal((false, true, 1, 1, 1), await w.State());
+        Assert.Null(await w.Tools.StartPendingForgeAsync(w.Session, next, default));   // nothing pending any more
+
+        var spoken = await w.Say("I would shard by tenant and add a write-ahead log.");
+        Assert.True((await w.Call("core_practice_answer", new { utterance_id = spoken }, spoken, next)).GetProperty("ok").GetBoolean());
+        Assert.Equal(1, await w.Attempts());
+
+        // Without the live Forge window context, the Forge drill can't be answered through the ordinary path.
+        var later = await w.Say("Another answer.");
+        Assert.False((await w.Call("core_practice_answer", new { utterance_id = later }, later, null)).GetProperty("ok").GetBoolean());
+        // A paused programme fences the next answer (the Forge write refuses; the ordinary path is never used).
+        var programme = await w.Services.GetRequiredService<ForgeProgrammeService>().PauseAsync(w.Programme.Id,
+            new(w.Programme.Revision, true));
+        Assert.True(programme.Paused);
+        Assert.False((await w.Call("core_practice_answer", new { utterance_id = later }, later, next)).GetProperty("ok").GetBoolean());
+        Assert.Equal(1, await w.Attempts());
+    }
+
+    [Fact]
+    public async Task Forge_practice_without_the_live_window_context_is_refused_and_records_nothing()
+    {
+        using var root = Root();
+        var w = await Build(root);
+        var request = await w.Say("Forge practice system design");
+        Assert.False((await w.Call("core_practice_start", Start(request, forge: true), request, null)).GetProperty("ok").GetBoolean());
+        Assert.Equal((false, false, 0, 0, 0), await w.State());
+    }
+
+    // VCALL1: while a request is pending, the successor's ordinary start can't materialise it as an ordinary drill.
+    [Fact]
+    public async Task An_ordinary_start_is_refused_while_Forge_practice_is_pending()
+    {
+        using var root = Root();
+        var w = await Build(root);
+        await w.Request();
+        var next = await w.Window(4);
+        var plain = await w.Say("Practise system design.");
+        Assert.False((await w.Call("core_practice_start", Start(plain, forge: false), plain, next)).GetProperty("ok").GetBoolean());
+        Assert.Equal((true, true, 0, 0, 0), await w.State());
+    }
+
+    // VCALL1: a colliding drill that the request didn't create is never reported or blessed as Forge.
+    [Fact]
+    public async Task A_colliding_ordinary_drill_ends_the_request_and_is_never_reported_as_Forge()
+    {
+        using var root = Root();
+        var w = await Build(root);
+        var (_, request) = await w.Request();
+        // The collision: an ordinary start from the SAME request capture creates a drill with the request's deterministic
+        // operation ID. The guard now prevents that route, so the pending request is set aside only while it is planted.
+        var held = await w.Store.ReadAsync(s => s.ForgePendingStarts[w.Session]);
+        await w.Store.UpdateAsync(s => s.ForgePendingStarts.Remove(w.Session));
+        Assert.True((await w.Call("core_practice_start", Start(request, forge: false), request, null)).GetProperty("ok").GetBoolean());
+        await w.Store.UpdateAsync(s =>
+        {
+            var ordinary = s.TrainingDrills[held.OperationId];   // same operation ID as the pending request
+            s.TrainingDrills[held.OperationId] = ordinary with { Status = "Completed" };   // finished, so the Forge window is admitted
+            s.ForgePendingStarts[w.Session] = held;
+            return true;
+        });
+
+        var next = await w.Window(4);
+        Assert.Equal(UsageProgrammes.Forge, await w.Label(next));
+        var note = await w.Tools.StartPendingForgeAsync(w.Session, next, default);
+        Assert.StartsWith("Forge practice could not start", note);
+        var (pending, _, drills, forgeDrills, _) = await w.State();
+        Assert.False(pending);              // the request ended
+        Assert.Equal((1, 0), (drills, forgeDrills));
+        Assert.Null((await w.Store.ReadAsync(s => s.TrainingDrills[held.OperationId])).Forge);   // never relabelled as Forge
+    }
+
+    // VCALL2: a stop that isn't the current capture on the current audio lease changes nothing; the current stop clears it once.
+    [Fact]
+    public async Task Stale_or_foreign_stops_change_nothing_and_the_current_stop_clears_pending_once()
+    {
+        using var root = Root();
+        var w = await Build(root);
+        var (turn, request) = await w.Request();
+
+        var newer = await w.Say("Actually, tell me about caching first.");
+        var stale = await w.Call("core_practice_stop", new { utterance_id = request }, request, turn, newer);   // older in-window capture
+        Assert.False(stale.GetProperty("ok").GetBoolean());
+        Assert.Equal((true, true, 0, 0, 0), await w.State());
+
+        var stop = await w.Say("Stop practice.");
+        var lostLease = new ForgeTurn(w.Ticket.Lease with { Fence = w.Ticket.Lease.Fence + 1 }, turn.Window, true, turn.ReservationId);
+        Assert.False((await w.Call("core_practice_stop", new { utterance_id = stop }, stop, lostLease)).GetProperty("ok").GetBoolean());
+        Assert.Equal((true, true, 0, 0, 0), await w.State());
+
+        var stopped = await w.Call("core_practice_stop", new { utterance_id = stop }, stop, turn);
+        Assert.True(stopped.GetProperty("ok").GetBoolean(), stopped.ToString());
+        Assert.Equal("forge_practice_stopped", stopped.GetProperty("result").GetProperty("status").GetString());
+        Assert.Equal((false, false, 0, 0, 0), await w.State());
+        Assert.False((await w.Call("core_practice_stop", new { utterance_id = stop }, stop, turn)).GetProperty("ok").GetBoolean());   // nothing left
+    }
+
+    // VCALL2 and VCALL3: stopping an active Forge drill cancels it and removes the binding atomically, and in the Forge window it
+    // asks for the boundary so the session rolls over to an ordinary successor. The old reservation keeps its Forge label.
+    [Fact]
+    public async Task Stopping_an_active_Forge_drill_cancels_it_atomically_and_requests_the_ordinary_rollover()
+    {
+        using var root = Root();
+        var w = await Build(root);
+        await w.Request();
+        var next = await w.Window(4);
+        Assert.NotNull(await w.Tools.StartPendingForgeAsync(w.Session, next, default));
+
+        var older = await w.Say("Hmm.");
+        var stop = await w.Say("Stop practice.");
+        Assert.False((await w.Call("core_practice_stop", new { utterance_id = older }, older, next, stop)).GetProperty("ok").GetBoolean());
+        Assert.Equal((false, true, 1, 1, 1), await w.State());          // binding and drill intact after the refusal
+        Assert.False(next.BoundaryRequested);
+
+        var stopped = await w.Call("core_practice_stop", new { utterance_id = stop }, stop, next);
+        Assert.True(stopped.GetProperty("ok").GetBoolean(), stopped.ToString());
+        Assert.Equal((false, false, 1, 1, 0), await w.State());
+        Assert.True(next.BoundaryRequested);
+        Assert.Equal(UsageProgrammes.Forge, await w.Label(next));   // frozen label unchanged
+        Assert.NotNull((await w.Store.ReadAsync(s => s.TrainingDrills.Values.Single(d => d.SessionId == w.Session))).Forge);   // attribution kept
+    }
+
+    public static TheoryData<string> MalformedForgeFlags => new() { "\"true\"", "null", "1", "{}", "[]" };
+
+    // VCALL5: the routing flag must be exactly a JSON boolean; anything else is refused and changes nothing.
+    [Theory]
+    [MemberData(nameof(MalformedForgeFlags))]
+    public async Task A_malformed_forge_flag_is_refused_without_any_state_change(string flag)
+    {
+        using var root = Root();
+        var w = await Build(root);
+        var turn = await w.Window(3);
+        var request = await w.Say("Forge practice system design");
+        var arguments = $"{{\"utterance_id\":\"{request}\",\"mode\":\"RapidDrill\",\"topic\":\"SystemDesign\",\"forge\":{flag}}}";
+        using var doc = JsonDocument.Parse(await w.Tools.ExecuteAsync("core_practice_start", arguments, w.Session, new HashSet<Guid> { request },
+            default, request, forgeTurn: turn));
+        Assert.False(doc.RootElement.GetProperty("ok").GetBoolean(), doc.RootElement.ToString());
+        Assert.Equal((false, false, 0, 0, 0), await w.State());
+        Assert.False(turn.BoundaryRequested);
+        // Valid controls still route: true records the request, false (outside Forge) starts ordinary practice.
+        Assert.True((await w.Call("core_practice_start", Start(request, forge: true), request, turn)).GetProperty("ok").GetBoolean());
+        var other = await Build(root);
+        var plain = await other.Say("Practise system design.");
+        Assert.True((await other.Call("core_practice_start", Start(plain, forge: false), plain, await other.Window(3))).GetProperty("ok").GetBoolean());
+    }
+
+    // VCALL4: abandoning a window's boundary ends exactly the request that window recorded, never a newer one.
+    [Fact]
+    public async Task Abandoning_an_unacknowledged_request_ends_only_that_request()
+    {
+        using var root = Root();
+        var w = await Build(root);
+        var (turn, _) = await w.Request();
+        await w.Tools.AbandonForgeBoundaryAsync(w.Session, turn, default);
+        Assert.False(turn.BoundaryRequested);
+        Assert.Equal((false, false, 0, 0, 0), await w.State());
+        Assert.True(await w.Store.ReadAsync(s => s.ForgeEndedStarts.ContainsKey(w.Session)));
+
+        // A newer request made after this window's request is never cleared by the older window's abandonment.
+        var (older, _) = await w.Request(window: 5);
+        var newer = await w.Window(5);
+        var renewed = await w.Say("Forge practice databases");
+        Assert.True((await w.Call("core_practice_start", Start(renewed, forge: true), renewed, newer)).GetProperty("ok").GetBoolean());
+        var current = await w.Store.ReadAsync(s => s.ForgePendingStarts[w.Session].OperationId);
+        Assert.NotEqual(older.RequestedOperation, current);
+        await w.Tools.AbandonForgeBoundaryAsync(w.Session, older, default);
+        Assert.Equal(current, await w.Store.ReadAsync(s => s.ForgePendingStarts[w.Session].OperationId));
+    }
+
+    [Fact]
+    public async Task Ordinary_practice_is_unchanged_without_Forge_state()
+    {
+        using var root = Root();
+        var w = await Build(root);
+        var turn = await w.Window(3);
+        var plain = await w.Say("Practise system design.");
+        Assert.True((await w.Call("core_practice_start", Start(plain, forge: false), plain, turn)).GetProperty("ok").GetBoolean());
+        Assert.Equal((false, false, 1, 0, 1), await w.State());
+        Assert.False(turn.BoundaryRequested);
+        var stop = await w.Say("Stop.");
+        Assert.True((await w.Call("core_practice_stop", new { utterance_id = stop }, stop, turn)).GetProperty("ok").GetBoolean());
+        Assert.Equal((false, false, 1, 0, 0), await w.State());
+        Assert.False(turn.BoundaryRequested);
+    }
+}
