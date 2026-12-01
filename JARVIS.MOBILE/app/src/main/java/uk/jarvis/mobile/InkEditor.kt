@@ -11,19 +11,22 @@ package uk.jarvis.mobile
 class InkEditor(val log: InkLog, loaded: InkLog.Loaded) {
     var document = InkDocument(); private set
     var operations = 0; private set
-    val readOnly: Boolean
-    val openNotice: String?
+    var readOnly = false; private set
+    var openNotice: String? = null; private set
 
-    init {
+    init { adopt(loaded) }
+
+    /**
+     * Rebuilds the editor from what is actually stored, re-evaluating replay validity every time (on open and after a failed
+     * save). Damage or an operation that doesn't replay makes the notebook read-only; it never becomes writable again here.
+     */
+    private fun adopt(loaded: InkLog.Loaded) {
+        val rebuilt = InkDocument()
         var rejected = 0
-        for (op in loaded.ops) { try { document.apply(op) } catch (_: IllegalArgumentException) { rejected++ } }
-        operations = loaded.ops.size
-        readOnly = loaded.recovery is InkLog.Recovery.Damaged || rejected > 0
-        openNotice = when {
-            loaded.recovery is InkLog.Recovery.Damaged || rejected > 0 ->
-                "Part of this notebook couldn't be read, so it's read-only. Start a new notebook to keep drawing; the damaged one is kept aside."
-            else -> InkViewPolicy.notice(loaded.recovery)
-        }
+        for (op in loaded.ops) { try { rebuilt.apply(op) } catch (_: IllegalArgumentException) { rejected++ } }
+        document = rebuilt; operations = loaded.ops.size
+        if (loaded.recovery is InkLog.Recovery.Damaged || rejected > 0) { readOnly = true; openNotice = DAMAGED }
+        else if (!readOnly) openNotice = InkViewPolicy.notice(loaded.recovery)
     }
 
     sealed interface Command {
@@ -46,12 +49,15 @@ class InkEditor(val log: InkLog, loaded: InkLog.Loaded) {
             // apply validates before changing anything, so a refused operation leaves the document as it was.
             try { document.apply(op) } catch (error: IllegalArgumentException) { return error.message }
             try { log.append(op); operations++ } catch (error: Exception) {
-                // The save failed: show only what is actually on storage.
-                val stored = log.load()
-                document = InkDocument().also { d -> stored.ops.forEach { runCatching { d.apply(it) } } }; operations = stored.ops.size
-                return "That change couldn't be saved on this phone."
+                // The save failed: show only what is actually on storage, and stop if storage turns out to be damaged (INK3).
+                adopt(log.load())
+                return if (readOnly) DAMAGED else "That change couldn't be saved on this phone."
             }
         }
         return null
+    }
+
+    companion object {
+        const val DAMAGED = "Part of this notebook couldn't be read, so it's read-only. Start a new notebook to keep drawing; the damaged one is kept aside."
     }
 }

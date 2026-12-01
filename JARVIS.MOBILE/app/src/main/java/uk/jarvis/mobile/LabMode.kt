@@ -52,6 +52,8 @@ fun LabPanel(status: LabStatus?, voiceActive: Boolean, retry: () -> Unit, ink: I
                 LabStatus.Unreachable -> "Core can't be reached right now. The Lab needs a live connection for now." to JarvisColors.Amber
             }
             Text(message, color = color, fontSize = 15.sp)
+            // INK1: a cleanup that hasn't finished is reported even while the canvas is hidden.
+            ink.notice?.let { Text(it, color = JarvisColors.Amber, fontSize = 13.sp) }
         }
         if (voiceActive) Text("Voice keeps running. Switch back to Audio-only to control it.", color = JarvisColors.Muted, fontSize = 13.sp)
         if (status != null && status != LabStatus.Checking && status != LabStatus.Granted)

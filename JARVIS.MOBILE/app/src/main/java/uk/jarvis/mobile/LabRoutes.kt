@@ -42,6 +42,9 @@ internal object LabModePolicy {
         else -> LabStatus.Unreachable   // includes a 403 without a known reason: uncertain, so nothing is erased
     }
 
+    /** INK5: what to show for an access answer: "granted" is never published for a phone that is locked now. */
+    fun published(status: LabStatus, lockedNow: Boolean): LabStatus = if (status == LabStatus.Granted && lockedNow) LabStatus.Locked else status
+
     /** INK1: only Core's explicit "not granted" is a known loss of the Lab grant, which clears local ink. */
     fun knownGrantLoss(error: Exception): Boolean =
         error is CoreHttpException && error.status == 403 && error.labRefusal == CoreLabProtocol.REFUSAL_NOT_GRANTED

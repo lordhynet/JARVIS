@@ -63,13 +63,18 @@ internal object InkStore {
     /** Deletes every local notebook file, the notebook identity and the key. Returns false if anything couldn't be removed. */
     fun wipe(context: Context): Boolean {
         val guard = context.getSharedPreferences(GUARD, Context.MODE_PRIVATE)
-        guard.edit().putBoolean("cleanupPending", true).commit()
-        val files = dir(context).let { !it.exists() || it.deleteRecursively() }
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().commit()
-        val keyGone = runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(KEY_ALIAS) }.isSuccess
-        val done = files && prefs && keyGone
-        if (done) guard.edit().clear().commit()
-        return done
+        // INK1: the marker is a durable boundary. Cleanup counts as complete only when the marker was durably set, everything was
+        // removed and the marker was durably cleared; otherwise it reports failure and callers keep the Lab blocked.
+        val guardSet = guard.edit().putBoolean("cleanupPending", true).commit()
+        return InkCleanup.complete(
+            guardSet = guardSet,
+            removed = {
+                val files = dir(context).let { !it.exists() || it.deleteRecursively() }
+                val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().commit()
+                val keyGone = runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(KEY_ALIAS) }.isSuccess
+                files && prefs && keyGone
+            },
+            guardCleared = { guard.edit().clear().commit() })
     }
 }
 
@@ -77,4 +82,16 @@ internal object InkScopePolicy {
     /** Existing local ink is kept only for the exact scope it was created under; an unknown stored scope is not current. */
     fun mustWipe(storedScope: String?, currentScope: String, hasData: Boolean): Boolean =
         storedScope != currentScope && (storedScope != null || hasData)
+}
+
+internal object InkCleanup {
+    /**
+     * INK1: cleanup always tries to remove the data, but reports success only if the durable marker was set before, the
+     * removal succeeded and the marker was durably cleared after. A marker that might still be set, or data that might
+     * remain, keeps new content out until a retry succeeds.
+     */
+    fun complete(guardSet: Boolean, removed: () -> Boolean, guardCleared: () -> Boolean): Boolean {
+        val done = removed()
+        return guardSet && done && guardCleared()
+    }
 }
