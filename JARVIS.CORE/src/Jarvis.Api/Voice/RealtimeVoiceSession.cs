@@ -25,6 +25,12 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
     private readonly SemaphoreSlim providerSend = new(1);
     private readonly TaskCompletionSource cleared = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource limitReached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    // VCALL1: one Forge context owned by this window for every tool call and batch. Once a Forge request or stop asks for the
+    // boundary, the window drains: only a stop may still run, and the next completed response (the acknowledgement) ends it.
+    private ForgeTurn? forgeTurn;
+    private ForgeTurn WindowForgeTurn() => forgeTurn ??= new ForgeTurn(lease, number, continuous, reservation.Id);
+    // Set after the acknowledgement completed: no further response is requested in this window.
+    private int forgeDrained;
     private CancellationTokenSource timeout = null!;
     private WebSocket provider = null!;
     private WebSocket? standby;
@@ -454,6 +460,13 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
             window = number, sampleRate = VoiceWindowLimits.SampleRate, voiceName = voiceOutput.Name, speed = voiceOutput.Speed,
             mode = SelectedMode(preparedMode).ToString(), model, recommendedMode = recommendedMode.ToString(), locked = windowLocked });
         if (number == 1 && requested == 0 && !client.LocalGreeting) { requested++; await SendProviderAsync(new { type = "response.create" }, requireAudio: true); }
+        // The admitted Forge successor starts the pending request itself (Core, not the model) and asks the first question.
+        else if (number > 1 && continuous && !windowLocked && await tools.StartPendingForgeAsync(sessionId, WindowForgeTurn(), timeout.Token) is { } forgeNote)
+        {
+            await SendProviderAsync(new { type = "conversation.item.create", item = new { type = "message", role = "system", content = new[] {
+                new { type = "input_text", text = forgeNote } } } });
+            await RequestResponseAsync();
+        }
     }
 
     private async Task HandleResponseCreatedAsync(JsonElement message)
@@ -485,10 +498,26 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
             }
             Interlocked.Increment(ref completed);
         }
-        // Only completed, authorized responses can dispatch Core operations.
-        if (!IsEnding && response.TryGetProperty("status", out var status) && status.GetString() == "completed" &&
+        // A Forge request or stop was recorded in an earlier response of this window: this response is its acknowledgement.
+        var forgeAcknowledged = continuous && forgeTurn is { BoundaryRequested: true };
+        var completedResponse = response.TryGetProperty("status", out var status) && status.GetString() == "completed";
+        // Only completed, authorized responses can dispatch Core operations. Tool calls in the acknowledgement are never
+        // dispatched, so they can't change state or request another response.
+        if (!IsEnding && !forgeAcknowledged && completedResponse &&
             response.TryGetProperty("output", out var items) && items.ValueKind == JsonValueKind.Array)
             await DispatchCompletedToolsAsync(items);
+        // After a COMPLETED acknowledgement, end this window through the existing drain/settle/successor rollover. The successor
+        // is reserved with the attribution the conversation now wants: Forge for a pending request, ordinary after a stop.
+        if (forgeAcknowledged && completedResponse)
+        {
+            Volatile.Write(ref forgeDrained, 1);
+            limitReached.TrySetResult();
+        }
+        // VCALL4: a cancelled, failed or incomplete acknowledgement isn't permission to start. The request this window recorded
+        // ends (never a newer one), the boundary is released and the window carries on; saying "Forge practice" again restarts it.
+        // Usage for this response was already settled above, whatever its outcome.
+        else if (forgeAcknowledged)   // also while ending: an interrupted acknowledgement never carries the request forward
+            await tools.AbandonForgeBoundaryAsync(sessionId, forgeTurn!, timeout.Token);
         // The reply keeps playing on the device after its last audio delta, so idle time starts after that audio.
         Interlocked.Exchange(ref lastActivity, clock.GetTimestamp() +
             (long)(Interlocked.Read(ref responseAudioBytes) / (double)(VoiceWindowLimits.SampleRate * 2) * clock.TimestampFrequency));
@@ -608,8 +637,9 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
             else
             {
                 toolCalls++;
+                // This window's own Core-held context (lease, number, continuous, reservation); never model input.
                 result = await tools.ExecuteAsync(name, args, sessionId, utterances, timeout.Token, latestUtterance, CurrentAudioAsync, SelectedMode(preparedMode),
-                    generationRoute: tools.GenerationEnabled ? route : null, generationLease: tools.GenerationEnabled ? lease : null);
+                    generationRoute: tools.GenerationEnabled ? route : null, generationLease: tools.GenerationEnabled ? lease : null, forgeTurn: WindowForgeTurn());
                 toolResults[callId] = (fingerprint, result);
             }
             await SendProviderAsync(new { type = "conversation.item.create", item = new { type = "function_call_output", call_id = callId, output = result } });
@@ -642,6 +672,7 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
 
     private async Task RequestResponseAsync()
     {
+        if (Volatile.Read(ref forgeDrained) == 1) return;   // the Forge acknowledgement was the last response of this window
         if (requested < window.MaxTurns)
         {
             requested++;

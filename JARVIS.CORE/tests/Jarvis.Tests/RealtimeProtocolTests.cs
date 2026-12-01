@@ -106,7 +106,16 @@ public sealed partial class RealtimeProtocolTests
         public readonly List<JsonElement> Sent = [];
         private WebSocketState state = WebSocketState.Open;
         public int Connections;
-        public bool ToolScenario, CancelTool, Coaching, EmitAudio;
+        public bool ToolScenario, CancelTool, Coaching, EmitAudio, ForgeStart;
+        // Forge adversaries: an ordinary start in the same batch as the Forge request, and a tool call inside the acknowledgement.
+        public bool SameBatchOrdinary, AckCallsTool;
+        // The terminal status of the acknowledgement (response 2): null means completed.
+        public string? AckStatus;
+        // A Forge window whose user says stop: response 1 asks the question, response 2 calls core_practice_stop with the
+        // captured stop, later responses are plain acknowledgements.
+        public bool StopScenario;
+        public int ResponseCreates;
+        public readonly List<string> SystemNotes = [];
         public string? RejectedSessionParameter;
         public bool RejectWithWrongEventId, RejectFallback;
         private int responses;
@@ -133,6 +142,10 @@ public sealed partial class RealtimeProtocolTests
             item_id = item, transcript = text });
         public void AssistantTranscript(string text) => Queue(new { type = "response.output_audio_transcript.done",
             item_id = "assistant-mode-fixture", transcript = text });
+        public void Say(string text, string item) {
+            Queue(new { type = "conversation.item.input_audio_transcription.completed", item_id = item, transcript = text });
+            Queue(new { type = "input_audio_buffer.speech_stopped", item_id = item, audio_end_ms = 1500 });
+        }
         public void Answer() {
             Queue(new { type = "conversation.item.input_audio_transcription.completed", item_id = "user-answer", transcript = "I would start by identifying the transaction boundary." });
             Queue(new { type = "input_audio_buffer.speech_stopped", item_id = "user-answer", audio_end_ms = 3000 });
@@ -141,10 +154,13 @@ public sealed partial class RealtimeProtocolTests
             var starting = name == "core_practice_start";
             var args = Coaching ? JsonSerializer.Serialize(new { action = starting ? "start" : "answer", utterance_id = captured,
                 exercise_id = starting ? "point-first" : null, story_id = (Guid?)null, story_version = (int?)null, claim_index = (int?)null }) :
-                starting ? JsonSerializer.Serialize(new { utterance_id = captured, mode = "RapidDrill", topic = (string?)null }) : JsonSerializer.Serialize(new { utterance_id = captured });
+                starting ? JsonSerializer.Serialize(new { utterance_id = captured, mode = "RapidDrill", topic = ForgeStart ? "SystemDesign" : (string?)null, forge = ForgeStart }) : JsonSerializer.Serialize(new { utterance_id = captured });
             if (Coaching) name = "core_coaching";
+            var calls = new List<object> { new { type = "function_call", call_id = "call-" + responses, name, arguments = args } };
+            if (SameBatchOrdinary && starting) calls.Add(new { type = "function_call", call_id = "call-" + responses + "-ordinary", name,
+                arguments = JsonSerializer.Serialize(new { utterance_id = captured, mode = "RapidDrill", topic = (string?)null, forge = false }) });
             var done = new { type = "response.done", response = new { id = "response-" + responses, status = CancelTool ? "cancelled" : "completed",
-                output = new[] { new { type = "function_call", call_id = "call-" + responses, name, arguments = args } }, usage = new { input_tokens = 10, output_tokens = 10 } } };
+                output = calls.ToArray(), usage = new { input_tokens = 10, output_tokens = 10 } } };
             // Duplicate terminal events must never repeat an action or its follow-up.
             Queue(done);
             Queue(done, CancelTool);
@@ -165,16 +181,30 @@ public sealed partial class RealtimeProtocolTests
                     else Queue(new { type = "session.updated" });
                     break;
                 case "response.create":
+                    Interlocked.Increment(ref ResponseCreates);
+                    if (StopScenario) {
+                        responses++; var id = "response-" + responses;
+                        Queue(new { type = "response.created", response = new { id } });
+                        object[] output = responses == 2 && captured != Guid.Empty
+                            ? [new { type = "function_call", call_id = "call-stop", name = "core_practice_stop", arguments = JsonSerializer.Serialize(new { utterance_id = captured }) }]
+                            : [];
+                        Queue(new { type = "response.done", response = new { id, status = "completed", output, usage = new { input_tokens = 10, output_tokens = 10 } } });
+                        break;
+                    }
                     if (ToolScenario) {
                         responses++; Queue(new { type = "response.created", response = new { id = "response-" + responses } });
-                        if (responses == 1) Queue(new { type = "conversation.item.input_audio_transcription.completed", item_id = "user-start", transcript = Coaching ? "Please start point-first coaching." : "Please start a rapid technical drill." });
+                        if (responses == 1) Queue(new { type = "conversation.item.input_audio_transcription.completed", item_id = "user-start", transcript = Coaching ? "Please start point-first coaching." : ForgeStart ? "Forge practice system design" : "Please start a rapid technical drill." });
+                        else if (responses == 2 && AckCallsTool) Queue(new { type = "response.done", response = new { id = "response-2", status = "completed",
+                            output = new[] { new { type = "function_call", call_id = "call-ack", name = "core_practice_start",
+                                arguments = JsonSerializer.Serialize(new { utterance_id = captured, mode = "RapidDrill", topic = (string?)null, forge = false }) } },
+                            usage = new { input_tokens = 10, output_tokens = 10 } } });
                         else if (responses == 3) Function("core_practice_answer");
                         else
                         {
                             Queue(new
                             {
                                 type = "response.done",
-                                response = new { id = "response-" + responses, status = "completed", output = Array.Empty<object>(), usage = new { input_tokens = 10, output_tokens = 10 } }
+                                response = new { id = "response-" + responses, status = responses == 2 && AckStatus is { } ack ? ack : "completed", output = Array.Empty<object>(), usage = new { input_tokens = 10, output_tokens = 10 } }
                             }, responses == 4);
                             Idle.TrySetResult();
                         }
@@ -190,6 +220,12 @@ public sealed partial class RealtimeProtocolTests
                 case "conversation.item.create":
                     var item = message.GetProperty("item");
                     if (item.GetProperty("type").GetString() == "function_call_output") ToolOutputs.Writer.TryWrite(JsonSerializer.Deserialize<JsonElement>(item.GetProperty("output").GetString()!));
+                    else if (StopScenario) {
+                        var note = item.GetProperty("content")[0].GetProperty("text").GetString()!;
+                        lock (SystemNotes) SystemNotes.Add(note);
+                        if (note.StartsWith("Core captured", StringComparison.Ordinal))
+                            captured = Guid.Parse(System.Text.RegularExpressions.Regex.Match(note, "[0-9a-f]{8}-[0-9a-f-]{27}").Value);
+                    }
                     else if (ToolScenario) {
                         var text = item.GetProperty("content")[0].GetProperty("text").GetString()!;
                         captured = Guid.Parse(System.Text.RegularExpressions.Regex.Match(text, "[0-9a-f]{8}-[0-9a-f-]{27}").Value);

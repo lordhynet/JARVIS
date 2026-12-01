@@ -56,7 +56,7 @@ public sealed class GeneratedPracticeStartTests
         string mode = "RapidDrill", string topic = "SystemDesign")
     {
         var utterance = await Say(services, session, "Can we practise " + topic + "?");
-        var json = await Tool(services, session, "core_practice_start", new { utterance_id = utterance, mode, topic }, utterance, route);
+        var json = await Tool(services, session, "core_practice_start", new { utterance_id = utterance, mode, topic, forge = false }, utterance, route);
         var root = JsonDocument.Parse(json).RootElement;
         return (utterance, root.GetProperty("ok").GetBoolean() ? root.GetProperty("result").Clone() : root.Clone());
     }
@@ -128,7 +128,7 @@ public sealed class GeneratedPracticeStartTests
     }
 
     private static Task<string> StartWith(IServiceProvider services, Guid session, Guid utterance, string mode = "RapidDrill") =>
-        Tool(services, session, "core_practice_start", new { utterance_id = utterance, mode, topic = "SystemDesign" }, utterance, Route);
+        Tool(services, session, "core_practice_start", new { utterance_id = utterance, mode, topic = "SystemDesign", forge = false }, utterance, Route);
 
     [Fact]
     public async Task Replaying_a_start_request_with_a_different_style_is_a_conflict()
@@ -274,7 +274,7 @@ public sealed class GeneratedPracticeStartTests
         Func<CancellationToken, Task<bool>> current = failure is "false-callback" or "expired" or "fence" ? _ => Task.FromResult(false) : VoiceToolFixture.CurrentAudio;
         using var scope = PrivacyContext.Enter(0);
         var json = await services.GetRequiredService<CoreVoiceTools>().ExecuteAsync("core_practice_start",
-            JsonSerializer.Serialize(new { utterance_id = u2, mode = "RapidDrill", topic = "SystemDesign" }), session, new HashSet<Guid> { u2 },
+            JsonSerializer.Serialize(new { utterance_id = u2, mode = "RapidDrill", topic = "SystemDesign", forge = false }), session, new HashSet<Guid> { u2 },
             CancellationToken.None, u2, current, generationRoute: failure == "no-route" ? null : Route, generationLease: held);
         Assert.Contains("only continue from the current live voice session", json);
         var after = Assert.Single(await Drills(services, session));
