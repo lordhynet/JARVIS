@@ -3,6 +3,7 @@ using System.Text.Encodings.Web;
 using Jarvis.Orchestrator.Runtime;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authorization.Policy;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Options;
 
@@ -67,8 +68,36 @@ public sealed class LabDeviceRequirementHandler(IRuntimeStore runtime, IDeviceGr
         if (http?.Items[ApiKeyMiddleware.ActorItem] is not CoreActor actor) return;
         if (context.User.HasClaim("jarvis_actor", "owner")) { context.Succeed(requirement); return; }
         var reported = http.Request.Headers[Jarvis.Contracts.LabProtocol.DeviceLockHeader];
-        if (reported.Count == 1 && await LabAccess.IsEntitledAsync(runtime, grants, actor.DeviceId, actor.CredentialHash, reported[0], clock.GetUtcNow(), http.RequestAborted))
-            context.Succeed(requirement);
+        var entitlement = await LabAccess.EvaluateAsync(runtime, grants, actor.DeviceId, actor.CredentialHash,
+            reported.Count == 1 ? reported[0] : null, clock.GetUtcNow(), http.RequestAborted);
+        if (entitlement == LabEntitlement.Entitled) context.Succeed(requirement);
+        // The reason travels to the 403 body (LabRefusalResultHandler), so the phone can tell a lock from a lost grant.
+        else context.Fail(new AuthorizationFailureReason(this, entitlement == LabEntitlement.Locked
+            ? Jarvis.Contracts.LabProtocol.RefusalLocked : Jarvis.Contracts.LabProtocol.RefusalNotGranted));
+    }
+}
+
+// Writes the Lab refusal reason into the 403 body for Lab requests; every other authorization result is handled exactly as
+// before by the default handler.
+public sealed class LabRefusalResultHandler : IAuthorizationMiddlewareResultHandler
+{
+    private readonly AuthorizationMiddlewareResultHandler fallback = new();
+
+    public async Task HandleAsync(RequestDelegate next, HttpContext context, AuthorizationPolicy policy, PolicyAuthorizationResult authorizeResult)
+    {
+        if (authorizeResult.Forbidden &&
+            authorizeResult.AuthorizationFailure?.FailureReasons.FirstOrDefault(r => r.Handler is LabDeviceRequirementHandler) is { } reason)
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            var locked = reason.Message == Jarvis.Contracts.LabProtocol.RefusalLocked;
+            await context.Response.WriteAsJsonAsync(new Dictionary<string, string>
+            {
+                ["error"] = locked ? "Unlock this device to use the Lab." : "Lab access isn't on for this device.",
+                [Jarvis.Contracts.LabProtocol.RefusalField] = reason.Message,
+            }, context.RequestAborted);
+            return;
+        }
+        await fallback.HandleAsync(next, context, policy, authorizeResult);
     }
 }
 
@@ -136,6 +165,7 @@ public static class CoreAuthorizationRegistration
         services.AddSingleton<IAuthorizationHandler, JarvisActorRequirementHandler>();
         services.AddSingleton<IAuthorizationHandler, OwnerStepUpHandler>();
         services.AddSingleton<IAuthorizationHandler, LabDeviceRequirementHandler>();
+        services.AddSingleton<Microsoft.AspNetCore.Authorization.IAuthorizationMiddlewareResultHandler, LabRefusalResultHandler>();
         services.AddSingleton<IAuthorizationHandler, UndeclaredEndpointHandler>();
         return services;
     }

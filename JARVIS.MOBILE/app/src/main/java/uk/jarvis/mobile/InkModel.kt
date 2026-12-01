@@ -20,11 +20,20 @@ data class InkStroke(val id: String, val layer: InkLayer, val widthDp: Float, va
 sealed interface InkOp {
     data class Add(val stroke: InkStroke) : InkOp
     data class Tombstone(val strokeId: String, val layer: InkLayer) : InkOp
+    // SYNC2: a removal learned from Core for a stroke this phone never had. Kept durably so every later upload still carries it
+    // and the stroke can never be re-added from a stale copy.
+    data class Removed(val strokeId: String) : InkOp
+}
+
+// SYNC4: stroke IDs are plain ASCII (letters, digits, - and _, at most 64), so their size on the wire is known exactly.
+object InkIds {
+    fun valid(id: String): Boolean = id.length in 1..64 && id.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' }
 }
 
 object InkLimits {
     const val MAX_POINTS = 4_000
     const val MAX_STROKES = 10_000
+    const val MAX_IDENTITIES = 20_000   // strokes plus removals learned from Core
     const val MAX_OP_BYTES = 80_000
 }
 
@@ -32,18 +41,29 @@ object InkLimits {
 class InkDocument {
     private val strokes = LinkedHashMap<String, InkStroke>()
     private val ended = HashSet<String>()
+    private val removedOnly = HashSet<String>()   // removals learned from Core for strokes never seen here
     val visible: List<InkStroke> get() = strokes.values.filter { it.id !in ended }
     val strokeCount: Int get() = strokes.size
-    val removedIds: Set<String> get() = ended.toSet()
-    fun knows(id: String): Boolean = id in strokes
-    fun copy(): InkDocument = InkDocument().also { d -> d.strokes.putAll(strokes); d.ended.addAll(ended) }
+    /** Every removed stroke ID, including ones this phone never had: uploaded with every snapshot, never forgotten. */
+    val removedIds: Set<String> get() = ended + removedOnly
+    fun knows(id: String): Boolean = id in strokes || id in removedOnly
+    fun stroke(id: String): InkStroke? = strokes[id]
+    fun copy(): InkDocument = InkDocument().also { d -> d.strokes.putAll(strokes); d.ended.addAll(ended); d.removedOnly.addAll(removedOnly) }
 
     /** Validates before changing anything; a rejected operation leaves the document as it was. */
     fun apply(op: InkOp) {
         when (op) {
+            is InkOp.Removed -> {
+                require(InkIds.valid(op.strokeId)) { "Stroke IDs must be short plain ASCII." }
+                require(!knows(op.strokeId)) { "That removal is already known here." }
+                require(strokes.size + removedOnly.size < InkLimits.MAX_IDENTITIES) { "This notebook is full." }
+                removedOnly += op.strokeId
+            }
             is InkOp.Add -> {
                 val stroke = op.stroke
-                require(stroke.id !in strokes) { "Stroke IDs are immutable and unique." }
+                require(InkIds.valid(stroke.id)) { "Stroke IDs must be short plain ASCII." }
+                require(!knows(stroke.id)) { "Stroke IDs are immutable and unique, and a removed stroke never comes back." }
+                require(strokes.size + removedOnly.size < InkLimits.MAX_IDENTITIES) { "This notebook is full." }
                 require(strokes.size < InkLimits.MAX_STROKES) { "This notebook is full." }
                 require(stroke.points.size in 1..InkLimits.MAX_POINTS) { "A stroke needs between 1 and ${InkLimits.MAX_POINTS} points." }
                 require(stroke.widthDp > 0f && stroke.widthDp <= 64f && stroke.points.all { it.x.isFinite() && it.y.isFinite() && it.pressure in 0f..1f })
@@ -80,6 +100,7 @@ object InkCodec {
                     for (p in op.stroke.points) { out.writeFloat(p.x); out.writeFloat(p.y); out.writeFloat(p.pressure); out.writeInt(p.millis) }
                 }
                 is InkOp.Tombstone -> { out.writeByte(2); out.writeUTF(op.strokeId); out.writeByte(op.layer.code) }
+                is InkOp.Removed -> { out.writeByte(3); out.writeUTF(op.strokeId) }
             }
         }
         return bytes.toByteArray().also { require(it.size <= InkLimits.MAX_OP_BYTES) { "Stroke too large." } }
@@ -96,7 +117,8 @@ object InkCodec {
                     require(count in 1..InkLimits.MAX_POINTS)
                     InkOp.Add(InkStroke(id, layer, width, argb, List(count) { InkPoint(input.readFloat(), input.readFloat(), input.readFloat(), input.readInt()) }))
                 }
-                2 -> InkOp.Tombstone(input.readUTF(), layer(input.readUnsignedByte()))
+                 2 -> InkOp.Tombstone(input.readUTF(), layer(input.readUnsignedByte()))
+                 3 -> InkOp.Removed(input.readUTF())
                 else -> throw IllegalArgumentException("Unknown ink operation.")
             }.also { require(input.available() == 0) { "Trailing bytes in an ink operation." } }
         }
@@ -106,7 +128,11 @@ object InkCodec {
 }
 
 /** What the Lab screen shows of the local notebook. */
-data class InkView(val strokes: List<InkStroke> = emptyList(), val notice: String? = null, val loaded: Boolean = false, val sync: String? = null)
+data class InkView(val strokes: List<InkStroke> = emptyList(), val notice: String? = null, val loaded: Boolean = false, val readOnly: Boolean = false,
+                   val sync: String? = null, val conflict: Boolean = false)
+
+/** The approved recoveries when Core has a newer version (design v4). */
+enum class InkConflictChoice { ReloadCore, SaveMineAsCopy, Merge }
 
 internal object InkViewPolicy {
     fun notice(recovery: InkLog.Recovery): String? = when (recovery) {

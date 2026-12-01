@@ -65,8 +65,12 @@ output.AppendLine($"    const val CONSENT = {JsonSerializer.Serialize(RecordingP
 output.AppendLine("}\n");
 output.AppendLine("internal object CoreLabProtocol {");
 output.AppendLine($"    const val ACCESS = {JsonSerializer.Serialize(LabProtocol.AccessRoute)}");
+output.AppendLine($"    const val REFUSAL_FIELD = {JsonSerializer.Serialize(LabProtocol.RefusalField)}");
+output.AppendLine($"    const val REFUSAL_LOCKED = {JsonSerializer.Serialize(LabProtocol.RefusalLocked)}");
+output.AppendLine($"    const val REFUSAL_NOT_GRANTED = {JsonSerializer.Serialize(LabProtocol.RefusalNotGranted)}");
 output.AppendLine($"    const val NOTEBOOKS = {JsonSerializer.Serialize(LabProtocol.NotebooksRoute)}");
-output.AppendLine($"    const val DEVICE_CANVAS_CHARS = {LabProtocol.DeviceCanvasChars}");
+output.AppendLine($"    const val DEVICE_RESPONSE_BYTES = {LabProtocol.DeviceResponseBytes}");
+output.AppendLine($"    const val DEVICE_RESPONSE_HEADROOM = {LabProtocol.DeviceResponseHeadroom}");
 output.AppendLine($"    const val DEVICE_LOCK = {JsonSerializer.Serialize(LabProtocol.DeviceLockHeader)}");
 output.AppendLine($"    const val UNLOCKED = {JsonSerializer.Serialize(LabProtocol.Unlocked)}");
 output.AppendLine($"    const val LOCKED = {JsonSerializer.Serialize(LabProtocol.Locked)}");

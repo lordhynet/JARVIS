@@ -31,14 +31,25 @@ public static class LabAccess
     //   unknown or "locked" report refuses; so does an unexpired audio lease for this device that still reports it locked.
     //   Releasing, losing or expiring audio is never an unlock, and another device's audio lease plays no part.
     public static async Task<bool> IsEntitledAsync(IRuntimeReader runtime, IDeviceGrantStore grants, string? deviceId, string? credentialHash, string? reportedLock,
-        DateTimeOffset now, CancellationToken ct = default)
+        DateTimeOffset now, CancellationToken ct = default) =>
+        await EvaluateAsync(runtime, grants, deviceId, credentialHash, reportedLock, now, ct) == LabEntitlement.Entitled;
+
+    // Why a device may or may not use the Lab right now, so the phone can tell a temporary lock (keep its encrypted ink,
+    // hidden) from a known loss of the Lab grant (clear its ink). Same checks as above; the lock is reported first only when
+    // the device and credential are otherwise valid, so a lock report never hides a missing grant.
+    public static async Task<LabEntitlement> EvaluateAsync(IRuntimeReader runtime, IDeviceGrantStore grants, string? deviceId, string? credentialHash,
+        string? reportedLock, DateTimeOffset now, CancellationToken ct = default)
     {
-        if (string.IsNullOrEmpty(deviceId) || string.IsNullOrEmpty(credentialHash) || reportedLock != LabProtocol.Unlocked) return false;
-        var device = await runtime.ReadAsync(s =>
+        if (string.IsNullOrEmpty(deviceId) || string.IsNullOrEmpty(credentialHash)) return LabEntitlement.NotGranted;
+        var (device, lockedLease) = await runtime.ReadAsync(s => (
             s.Devices.TryGetValue(deviceId, out var registered) && registered.CapabilitiesVerified &&
             registered.Registration.Kind == DeviceKind.AndroidCompanion &&
-            s.DeviceCredentials.TryGetValue(deviceId, out var credential) && !credential.Revoked && credential.SecretHash == credentialHash &&
-            !(s.AudioLease is { } lease && lease.DeviceId == deviceId && lease.ExpiresAt > now && lease.Locked == true), ct);
-        return device && await grants.FindActiveAsync(deviceId, CapabilityId, CapabilityVersion, credentialHash, now, ct) is not null;
-    }
+            s.DeviceCredentials.TryGetValue(deviceId, out var credential) && !credential.Revoked && credential.SecretHash == credentialHash,
+            s.AudioLease is { } lease && lease.DeviceId == deviceId && lease.ExpiresAt > now && lease.Locked == true), ct);
+        if (!device || await grants.FindActiveAsync(deviceId, CapabilityId, CapabilityVersion, credentialHash, now, ct) is null)
+            return LabEntitlement.NotGranted;
+        return reportedLock != LabProtocol.Unlocked || lockedLease ? LabEntitlement.Locked : LabEntitlement.Entitled;
+    }
 }
+
+public enum LabEntitlement { Entitled, Locked, NotGranted }

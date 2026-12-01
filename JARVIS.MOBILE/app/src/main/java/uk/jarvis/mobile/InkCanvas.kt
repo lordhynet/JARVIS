@@ -52,19 +52,23 @@ class StrokeBuilder(private val widthDp: Float, private val argb: Int) {
 
 /** The owner's pen canvas (slice 4a): touch or S Pen, saved on this phone only. Undo and Clear are tombstone operations. */
 @Composable
-fun InkCanvas(strokes: List<InkStroke>, onStroke: (InkStroke) -> Unit, onUndo: () -> Unit, onClear: () -> Unit, notice: String?, sync: String? = null) {
+fun InkCanvas(strokes: List<InkStroke>, onStroke: (InkStroke) -> Unit, onUndo: () -> Unit, onClear: () -> Unit, notice: String?,
+             readOnly: Boolean = false, onNewNotebook: () -> Unit = {}, sync: String? = null, conflict: Boolean = false,
+             onResolve: (InkConflictChoice) -> Unit = {}) {
     val density = LocalDensity.current.density
     val live = remember { mutableStateListOf<InkPoint>() }
     val ink = JarvisColors.Mint
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onUndo, Modifier.heightIn(min = 48.dp), enabled = strokes.isNotEmpty()) { Text("Undo", color = JarvisColors.Text) }
-            OutlinedButton(onClick = onClear, Modifier.heightIn(min = 48.dp), enabled = strokes.isNotEmpty()) { Text("Clear", color = JarvisColors.Text) }
+            OutlinedButton(onClick = onUndo, Modifier.heightIn(min = 48.dp), enabled = !readOnly && strokes.isNotEmpty()) { Text("Undo", color = JarvisColors.Text) }
+            OutlinedButton(onClick = onClear, Modifier.heightIn(min = 48.dp), enabled = !readOnly && strokes.isNotEmpty()) { Text("Clear", color = JarvisColors.Text) }
+            if (readOnly) OutlinedButton(onClick = onNewNotebook, Modifier.heightIn(min = 48.dp)) { Text("Start a new notebook", color = JarvisColors.Text) }
         }
         Canvas(
             Modifier.fillMaxWidth().heightIn(min = 420.dp).clip(RoundedCornerShape(12.dp)).background(JarvisColors.MintDeep)
                 .semantics { contentDescription = "Drawing canvas with ${strokes.size} strokes" }
-                .pointerInput(density) {
+                .pointerInput(density, readOnly) {
+                    if (readOnly) return@pointerInput   // INK3: a damaged notebook accepts no new strokes
                     awaitEachGesture {
                         val down = awaitFirstDown()
                         val builder = StrokeBuilder(widthDp = 3f, argb = ink.toArgb())
@@ -88,7 +92,13 @@ fun InkCanvas(strokes: List<InkStroke>, onStroke: (InkStroke) -> Unit, onUndo: (
             if (live.isNotEmpty()) drawInk(live, ink, 3f, density)
         }
         if (notice != null) Text(notice, color = JarvisColors.Amber, fontSize = 13.sp)
-        Text(sync ?: "Saved on this phone. It syncs with Core while Lab access is on.", color = JarvisColors.Muted, fontSize = 13.sp)
+        Text(sync ?: "Saved on this phone. It syncs with Core while Lab access is on.", color = if (conflict) JarvisColors.Amber else JarvisColors.Muted, fontSize = 13.sp)
+        // SYNC3: the approved recoveries when Core has a newer version. Nothing is overwritten until the owner chooses.
+        if (conflict) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { onResolve(InkConflictChoice.ReloadCore) }, Modifier.heightIn(min = 48.dp)) { Text("Reload Core's version", color = JarvisColors.Text) }
+            OutlinedButton(onClick = { onResolve(InkConflictChoice.SaveMineAsCopy) }, Modifier.heightIn(min = 48.dp)) { Text("Save mine as a copy", color = JarvisColors.Text) }
+            OutlinedButton(onClick = { onResolve(InkConflictChoice.Merge) }, Modifier.heightIn(min = 48.dp)) { Text("Merge", color = JarvisColors.Text) }
+        }
     }
 }
 
