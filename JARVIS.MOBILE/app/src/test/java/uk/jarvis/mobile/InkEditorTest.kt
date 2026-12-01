@@ -90,4 +90,60 @@ class InkEditorTest {
         assertTrue(InkScopePolicy.mustWipe(null, "scope-b", hasData = true))         // unknown scope is not current
         assertFalse(InkScopePolicy.mustWipe(null, "scope-b", hasData = false))       // nothing there yet
     }
+
+    /** A log whose next append fails, after which loading reports [afterFailure] (a controlled fault, as in the review probe). */
+    private inner class FaultLog(private val afterFailure: InkLog.Loaded) : InkLog(folder.root.resolve("f.ink"), "notebook-1", key, "scope-a") {
+        var failNext = false; private var failed = false
+        override fun append(op: InkOp) { if (failNext) { failNext = false; failed = true; throw java.io.IOException("disk") }; super.append(op) }
+        override fun load(): Loaded = if (failed) afterFailure else super.load()
+    }
+
+    // INK3: damage discovered while recovering a failed save makes the notebook read-only, and nothing later is acknowledged.
+    @Test
+    fun damageFoundAfterAFailedSaveMakesTheNotebookReadOnly() {
+        val a = stroke("a")
+        val damagedAfter = FaultLog(InkLog.Loaded(listOf(InkOp.Add(a)), InkLog.Recovery.Damaged(1)))
+        val editor = editor(damagedAfter)
+        assertNull(editor.execute(InkEditor.Command.Add(a)))
+        damagedAfter.failNext = true
+        assertEquals(InkEditor.DAMAGED, editor.execute(InkEditor.Command.Add(stroke("b"))))
+        assertTrue(editor.readOnly)
+        for (command in listOf(InkEditor.Command.Add(stroke("c")), InkEditor.Command.Undo, InkEditor.Command.Clear))
+            assertNotNull(editor.execute(command))                                    // refused, never acknowledged
+        assertEquals(listOf("a"), editor.document.visible.map { it.id })
+        // A reload whose operations don't replay is treated the same way.
+        val badReplay = FaultLog(InkLog.Loaded(listOf(InkOp.Tombstone("missing", InkLayer.Owner)), InkLog.Recovery.Clean))
+        val second = editor(badReplay)
+        badReplay.failNext = true
+        assertNotNull(second.execute(InkEditor.Command.Add(stroke("d"))))
+        assertTrue(second.readOnly)
+        // Control: a failed save whose reload is clean or only torn stays writable.
+        for (recovery in listOf(InkLog.Recovery.Clean, InkLog.Recovery.TornTailRemoved(3))) {
+            val fine = FaultLog(InkLog.Loaded(emptyList(), recovery))
+            val control = editor(fine)
+            fine.failNext = true
+            assertEquals("That change couldn't be saved on this phone.", control.execute(InkEditor.Command.Add(stroke("e"))))
+            assertFalse(control.readOnly)
+        }
+    }
+
+    // INK1: cleanup reports success only when the durable marker was set, everything was removed and the marker was cleared.
+    @Test
+    fun cleanupCountsAsCompleteOnlyAcrossBothDurableMarkerBoundaries() {
+        var removals = 0
+        val removed = { removals++; true }
+        assertTrue(InkCleanup.complete(guardSet = true, removed = removed, guardCleared = { true }))
+        assertFalse(InkCleanup.complete(guardSet = false, removed = removed, guardCleared = { true }))   // marker never durable
+        assertFalse(InkCleanup.complete(guardSet = true, removed = { false }, guardCleared = { true }))  // data may remain
+        assertFalse(InkCleanup.complete(guardSet = true, removed = removed, guardCleared = { false }))  // marker may survive restart
+        assertEquals(3, removals)                                                                         // removal is always attempted
+    }
+
+    // INK5: an access answer never shows "granted" for a phone that is locked now.
+    @Test
+    fun grantedIsNeverPublishedWhileLocked() {
+        assertEquals(LabStatus.Locked, LabModePolicy.published(LabStatus.Granted, lockedNow = true))
+        assertEquals(LabStatus.Granted, LabModePolicy.published(LabStatus.Granted, lockedNow = false))
+        assertEquals(LabStatus.NotGranted, LabModePolicy.published(LabStatus.NotGranted, lockedNow = true))
+    }
 }

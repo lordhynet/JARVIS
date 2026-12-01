@@ -15,7 +15,7 @@ import javax.crypto.SecretKey
  * that fails to open (damage, or a key that no longer matches) stops reading there; the file is left untouched and nothing is
  * invented or skipped.
  */
-class InkLog(private val file: File, private val notebookId: String, private val key: SecretKey, private val scope: String = "") {
+open class InkLog(private val file: File, private val notebookId: String, private val key: SecretKey, private val scope: String = "") {
     // Bound to the notebook and to the verified Core scope (INK2), so a frame never opens under another notebook or Core.
     private val identity get() = "jarvis-lab-ink-v1|$scope|$notebookId"
 
@@ -27,7 +27,7 @@ class InkLog(private val file: File, private val notebookId: String, private val
 
     data class Loaded(val ops: List<InkOp>, val recovery: Recovery)
 
-    fun load(): Loaded {
+    open fun load(): Loaded {
         if (!file.exists()) return Loaded(emptyList(), Recovery.Clean)
         val ops = ArrayList<InkOp>(); var goodEnd = 0L
         val length = file.length()
@@ -55,7 +55,7 @@ class InkLog(private val file: File, private val notebookId: String, private val
     }
 
     /** Appends one sealed operation and syncs it to storage before returning. */
-    fun append(op: InkOp) {
+    open fun append(op: InkOp) {
         val sealed = PracticeCipher.seal(InkCodec.encode(op), key, identity)
         file.parentFile?.mkdirs()
         FileOutputStream(file, true).use { out ->

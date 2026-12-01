@@ -66,19 +66,27 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private fun currentEditor(generation: Int): InkEditor? {
         if (generation != inkGeneration) return null
         val editor = inkEditor ?: return null
-        if (state.value.lab != LabStatus.Granted || api?.labScope() != inkScope) { closeInkLocked(); return null }
+        // INK5: a locked phone never uses the notebook, whatever an earlier answer said.
+        if (state.value.lab != LabStatus.Granted || locked() || api?.labScope() != inkScope) { closeInkLocked(); return null }
         return editor
     }
 
-    /** Opens the local notebook once Lab access is granted, for the current verified Core scope only (INK2). */
+    // INK1: set when a Lab cleanup didn't fully finish (including its durable marker). Nothing opens until a retry succeeds.
+    private var inkCleanupPending = false
+
+    /** Opens the local notebook once Lab access is granted, for the current verified Core scope only (INK2), and unlocked (INK5). */
     fun openInk() {
-        if (state.value.lab != LabStatus.Granted) return
+        if (state.value.lab != LabStatus.Granted || locked()) return
         val scope = api?.labScope() ?: return
         val generation = synchronized(inkLock) { inkGeneration }
         viewModelScope.launch(inkWriter) {
             synchronized(inkLock) {
-                if (generation != inkGeneration || state.value.lab != LabStatus.Granted || api?.labScope() != scope) return@launch
+                if (generation != inkGeneration || state.value.lab != LabStatus.Granted || locked() || api?.labScope() != scope) return@launch
                 if (inkEditor != null && inkScope == scope) return@launch
+                if (inkCleanupPending) {
+                    inkCleanupPending = !InkStore.wipe(getApplication())
+                    if (inkCleanupPending) { inkState.value = InkView(notice = CLEANUP_FAILED); return@launch }
+                }
                 try {
                     val log = InkStore.open(getApplication(), scope)   // wipes ink that belongs to another or unknown scope
                     val editor = InkEditor(log, log.load())
@@ -103,7 +111,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             synchronized(inkLock) {
                 val editor = currentEditor(generation) ?: return@launch
                 val notice = editor.execute(command)
-                inkState.value = inkState.value.copy(strokes = editor.document.visible, notice = notice)
+                // INK3: the editor may have become read-only while recovering a failed save; writer and UI change together.
+                inkState.value = inkState.value.copy(strokes = editor.document.visible, notice = notice, readOnly = editor.readOnly)
             }
             scheduleInkSync()
         }
@@ -270,15 +279,26 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private fun wipeInk(): Boolean = synchronized(inkLock) {
         closeInkLocked()
         InkStore.wipe(getApplication()).also { done ->
-            if (!done) inkState.value = InkView(notice = "Lab data couldn't be cleared from this phone. The Lab stays closed until it is; check access again to retry.")
+            inkCleanupPending = !done
+            if (!done) inkState.value = InkView(notice = CLEANUP_FAILED)
         }
     }
 
+    /** INK5: leaving the app (including locking the phone) closes the Lab and voids any pending or cached access answer. */
+    fun onBackground() {
+        synchronized(inkLock) { labCheck++; closeInkLocked() }
+        if (state.value.mode == AppMode.Lab) mutable.update { it.copy(lab = null) }
+    }
+
+    /** INK5: back in the foreground, the Lab asks Core again before anything opens. */
+    fun onForeground() { if (state.value.connected && state.value.mode == AppMode.Lab) checkLab() }
+
     /** Ask Core whether this device may use the Lab, reporting the current lock state. A locked phone is not asked at all. */
     fun checkLab() {
+        // INK5: every check (including the early returns below) supersedes all earlier ones.
+        val check = synchronized(inkLock) { ++labCheck }
         val client = api ?: run { closeInk(); mutable.update { it.copy(lab = LabStatus.Unreachable) }; return }
         if (locked()) { closeInk(); mutable.update { it.copy(lab = LabStatus.Locked) }; return }
-        val check = ++labCheck
         mutable.update { it.copy(lab = LabStatus.Checking) }
         closeInk()   // hidden while checking; reopened only after a fresh "granted"
         viewModelScope.launch {
@@ -292,11 +312,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     LabModePolicy.statusFor(error, revoked(error)) ?: run { revoke(client, CompanionAccessPolicy.eraseLegacyFor(error)); return@launch }
                 }
             // A superseded check (a newer one started, or the connection changed) never applies its result.
-            if (api !== client || check != labCheck) return@launch
+            if (api !== client || check != synchronized(inkLock) { labCheck }) return@launch
             // INK1: a known loss of the Lab grant clears Lab data on this phone; ordinary audio and legacy drafts are untouched.
             // A temporary lock or an uncertain answer keeps the encrypted ink, hidden.
             if (grantLost) wipeInk()
-            mutable.update { it.copy(lab = status) }
+            // INK5: a "granted" answer is never published for a phone that is locked now.
+            mutable.update { it.copy(lab = LabModePolicy.published(status, locked())) }
         }
     }
     fun sendHandoff(target: CompanionHandoffTarget) = work { client ->
@@ -506,5 +527,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val inkWiped = wipeInk()
         try { LegacyDraftRecovery.eraseAll(getApplication()); check(inkWiped); mutable.value = ScreenState() }
         catch (_: Exception) { mutable.value = ScreenState(notice = "Connection removed, but local legacy files could not be erased. Retry cleanup.") }
+    }
+
+    private companion object {
+        const val CLEANUP_FAILED = "Lab data couldn't be fully cleared from this phone. The Lab stays closed until it is; check access again to retry."
     }
 }

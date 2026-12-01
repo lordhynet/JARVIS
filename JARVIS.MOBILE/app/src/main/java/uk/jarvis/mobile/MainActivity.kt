@@ -136,7 +136,8 @@ class MainActivity : ComponentActivity() {
             lifecycleScope.launch { delay(700); if (tone === current) { current.release(); tone = null } }
         }.onFailure { model.reportAudioIssue("Android could not play the audio check. Check earbud connection and volume.") }
     }
-    override fun onStop() { permissions.cancel(); model.setAudioStarting(false); super.onStop() }
+    override fun onStart() { super.onStart(); model.onForeground() }
+    override fun onStop() { permissions.cancel(); model.setAudioStarting(false); model.onBackground(); super.onStop() }
     override fun onDestroy() { permissions.cancel(); tone?.release(); tone = null; super.onDestroy() }
 }
 
