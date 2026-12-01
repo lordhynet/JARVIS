@@ -50,15 +50,32 @@ object InkSync {
         if (obj.size() == 0) return Snapshot()
         val version = obj.get("v")
         require(version != null && version.isJsonPrimitive && version.asJsonPrimitive.isNumber && version.asString == "1") { unknown }
-        for (field in listOf("strokes", "removed")) obj.get(field)?.let { require(it.isJsonArray) { unknown } }
-        val snapshot = try { gson.fromJson(obj, Snapshot::class.java) } catch (e: JsonParseException) { null }
+        // SYNC6-R3: the JSON structure is checked directly, before any Kotlin object exists, so a null or non-numeric value can't
+        // reach a non-null field (and its unboxing) at all.
+        require(wellFormed(obj)) { unknown }
+        val snapshot = try { gson.fromJson(obj, Snapshot::class.java) } catch (e: RuntimeException) { null }
         require(snapshot != null) { unknown }
-        // Gson can place nulls into non-null Kotlin fields; check every level explicitly.
-        @Suppress("SENSELESS_COMPARISON")
-        val complete = snapshot.strokes != null && snapshot.removed != null && snapshot.removed.all { it != null } &&
-            snapshot.strokes.all { s -> s != null && s.id != null && s.p != null && s.p.all { point -> point != null && point.all { it != null } } }
-        require(complete) { unknown }
         return snapshot
+    }
+
+    private fun com.google.gson.JsonElement?.isNumber() = this != null && isJsonPrimitive && asJsonPrimitive.isNumber
+    private fun com.google.gson.JsonElement?.isString() = this != null && isJsonPrimitive && asJsonPrimitive.isString
+    private fun com.google.gson.JsonElement?.isInt() = isNumber() && runCatching { this!!.asJsonPrimitive.asBigDecimal.intValueExact() }.isSuccess
+
+    /** Every stroke is an object with a string ID, numeric layer, width and colour, and points that are 4-number arrays; removed IDs are strings. */
+    private fun wellFormed(obj: com.google.gson.JsonObject): Boolean {
+        val strokes = obj.get("strokes") ?: com.google.gson.JsonArray()
+        val removed = obj.get("removed") ?: com.google.gson.JsonArray()
+        if (!strokes.isJsonArray || !removed.isJsonArray) return false
+        if (!removed.asJsonArray.all { it.isString() }) return false
+        return strokes.asJsonArray.all { element ->
+            element.isJsonObject && element.asJsonObject.let { s ->
+                s.get("id").isString() && s.get("layer").isInt() && s.get("w").isNumber() && s.get("c").isInt() &&
+                    s.get("p")?.isJsonArray == true && s.get("p").asJsonArray.all { point ->
+                        point.isJsonArray && point.asJsonArray.size() == 4 && point.asJsonArray.all { it.isNumber() }
+                    }
+            }
+        }
     }
 
     /**
@@ -68,6 +85,8 @@ object InkSync {
     fun stage(staged: InkLog, ops: List<InkOp>): String? {
         val check = InkDocument()
         return try {
+            // SYNC1-R3: an empty replacement (an empty Core notebook, say) is still a real, durable file the commit can move.
+            if (ops.isEmpty()) staged.createEmpty()
             for (op in ops) { check.apply(op); staged.append(op) }
             null
         } catch (error: Exception) {

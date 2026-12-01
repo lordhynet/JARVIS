@@ -211,11 +211,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     val failure = synchronized(inkLock) {
                         val editor = currentEditor(generation) ?: return@withLock
                         val newId = InkStore.newNotebookId()
-                        val staged = InkStore.stagedLog(app, inkScope!!, newId)
-                        InkSync.stage(staged, InkSync.copyOf(editor.document)) ?: run {
-                            val log = InkStore.commitCopy(app, inkScope!!, editor.log, staged, newId)
-                                ?: return@run "The copy was written but couldn't replace this notebook."
-                            inkEditor = InkEditor(log, log.load()); null
+                        replaceNotebook({ InkStore.stagedLog(app, inkScope!!, newId) }, InkSync.copyOf(editor.document)) { staged ->
+                            InkStore.commitCopy(app, inkScope!!, editor.log, staged, newId)
                         }
                     }
                     refreshInk(generation)
@@ -245,12 +242,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     val editor = currentEditor(generation) ?: return@withLock
                     if (choice == InkConflictChoice.ReloadCore) {
                         val ops = try { InkSync.rebuild(theirs) } catch (error: IllegalArgumentException) { return@synchronized error.message }
-                        val staged = InkStore.stagedLog(app, inkScope!!, id)
-                        InkSync.stage(staged, ops) ?: run {
-                            val log = InkStore.commitReload(app, inkScope!!, editor.log, staged, id,
-                                InkSyncState(server.incarnation, server.revision, ops.size))
-                                ?: return@run "Core's version was written but couldn't replace this notebook."
-                            inkEditor = InkEditor(log, log.load()); null
+                        replaceNotebook({ InkStore.stagedLog(app, inkScope!!, id) }, ops) { staged ->
+                            InkStore.commitReload(app, inkScope!!, editor.log, staged, id, InkSyncState(server.incarnation, server.revision, ops.size))
                         }
                     } else when (val merged = runCatching { InkSync.merge(editor.document, theirs) }
                         .getOrElse { InkSync.Merge.Conflict(it.message ?: "Core's copy couldn't be merged.") }) {
@@ -270,6 +263,33 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * Under inkLock: stages a complete replacement, commits it and swaps it in. Returns why it didn't, or null. A failure while
+     * staging changes nothing. SYNC8: any other failure (a key or storage error, or a commit that may have left the in-memory
+     * settings different from the files) closes the notebook and reopens it from what is actually saved, never from memory.
+     */
+    private fun replaceNotebook(makeStaged: () -> InkLog, ops: List<InkOp>, commit: (InkLog) -> InkLog?): String? {
+        var staged: InkLog? = null
+        return try {
+            staged = makeStaged()
+            InkSync.stage(staged, ops)?.let { return it }
+            val log = commit(staged) ?: return reopenFromDisk("This notebook couldn't be replaced on this phone, so it was reopened from what's saved.")
+            inkEditor = InkEditor(log, log.load())
+            null
+        } catch (error: Exception) {
+            runCatching { staged?.delete() }
+            reopenFromDisk("This notebook couldn't be replaced on this phone, so it was reopened from what's saved.")
+        }
+    }
+
+    /** Under inkLock: closes the notebook (invalidating queued work) and reopens it from durable storage. */
+    private fun reopenFromDisk(message: String): String {
+        closeInkLocked()
+        inkState.value = InkView(notice = message)
+        openInk()
+        return message
+    }
+
     private fun refreshInk(generation: Int) = synchronized(inkLock) {
         val editor = currentEditor(generation) ?: return@synchronized
         inkState.value = inkState.value.copy(strokes = editor.document.visible, readOnly = editor.readOnly)
@@ -285,6 +305,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 try {
                     val log = InkStore.startFresh(getApplication(), inkScope!!, editor.log)
                     val fresh = InkEditor(log, InkLog.Loaded(emptyList(), InkLog.Recovery.Clean))
+                    // SYNC8: a new notebook is a new generation, so a conflict resolution or edit already in flight for the
+                    // damaged one can never be applied to it.
+                    inkGeneration++
                     inkEditor = fresh
                     inkState.value = InkView(emptyList(), "Started a new notebook. The damaged one is kept on this phone.", loaded = true)
                 } catch (error: Exception) {

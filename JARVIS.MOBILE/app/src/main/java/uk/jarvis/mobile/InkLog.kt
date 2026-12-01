@@ -66,6 +66,12 @@ open class InkLog(val file: File, private val notebookId: String, private val ke
 
     fun delete(): Boolean = !file.exists() || file.delete()
 
+    /** Creates this log as an empty, synced file (an empty notebook is a valid replacement). */
+    fun createEmpty() {
+        file.parentFile?.mkdirs()
+        FileOutputStream(file, false).use { it.fd.sync() }
+    }
+
     /** Keeps a damaged file under another name (still encrypted, still removed by a wipe). */
     fun setAside(suffix: String): Boolean = !file.exists() || file.renameTo(File(file.parentFile, file.nameWithoutExtension + suffix + ".ink"))
 }

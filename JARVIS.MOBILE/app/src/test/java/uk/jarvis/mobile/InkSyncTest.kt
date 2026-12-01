@@ -208,4 +208,42 @@ class InkSyncTest {
         assertTrue(staged.file.renameTo(folder.root.resolve("m.ink")))
         assertEquals(mine.take(2), InkLog(folder.root.resolve("m.ink"), "m", key, "scope").load().ops)
     }
+
+    // SYNC1-R3: an empty replacement (reloading an empty Core notebook, or copying an empty one) is a real file the commit can move.
+    @Test
+    fun anEmptyReplacementIsStillARealFile() {
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val emptyCore = InkSync.rebuild(InkSync.decode("{}"))
+        assertTrue(emptyCore.isEmpty())
+        val staged = InkLog(folder.root.resolve("e.staged-1.ink"), "e", key, "scope")
+        assertNull(InkSync.stage(staged, emptyCore))
+        assertTrue(staged.file.exists())
+        assertTrue(staged.file.renameTo(folder.root.resolve("e.ink")))
+        assertEquals(InkLog.Loaded(emptyList(), InkLog.Recovery.Clean), InkLog(folder.root.resolve("e.ink"), "e", key, "scope").load())
+    }
+
+    // SYNC6-R3: a malformed value anywhere in Core's canvas is refused with the normal notice, never a crash.
+    @Test
+    fun malformedValuesInCoresCanvasAreRefusedNotThrown() {
+        val unknown = "Core's copy of this notebook isn't in a format this app understands."
+        fun stroke(body: String) = "{\"v\":1,\"strokes\":[$body]}"
+        for (bad in listOf(
+            stroke("{\"id\":\"s\",\"layer\":0,\"w\":3,\"c\":0,\"p\":[[1,2,0.5,null]]}"),
+            stroke("{\"id\":\"s\",\"layer\":0,\"w\":3,\"c\":0,\"p\":[[null,2,0.5,0]]}"),
+            stroke("{\"id\":\"s\",\"layer\":0,\"w\":3,\"c\":0,\"p\":[[1,2,0.5,\"nan\"]]}"),
+            stroke("{\"id\":\"s\",\"layer\":0,\"w\":3,\"c\":0,\"p\":[[1,2,0.5]]}"),
+            stroke("{\"id\":\"s\",\"layer\":0,\"w\":3,\"c\":0,\"p\":[1,2,0.5,0]}"),
+            stroke("{\"id\":7,\"layer\":0,\"w\":3,\"c\":0,\"p\":[[1,2,0.5,0]]}"),
+            stroke("{\"id\":\"s\",\"layer\":\"0\",\"w\":3,\"c\":0,\"p\":[[1,2,0.5,0]]}"),
+            stroke("{\"id\":\"s\",\"layer\":0,\"w\":3,\"c\":99999999999999,\"p\":[[1,2,0.5,0]]}"),
+            stroke("{\"id\":\"s\",\"layer\":0,\"w\":3,\"p\":[[1,2,0.5,0]]}"),
+            stroke("\"just a string\""),
+            "{\"v\":1,\"removed\":[7]}"))
+        {
+            val error = assertThrows(bad, IllegalArgumentException::class.java) { InkSync.decode(bad) }
+            assertEquals(bad, unknown, error.message)
+        }
+        val good = InkSync.decode(stroke("{\"id\":\"s\",\"layer\":0,\"w\":3,\"c\":-10627400,\"p\":[[1,2,0.5,0],[3,4,1,16]]}"))
+        assertEquals(listOf("s"), good.strokes.map { it.id })
+    }
 }
