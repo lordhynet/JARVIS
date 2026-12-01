@@ -54,7 +54,20 @@ internal object LabModePolicy {
     }
 
     /** INK5: what to show for an access answer: "granted" is never published for a phone that is locked now. */
-    fun published(status: LabStatus, lockedNow: Boolean): LabStatus = if (status == LabStatus.Granted && lockedNow) LabStatus.Locked else status
+    fun published(status: LabStatus, lockedNow: Boolean): LabStatus = if (usable(status) && lockedNow) LabStatus.Locked else status
+
+    /** Whether the local notebook may be open: confirmed access, or offline after a recent confirmation. */
+    fun usable(status: LabStatus?): Boolean = status == LabStatus.Granted || status == LabStatus.Offline
+
+    /** How long after a confirmed grant this connection may keep drawing offline. */
+    const val OFFLINE_WINDOW_MS = 24L * 60 * 60 * 1000
+
+    /**
+     * Offline drawing: only when the access check failed for a network reason (Unreachable), on the same connection that confirmed
+     * access within the window. Never at a cold start (nothing confirmed yet), never for a lock, a refusal or a lost grant.
+     */
+    fun offline(result: LabStatus, confirmedAt: Long?, now: Long): LabStatus =
+        if (result == LabStatus.Unreachable && confirmedAt != null && now - confirmedAt in 0..OFFLINE_WINDOW_MS) LabStatus.Offline else result
 
     /** INK1: only Core's explicit "not granted" is a known loss of the Lab grant, which clears local ink. */
     fun knownGrantLoss(error: Exception): Boolean =

@@ -67,4 +67,24 @@ class LabRoutesTest {
         assertEquals(LabStatus.Unreachable, LabModePolicy.statusFor(java.io.IOException("offline"), revoked = false))
         assertEquals(LabStatus.Unreachable, LabModePolicy.statusFor(CoreHttpException(503, "unavailable"), revoked = false))
     }
+
+    // Offline drawing: only a network-only failure, on the connection that confirmed access within the window, keeps the notebook usable.
+    @Test
+    fun offlineDrawingOnlyFollowsARecentConfirmationOnTheSameConnection() {
+        val now = 10L * 24 * 60 * 60 * 1000
+        val window = LabModePolicy.OFFLINE_WINDOW_MS
+        assertEquals(LabStatus.Offline, LabModePolicy.offline(LabStatus.Unreachable, confirmedAt = now - 1_000, now = now))
+        assertEquals(LabStatus.Offline, LabModePolicy.offline(LabStatus.Unreachable, confirmedAt = now - window, now = now))
+        assertEquals(LabStatus.Unreachable, LabModePolicy.offline(LabStatus.Unreachable, confirmedAt = now - window - 1, now = now))   // too old
+        assertEquals(LabStatus.Unreachable, LabModePolicy.offline(LabStatus.Unreachable, confirmedAt = null, now = now))   // cold start
+        assertEquals(LabStatus.Unreachable, LabModePolicy.offline(LabStatus.Unreachable, confirmedAt = now + 5, now = now))  // clock went back
+        for (other in listOf(LabStatus.Locked, LabStatus.NotGranted, LabStatus.Checking, LabStatus.Granted))
+            assertEquals(other, LabModePolicy.offline(other, confirmedAt = now - 1_000, now = now))   // never turns a refusal into Offline
+        assertTrue(LabModePolicy.usable(LabStatus.Offline))
+        assertTrue(LabModePolicy.usable(LabStatus.Granted))
+        for (other in listOf(null, LabStatus.Checking, LabStatus.NotGranted, LabStatus.Locked, LabStatus.Unreachable))
+            assertFalse(LabModePolicy.usable(other))
+        assertEquals(LabStatus.Locked, LabModePolicy.published(LabStatus.Offline, lockedNow = true))   // a locked phone never draws offline
+        assertEquals(LabStatus.Offline, LabModePolicy.published(LabStatus.Offline, lockedNow = false))
+    }
 }

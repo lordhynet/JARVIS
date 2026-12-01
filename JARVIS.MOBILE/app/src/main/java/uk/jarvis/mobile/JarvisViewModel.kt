@@ -25,7 +25,8 @@ data class ScreenState(
     val mode: AppMode = AppMode.AudioOnly, val lab: LabStatus? = null
 )
 
-enum class LabStatus { Checking, Granted, NotGranted, Locked, Unreachable }
+// Offline: Core can't be reached, but this same connection confirmed Lab access recently, so the local notebook stays usable (no sync).
+enum class LabStatus { Checking, Granted, NotGranted, Locked, Unreachable, Offline }
 
 /** Connection/device/audio transport only. Conversation and feature state live on Core. */
 class JarvisViewModel(application: Application) : AndroidViewModel(application) {
@@ -67,21 +68,23 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         if (generation != inkGeneration) return null
         val editor = inkEditor ?: return null
         // INK5: a locked phone never uses the notebook, whatever an earlier answer said.
-        if (state.value.lab != LabStatus.Granted || locked() || api?.labScope() != inkScope) { closeInkLocked(); return null }
+        if (!LabModePolicy.usable(state.value.lab) || locked() || api?.labScope() != inkScope) { closeInkLocked(); return null }
         return editor
     }
 
     // INK1: set when a Lab cleanup didn't fully finish (including its durable marker). Nothing opens until a retry succeeds.
     private var inkCleanupPending = false
+    // The connection that last confirmed Lab access and when (elapsedRealtime). Cleared whenever Lab data is wiped.
+    private var labConfirmed: Pair<CoreApi, Long>? = null
 
     /** Opens the local notebook once Lab access is granted, for the current verified Core scope only (INK2), and unlocked (INK5). */
     fun openInk() {
-        if (state.value.lab != LabStatus.Granted || locked()) return
+        if (!LabModePolicy.usable(state.value.lab) || locked()) return
         val scope = api?.labScope() ?: return
         val generation = synchronized(inkLock) { inkGeneration }
         viewModelScope.launch(inkWriter) {
             synchronized(inkLock) {
-                if (generation != inkGeneration || state.value.lab != LabStatus.Granted || locked() || api?.labScope() != scope) return@launch
+                if (generation != inkGeneration || !LabModePolicy.usable(state.value.lab) || locked() || api?.labScope() != scope) return@launch
                 if (inkEditor != null && inkScope == scope) return@launch
                 if (inkCleanupPending) {
                     inkCleanupPending = !InkStore.wipe(getApplication())
@@ -146,6 +149,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun syncInkOnce(): Boolean {
         val client = api ?: return false
         if (locked()) return false
+        if (state.value.lab != LabStatus.Granted) return false   // offline: strokes stay on the phone until access is confirmed again
         val app = getApplication<Application>()
         val snapshot = synchronized(inkLock) {
             val editor = currentEditor(inkGeneration) ?: return false
@@ -324,6 +328,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     /** Deletes the local notebook, its identity and key (known grant loss, revocation, Core erasure, disconnect). */
     private fun wipeInk(): Boolean = synchronized(inkLock) {
         closeInkLocked()
+        labConfirmed = null
         InkStore.wipe(getApplication()).also { done ->
             inkCleanupPending = !done
             if (!done) inkState.value = InkView(notice = CLEANUP_FAILED)
@@ -362,8 +367,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             // INK1: a known loss of the Lab grant clears Lab data on this phone; ordinary audio and legacy drafts are untouched.
             // A temporary lock or an uncertain answer keeps the encrypted ink, hidden.
             if (grantLost) wipeInk()
-            // INK5: a "granted" answer is never published for a phone that is locked now.
-            mutable.update { it.copy(lab = LabModePolicy.published(status, locked())) }
+            // Offline drawing: remember when this connection last confirmed access (monotonic clock, in memory only, so a cold start
+            // always needs a real check); a later network-only failure within the window keeps the notebook usable, unsynced.
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (status == LabStatus.Granted) labConfirmed = client to now
+            val confirmedAt = labConfirmed?.takeIf { it.first === client }?.second
+            // INK5: a "granted" (or offline) answer is never published for a phone that is locked now.
+            mutable.update { it.copy(lab = LabModePolicy.published(LabModePolicy.offline(status, confirmedAt, now), locked())) }
         }
     }
     fun sendHandoff(target: CompanionHandoffTarget) = work { client ->
