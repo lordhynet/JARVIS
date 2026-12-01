@@ -177,6 +177,55 @@ public sealed class LabAccessTests
              raw.Contains("cohort", StringComparison.OrdinalIgnoreCase)));
     }
 
+    private static async Task<string?> Refusal(HttpClient client, string path)
+    {
+        using var response = await client.GetAsync(path);
+        if (response.StatusCode != HttpStatusCode.Forbidden) return null;
+        using var body = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        return body.RootElement.TryGetProperty(LabProtocol.RefusalField, out var reason) ? reason.GetString() : "";
+    }
+
+    // INK1: a refused Lab request says why, so the phone clears its ink only on a known missing grant, never on a lock.
+    [Fact]
+    public async Task A_refused_Lab_request_says_whether_the_device_is_locked_or_has_no_grant()
+    {
+        using var host = new JarvisApiFactory();
+        using var owner = host.CreateAuthorisedClient();
+        using var phone = await Pair(host, owner, "lab-refusal-phone");
+        Assert.Equal(LabProtocol.RefusalNotGranted, await Refusal(phone.Client, Access));                 // never granted
+        var grant = await Post<DeviceCapabilityGrantView>(owner, $"/api/devices/{phone.DeviceId}/grants", LabGrant());
+        Assert.Null(await Refusal(phone.Client, Access));                                                   // granted: 200
+
+        using (var locked = host.CreateClient())
+        {
+            locked.DefaultRequestHeaders.Add("X-Jarvis-Key", phone.Secret);
+            locked.DefaultRequestHeaders.Add(LabProtocol.DeviceLockHeader, LabProtocol.Locked);
+            Assert.Equal(LabProtocol.RefusalLocked, await Refusal(locked, Access));                        // reported locked
+        }
+        using (var silent = host.CreateClient())
+        {
+            silent.DefaultRequestHeaders.Add("X-Jarvis-Key", phone.Secret);
+            Assert.Equal(LabProtocol.RefusalLocked, await Refusal(silent, Access));                        // no lock report
+        }
+        await host.Services.GetRequiredService<IRuntimeStore>().UpdateAsync(s =>
+        {
+            s.AudioLease = new AudioLease(Guid.NewGuid(), phone.DeviceId, 1, DateTimeOffset.UtcNow.AddMinutes(5), Locked: true);
+            return true;
+        });
+        Assert.Equal(LabProtocol.RefusalLocked, await Refusal(phone.Client, Access));                     // locked audio lease
+        await host.Services.GetRequiredService<IRuntimeStore>().UpdateAsync(s => { s.AudioLease = null; return true; });
+
+        using (var revoke = await owner.DeleteAsync($"/api/device-grants/{grant.Id}")) revoke.EnsureSuccessStatusCode();
+        Assert.Equal(LabProtocol.RefusalNotGranted, await Refusal(phone.Client, Access));                 // known revocation
+        // A missing grant is reported even when the device is also locked, so a lock never hides a revocation.
+        using var lockedAndRevoked = host.CreateClient();
+        lockedAndRevoked.DefaultRequestHeaders.Add("X-Jarvis-Key", phone.Secret);
+        lockedAndRevoked.DefaultRequestHeaders.Add(LabProtocol.DeviceLockHeader, LabProtocol.Locked);
+        Assert.Equal(LabProtocol.RefusalNotGranted, await Refusal(lockedAndRevoked, Access));
+        // Non-Lab refusals keep their existing shape (no Lab reason).
+        Assert.Equal("", await Refusal(phone.Client, "/api/device-grants"));
+    }
+
     private static async Task<HttpStatusCode> StatusWithLock(JarvisApiFactory host, Phone phone, params string[] lockValues)
     {
         using var client = host.CreateClient();

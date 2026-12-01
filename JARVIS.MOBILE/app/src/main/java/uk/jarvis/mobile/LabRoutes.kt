@@ -37,7 +37,12 @@ internal object LabModePolicy {
      */
     fun statusFor(error: Exception, revoked: Boolean): LabStatus? = when {
         revoked -> null
-        error is CoreHttpException && error.status == 403 -> LabStatus.NotGranted
-        else -> LabStatus.Unreachable
+        error is CoreHttpException && error.status == 403 && error.labRefusal == CoreLabProtocol.REFUSAL_NOT_GRANTED -> LabStatus.NotGranted
+        error is CoreHttpException && error.status == 403 && error.labRefusal == CoreLabProtocol.REFUSAL_LOCKED -> LabStatus.Locked
+        else -> LabStatus.Unreachable   // includes a 403 without a known reason: uncertain, so nothing is erased
     }
+
+    /** INK1: only Core's explicit "not granted" is a known loss of the Lab grant, which clears local ink. */
+    fun knownGrantLoss(error: Exception): Boolean =
+        error is CoreHttpException && error.status == 403 && error.labRefusal == CoreLabProtocol.REFUSAL_NOT_GRANTED
 }

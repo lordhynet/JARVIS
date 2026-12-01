@@ -10,14 +10,19 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
 /**
- * The phone's local Lab notebook (slice 4a): one owner notebook kept encrypted in app-private storage under an Android
- * Keystore key that never leaves the device. Nothing here talks to Core; syncing is the next slice. Revocation, Core data
- * erasure and disconnect call [wipe], which deletes the files and the key, so remaining ciphertext can't be opened.
+ * The phone's local Lab notebook: one owner notebook kept encrypted in app-private storage under an Android Keystore key that
+ * never leaves the device.
+ *
+ * INK2: the notebook belongs to one verified Core scope (its address and privacy epoch, as a hash). Opening under any other
+ * scope, or with an unknown one, wipes what is there first, so one Core's ink is never shown under another.
+ * INK1: a wipe that doesn't finish leaves a guard behind; nothing opens again until the wipe is retried and succeeds.
  */
 internal object InkStore {
     private const val KEY_ALIAS = "jarvis-lab-ink-v1"
     private const val PREFS = "jarvis.lab"
+    private const val GUARD = "jarvis.lab.guard"
     private const val NOTEBOOK = "localNotebook"
+    private const val SCOPE = "scope"
 
     private fun dir(context: Context) = File(context.filesDir, "lab-ink")
 
@@ -30,17 +35,46 @@ internal object InkStore {
         }.generateKey()
     }
 
-    fun open(context: Context): InkLog {
+    /** Opens the notebook for [scope], wiping first if it belongs to another or unknown scope or an earlier wipe is unfinished. */
+    fun open(context: Context, scope: String): InkLog {
+        val guard = context.getSharedPreferences(GUARD, Context.MODE_PRIVATE)
+        check(!guard.getBoolean("cleanupPending", false) || wipe(context)) { "The Lab notebook cleanup hasn't finished." }
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val id = prefs.getString(NOTEBOOK, null) ?: UUID.randomUUID().toString().also { prefs.edit().putString(NOTEBOOK, it).commit() }
-        return InkLog(File(dir(context), "$id.ink"), id, key())
+        val hasData = dir(context).listFiles()?.isNotEmpty() == true || prefs.getString(NOTEBOOK, null) != null
+        if (InkScopePolicy.mustWipe(prefs.getString(SCOPE, null), scope, hasData)) check(wipe(context)) { "The Lab notebook cleanup hasn't finished." }
+        val id = prefs.getString(NOTEBOOK, null) ?: UUID.randomUUID().toString().also {
+            check(prefs.edit().putString(NOTEBOOK, it).putString(SCOPE, scope).commit())
+        }
+        return InkLog(File(dir(context), "$id.ink"), id, key(), scope)
+    }
+
+    fun notebookId(context: Context): String? = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(NOTEBOOK, null)
+
+    /** INK3 recovery: keeps the damaged file aside (still encrypted, still wiped with Lab data) and starts a new notebook. */
+    fun startFresh(context: Context, scope: String, damaged: InkLog): InkLog {
+        check(damaged.setAside(".damaged-" + System.currentTimeMillis())) { "The damaged notebook couldn't be set aside." }
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val id = UUID.randomUUID().toString()
+        // A new notebook: new identity, no sync history.
+        check(prefs.edit().clear().putString(NOTEBOOK, id).putString(SCOPE, scope).commit())
+        return InkLog(File(dir(context), "$id.ink"), id, key(), scope)
     }
 
     /** Deletes every local notebook file, the notebook identity and the key. Returns false if anything couldn't be removed. */
     fun wipe(context: Context): Boolean {
+        val guard = context.getSharedPreferences(GUARD, Context.MODE_PRIVATE)
+        guard.edit().putBoolean("cleanupPending", true).commit()
         val files = dir(context).let { !it.exists() || it.deleteRecursively() }
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().commit()
         val keyGone = runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(KEY_ALIAS) }.isSuccess
-        return files && prefs && keyGone
+        val done = files && prefs && keyGone
+        if (done) guard.edit().clear().commit()
+        return done
     }
+}
+
+internal object InkScopePolicy {
+    /** Existing local ink is kept only for the exact scope it was created under; an unknown stored scope is not current. */
+    fun mustWipe(storedScope: String?, currentScope: String, hasData: Boolean): Boolean =
+        storedScope != currentScope && (storedScope != null || hasData)
 }

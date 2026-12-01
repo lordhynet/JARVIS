@@ -23,12 +23,18 @@ object CoreAddress {
     }
 }
 
-class CoreHttpException(val status: Int, message: String) : java.io.IOException(message)
+// labRefusal: why a Lab request was refused (CoreLabProtocol.REFUSAL_*), when Core said; null otherwise.
+class CoreHttpException(val status: Int, message: String, val labRefusal: String? = null) : java.io.IOException(message)
 
 class CoreApi(rawUrl: String, private val token: String, certificateSha256: String? = null) {
     private val privacy = PrivacyBoundary()
     fun bindEpoch(epoch: Long) = privacy.bind(epoch)
     fun invalidate() = privacy.invalidate()
+    // INK2: the verified Core scope that local Lab ink belongs to: this address and its bound privacy epoch, hashed. Null until
+    // the epoch is verified, so ink never opens under an unknown scope.
+    fun labScope(): String? = privacy.epoch?.let { epoch ->
+        java.security.MessageDigest.getInstance("SHA-256").digest("lab-scope-v1|$base|$epoch".toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    }
     private val base = CoreAddress.validate(rawUrl)
     fun uses(connection: SavedConnection): Boolean = base == CoreAddress.validate(connection.url) && token == connection.token
     private val pinnedSockets = certificateSha256?.let { CertificatePin.sockets(it) }
@@ -78,7 +84,9 @@ class CoreApi(rawUrl: String, private val token: String, certificateSha256: Stri
             }
             if (code !in 200..299) {
                 val detail = runCatching { JsonParser.parseString(text).asJsonObject.get("error")?.asString }.getOrNull()
-                throw CoreHttpException(code, detail ?: "Core returned HTTP $code. Check your connection and credentials.")
+                val refusal = if (lockReport != null) runCatching {
+                    JsonParser.parseString(text).asJsonObject.get(uk.jarvis.mobile.contracts.CoreLabProtocol.REFUSAL_FIELD)?.asString }.getOrNull() else null
+                throw CoreHttpException(code, detail ?: "Core returned HTTP $code. Check your connection and credentials.", refusal)
             }
             text
         } finally { connection.disconnect() }

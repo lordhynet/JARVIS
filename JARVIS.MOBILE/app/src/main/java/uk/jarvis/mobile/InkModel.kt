@@ -103,7 +103,7 @@ object InkCodec {
 }
 
 /** What the Lab screen shows of the local notebook. */
-data class InkView(val strokes: List<InkStroke> = emptyList(), val notice: String? = null, val loaded: Boolean = false)
+data class InkView(val strokes: List<InkStroke> = emptyList(), val notice: String? = null, val loaded: Boolean = false, val readOnly: Boolean = false)
 
 internal object InkViewPolicy {
     fun notice(recovery: InkLog.Recovery): String? = when (recovery) {

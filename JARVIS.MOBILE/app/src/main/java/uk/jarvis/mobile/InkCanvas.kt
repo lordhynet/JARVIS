@@ -52,19 +52,22 @@ class StrokeBuilder(private val widthDp: Float, private val argb: Int) {
 
 /** The owner's pen canvas (slice 4a): touch or S Pen, saved on this phone only. Undo and Clear are tombstone operations. */
 @Composable
-fun InkCanvas(strokes: List<InkStroke>, onStroke: (InkStroke) -> Unit, onUndo: () -> Unit, onClear: () -> Unit, notice: String?) {
+fun InkCanvas(strokes: List<InkStroke>, onStroke: (InkStroke) -> Unit, onUndo: () -> Unit, onClear: () -> Unit, notice: String?,
+             readOnly: Boolean = false, onNewNotebook: () -> Unit = {}) {
     val density = LocalDensity.current.density
     val live = remember { mutableStateListOf<InkPoint>() }
     val ink = JarvisColors.Mint
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onUndo, Modifier.heightIn(min = 48.dp), enabled = strokes.isNotEmpty()) { Text("Undo", color = JarvisColors.Text) }
-            OutlinedButton(onClick = onClear, Modifier.heightIn(min = 48.dp), enabled = strokes.isNotEmpty()) { Text("Clear", color = JarvisColors.Text) }
+            OutlinedButton(onClick = onUndo, Modifier.heightIn(min = 48.dp), enabled = !readOnly && strokes.isNotEmpty()) { Text("Undo", color = JarvisColors.Text) }
+            OutlinedButton(onClick = onClear, Modifier.heightIn(min = 48.dp), enabled = !readOnly && strokes.isNotEmpty()) { Text("Clear", color = JarvisColors.Text) }
+            if (readOnly) OutlinedButton(onClick = onNewNotebook, Modifier.heightIn(min = 48.dp)) { Text("Start a new notebook", color = JarvisColors.Text) }
         }
         Canvas(
             Modifier.fillMaxWidth().heightIn(min = 420.dp).clip(RoundedCornerShape(12.dp)).background(JarvisColors.MintDeep)
                 .semantics { contentDescription = "Drawing canvas with ${strokes.size} strokes" }
-                .pointerInput(density) {
+                .pointerInput(density, readOnly) {
+                    if (readOnly) return@pointerInput   // INK3: a damaged notebook accepts no new strokes
                     awaitEachGesture {
                         val down = awaitFirstDown()
                         val builder = StrokeBuilder(widthDp = 3f, argb = ink.toArgb())
