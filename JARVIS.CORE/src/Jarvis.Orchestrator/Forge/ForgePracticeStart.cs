@@ -103,6 +103,52 @@ public sealed partial class ForgePracticeStart(ICoreTransaction transaction, IFo
             return Task.FromResult(pending || bound);
         }, ct);
 
+    // VCALL4: the acknowledgement of a request didn't complete (cancelled, failed or incomplete), so the request is not carried
+    // forward. Ends exactly the request this window recorded, through the existing compare-and-clear invalidation, and never
+    // a newer request. Renewed current intent ("Forge practice" again) is needed to start.
+    public Task<bool> AbandonAsync(Guid sessionId, Guid operationId, CancellationToken ct = default) =>
+        transaction.ExecuteAsync(async writes =>
+        {
+            var s = writes.Runtime;
+            if (!s.ForgePendingStarts.TryGetValue(sessionId, out var pending) || pending.OperationId != operationId) return false;
+            if (s.ForgeRealtimeBindings.GetValueOrDefault(sessionId) is { } binding && binding.PendingOperationId == operationId)
+                return await ForgeRealtimeAdmission.InvalidateAsync(writes, binding);
+            return EndPending(s, sessionId);
+        }, ct);
+
+    public sealed record StopOutcome(bool Pending, bool Bound, TrainingDrill? Cancelled);
+
+    // VCALL2: a spoken stop from the live voice session. In ONE transaction it first proves current authority (the stop is the
+    // latest unrestricted captured user turn, on the current audio lease), and only then removes the pending start and the
+    // binding and cancels the active drill of this conversation. Any refusal leaves everything unchanged. Programme pause or
+    // disable never blocks a stop. Returns null when there's nothing Forge to stop, so the caller keeps the ordinary stop.
+    public Task<StopOutcome?> StopCurrentAsync(ForgeVoiceContext context, Guid utteranceId, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var held = context.Lease;
+        return transaction.ExecuteAsync<StopOutcome?>(async writes =>
+        {
+            var s = writes.Runtime;
+            var session = held.SessionId;
+            if (!s.ForgePendingStarts.ContainsKey(session) && !s.ForgeRealtimeBindings.ContainsKey(session)) return null;
+            ChatMessage? latest = null;
+            await writes.UpdateSessionAsync(session, value => { latest = value.Messages?.LastOrDefault(m => m.Role == ChatRoles.User); return value; });
+            Guard.Require(latest is { Restricted: false } && latest.RequestId == utteranceId, 409,
+                "Use the latest unrestricted captured user utterance, not generated or historical text.");
+            var audio = await writes.ReadAudioStateAsync(session);
+            Guard.Require(audio is { Status: SessionStatus.Active } && audio.ActiveDeviceId == held.DeviceId, 409, "Audio ownership changed.");
+            Guard.Require(s.AudioLease is { } current && AudioFenceChanges.Matches(held, current) && current.ExpiresAt > clock.GetUtcNow(), 409,
+                "Audio lease expired.");
+            var pending = EndPending(s, session);
+            var bound = s.ForgeRealtimeBindings.Remove(session);
+            TrainingDrill? cancelled = null;
+            if (s.TrainingDrills.Values.Where(d => d.SessionId == session && d.Status == "Active").OrderByDescending(d => d.CreatedAt).ThenBy(d => d.Id)
+                .FirstOrDefault() is { } active)
+                s.TrainingDrills[active.Id] = cancelled = GeneratedDrillFlow.Cancel(active);
+            return new StopOutcome(pending, bound, cancelled);
+        }, ct);
+    }
+
     public const string Ended = "forge_request_ended";
     public const string Consumed = "forge_request_consumed";
 
@@ -160,6 +206,15 @@ public sealed partial class ForgePracticeStart(ICoreTransaction transaction, IFo
             // binding is ever left behind next to its drill (CC1).
             if (s.TrainingDrills.TryGetValue(pending.OperationId, out var existing))
             {
+                // VCALL1: only a drill this request created can be replayed. A colliding record (another session, or an ordinary
+                // or differently attributed drill) is never blessed as Forge: the request ends and the refusal is reported.
+                if (existing.SessionId != session || existing.Forge is not { } tag || tag.ProgrammeId != binding.ProgrammeId ||
+                    tag.OwnerScope != binding.OwnerScope || tag.ConfigurationVersion != binding.ConfigurationVersion)
+                {
+                    await ForgeRealtimeAdmission.InvalidateAsync(writes, binding);
+                    return (null, new DomainException(409, "Forge practice couldn't start because another practice used this request.",
+                        ForgeRealtimeAdmission.ContinuityLost));
+                }
                 s.ForgePendingStarts.Remove(session);
                 s.ForgeRealtimeBindings[session] = binding with { PendingOperationId = null };
                 return (existing, null);
