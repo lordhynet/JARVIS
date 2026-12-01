@@ -48,16 +48,37 @@ internal object InkStore {
     }
 
     /**
-     * A conflict recovery: keeps the current local file aside (still encrypted, still wiped with Lab data) and starts a notebook
-     * file. "Reload Core's version" keeps the same notebook ID (Core's notebook); "Save mine as a copy" takes a new ID, so the
-     * next sync creates a new notebook on Core. Sync history is cleared either way; the caller records Core's state after it.
+     * SYNC1-R2: conflict recoveries are two-phase. A complete replacement is first written to a staged log (sealed for its final
+     * notebook ID and scope, see [InkSync.stage]); only then does a commit switch files and sync state, undoing its own earlier
+     * steps if a later one fails. On any failure the current notebook, its file and its sync state stay exactly as they were.
+     * The previous local file is kept aside (still encrypted, still wiped with Lab data).
      */
-    fun replace(context: Context, scope: String, current: InkLog, keepId: Boolean, suffix: String): InkLog {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val id = if (keepId) checkNotNull(prefs.getString(NOTEBOOK, null)) else UUID.randomUUID().toString()
-        check(current.setAside(suffix + System.currentTimeMillis())) { "The current notebook couldn't be kept aside." }
-        check(prefs.edit().clear().putString(NOTEBOOK, id).putString(SCOPE, scope).commit())
-        return InkLog(File(dir(context), "$id.ink"), id, key(), scope)
+    fun stagedLog(context: Context, scope: String, id: String): InkLog =
+        InkLog(File(dir(context), "$id.staged-${System.currentTimeMillis()}.ink"), id, key(), scope)
+
+    fun newNotebookId(): String = UUID.randomUUID().toString()
+
+    /** "Save mine as a copy": the staged log becomes a new notebook (new ID, no sync history), so the next sync creates it on Core. */
+    fun commitCopy(context: Context, scope: String, current: InkLog, staged: InkLog, newId: String): InkLog? {
+        val target = File(dir(context), "$newId.ink")
+        if (!staged.file.renameTo(target)) { staged.delete(); return null }
+        val switched = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear()
+            .putString(NOTEBOOK, newId).putString(SCOPE, scope).commit()
+        if (!switched) { target.delete(); return null }
+        current.setAside(".previous-" + System.currentTimeMillis())   // no longer the notebook; kept aside, best effort
+        return InkLog(target, newId, key(), scope)
+    }
+
+    /** "Reload Core's version": the staged log replaces this notebook's file and Core's state is recorded, in that order. */
+    fun commitReload(context: Context, scope: String, current: InkLog, staged: InkLog, id: String, state: InkSyncState): InkLog? {
+        val target = current.file
+        val aside = File(dir(context), "$id.local-${System.currentTimeMillis()}.ink")
+        if (target.exists() && !target.renameTo(aside)) { staged.delete(); return null }
+        if (!staged.file.renameTo(target)) { aside.renameTo(target); staged.delete(); return null }
+        val recorded = putSync(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(NOTEBOOK, id).putString(SCOPE, scope), state).commit()
+        if (!recorded) { target.delete(); aside.renameTo(target); return null }
+        return InkLog(target, id, key(), scope)
     }
 
     fun notebookId(context: Context): String? = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(NOTEBOOK, null)
@@ -79,10 +100,13 @@ internal object InkStore {
             p.getString("pendingOperation", null), p.getInt("pendingOps", -1), p.getBoolean("deletedOnCore", false))
     }
 
-    fun writeSync(context: Context, state: InkSyncState): Boolean = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+    fun writeSync(context: Context, state: InkSyncState): Boolean =
+        putSync(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit(), state).commit()
+
+    private fun putSync(editor: android.content.SharedPreferences.Editor, state: InkSyncState) = editor
         .putString("syncIncarnation", state.incarnation).putLong("syncRevision", state.revision).putInt("syncedOps", state.syncedOps)
         .putString("pendingOperation", state.pendingOperation).putInt("pendingOps", state.pendingOps)
-        .putBoolean("deletedOnCore", state.deletedOnCore).commit()
+        .putBoolean("deletedOnCore", state.deletedOnCore)
 
     /** Deletes every local notebook file, the notebook identity and the key. Returns false if anything couldn't be removed. */
     fun wipe(context: Context): Boolean = cleanup(context).wipe {

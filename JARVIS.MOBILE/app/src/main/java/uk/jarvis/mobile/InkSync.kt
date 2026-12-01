@@ -35,12 +35,45 @@ object InkSync {
     }
 
     /** Parses Core's canvas. Anything that isn't a version-1 snapshot is refused, never partially applied. */
+    /**
+     * SYNC6: parses Core's canvas strictly. Only a JSON object with an explicit integer "v": 1 and non-null strokes, removed IDs
+     * and points is accepted; an empty object ({}) or no canvas is an empty notebook. Anything else (another schema, a missing
+     * version, explicit nulls) is refused rather than read as an empty notebook.
+     */
     fun decode(canvas: String?): Snapshot {
         if (canvas.isNullOrEmpty()) return Snapshot()
+        val unknown = "Core's copy of this notebook isn't in a format this app understands."
         require(canvas.length <= CoreLabProtocol.DEVICE_RESPONSE_BYTES) { "Core's copy is too large for this phone." }
-        val snapshot = try { gson.fromJson(canvas, Snapshot::class.java) } catch (e: JsonParseException) { null }
-        require(snapshot != null && snapshot.v == 1) { "Core's copy of this notebook isn't in a format this app understands." }
+        val root = try { com.google.gson.JsonParser.parseString(canvas) } catch (e: JsonParseException) { null }
+        require(root != null && root.isJsonObject) { unknown }
+        val obj = root.asJsonObject
+        if (obj.size() == 0) return Snapshot()
+        val version = obj.get("v")
+        require(version != null && version.isJsonPrimitive && version.asJsonPrimitive.isNumber && version.asString == "1") { unknown }
+        for (field in listOf("strokes", "removed")) obj.get(field)?.let { require(it.isJsonArray) { unknown } }
+        val snapshot = try { gson.fromJson(obj, Snapshot::class.java) } catch (e: JsonParseException) { null }
+        require(snapshot != null) { unknown }
+        // Gson can place nulls into non-null Kotlin fields; check every level explicitly.
+        @Suppress("SENSELESS_COMPARISON")
+        val complete = snapshot.strokes != null && snapshot.removed != null && snapshot.removed.all { it != null } &&
+            snapshot.strokes.all { s -> s != null && s.id != null && s.p != null && s.p.all { point -> point != null && point.all { it != null } } }
+        require(complete) { unknown }
         return snapshot
+    }
+
+    /**
+     * SYNC1-R2: writes a complete replacement notebook to a staged log before anything current changes. Returns null when every
+     * operation was durably appended; otherwise deletes the staged file and returns why, leaving the current notebook untouched.
+     */
+    fun stage(staged: InkLog, ops: List<InkOp>): String? {
+        val check = InkDocument()
+        return try {
+            for (op in ops) { check.apply(op); staged.append(op) }
+            null
+        } catch (error: Exception) {
+            staged.delete()
+            error.message ?: "The replacement notebook couldn't be saved on this phone."
+        }
     }
 
     private fun toStroke(s: SnapStroke): InkStroke {

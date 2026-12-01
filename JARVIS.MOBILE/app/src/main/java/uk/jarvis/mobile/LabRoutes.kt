@@ -59,4 +59,17 @@ internal object LabModePolicy {
     /** INK1: only Core's explicit "not granted" is a known loss of the Lab grant, which clears local ink. */
     fun knownGrantLoss(error: Exception): Boolean =
         error is CoreHttpException && error.status == 403 && error.labRefusal == CoreLabProtocol.REFUSAL_NOT_GRANTED
+
+    /** SYNC5 and SYNC7: what a failed Lab notebook request means for the open notebook. */
+    fun syncFailure(error: Exception, revoked: Boolean, notebookKnownOnCore: Boolean): SyncFailure = when {
+        revoked -> SyncFailure.Revoke                                     // credential or Core data: the existing revocation
+        knownGrantLoss(error) -> SyncFailure.GrantLost                    // wipe Lab ink, show "not granted"
+        error is CoreHttpException && error.status == 403 && error.labRefusal == CoreLabProtocol.REFUSAL_LOCKED -> SyncFailure.Locked
+        error is CoreHttpException && error.status == 410 -> SyncFailure.Deleted
+        error is CoreHttpException && error.status == 404 && notebookKnownOnCore -> SyncFailure.Deleted   // deleted notebooks read as 404
+        error is CoreHttpException && error.status == 409 -> SyncFailure.Conflict
+        else -> SyncFailure.Retry                                         // includes a reasonless 403: uncertain, nothing erased
+    }
 }
+
+enum class SyncFailure { Revoke, GrantLost, Locked, Deleted, Conflict, Retry }

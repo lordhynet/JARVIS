@@ -15,7 +15,7 @@ import javax.crypto.SecretKey
  * that fails to open (damage, or a key that no longer matches) stops reading there; the file is left untouched and nothing is
  * invented or skipped.
  */
-open class InkLog(private val file: File, private val notebookId: String, private val key: SecretKey, private val scope: String = "") {
+open class InkLog(val file: File, private val notebookId: String, private val key: SecretKey, private val scope: String = "") {
     // Bound to the notebook and to the verified Core scope (INK2), so a frame never opens under another notebook or Core.
     private val identity get() = "jarvis-lab-ink-v1|$scope|$notebookId"
 

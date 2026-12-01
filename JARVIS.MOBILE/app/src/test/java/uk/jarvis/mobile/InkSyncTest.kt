@@ -143,4 +143,69 @@ class InkSyncTest {
         for (path in CoreCompanionRoutes.getPaths) assertFalse(LabRoutes.allowed(path, "GET"))
         assertFalse(CompanionRoutes.allowed(LabRoutes.canvas(id), "PUT"))
     }
+
+    // SYNC5 and SYNC7: every failed notebook request is classified; only Core's explicit reasons change Lab authority.
+    @Test
+    fun syncFailuresAreClassifiedByCoresReason() {
+        fun http(status: Int, refusal: String? = null) = CoreHttpException(status, "x", refusal)
+        fun of(error: Exception, revoked: Boolean = false, known: Boolean = true) = LabModePolicy.syncFailure(error, revoked, known)
+        assertEquals(SyncFailure.Revoke, of(http(401), revoked = true))
+        assertEquals(SyncFailure.Revoke, of(CorePrivacyException(eraseLegacy = true), revoked = true))
+        assertEquals(SyncFailure.GrantLost, of(http(403, CoreLabProtocol.REFUSAL_NOT_GRANTED)))
+        assertEquals(SyncFailure.Locked, of(http(403, CoreLabProtocol.REFUSAL_LOCKED)))
+        assertEquals(SyncFailure.Retry, of(http(403)))                    // no reason: uncertain, nothing erased
+        assertEquals(SyncFailure.Conflict, of(http(409)))
+        assertEquals(SyncFailure.Deleted, of(http(410)))
+        assertEquals(SyncFailure.Deleted, of(http(404)))                  // a deleted notebook reads as 404
+        assertEquals(SyncFailure.Retry, of(http(404), known = false))     // never synced: not a deletion
+        assertEquals(SyncFailure.Retry, of(java.io.IOException("offline")))
+        assertEquals(SyncFailure.Retry, of(http(503)))
+    }
+
+    // SYNC6: only an explicit version-1 snapshot is accepted; other schemas, missing versions and nulls are refused.
+    @Test
+    fun coresCanvasIsParsedStrictly() {
+        for (bad in listOf(
+            "{\"schema\":\"graph-v2\",\"nodes\":[{\"id\":\"n1\"}]}",   // another format, no version
+            "{\"strokes\":[]}",                                           // missing version
+            "{\"v\":\"1\"}", "{\"v\":2}", "{\"v\":1.5}", "[]", "\"text\"",
+            "{\"v\":1,\"strokes\":null}", "{\"v\":1,\"removed\":null}",
+            "{\"v\":1,\"strokes\":[null]}", "{\"v\":1,\"removed\":[null]}",
+            "{\"v\":1,\"strokes\":[{\"id\":null,\"layer\":0,\"w\":3,\"c\":0,\"p\":[[1,2,0.5,0]]}]}",
+            "{\"v\":1,\"strokes\":[{\"id\":\"s\",\"layer\":0,\"w\":3,\"c\":0,\"p\":null}]}",
+            "{\"v\":1,\"strokes\":[{\"id\":\"s\",\"layer\":0,\"w\":3,\"c\":0,\"p\":[null]}]}",
+            "{\"v\":1,\"strokes\":{}}"))
+            assertThrows(bad, IllegalArgumentException::class.java) { InkSync.decode(bad) }
+        assertEquals(InkSync.Snapshot(), InkSync.decode("{}"))            // an empty object is an empty notebook
+        assertEquals(InkSync.Snapshot(), InkSync.decode("{\"v\":1}"))
+        assertEquals(listOf("a"), InkSync.decode(InkSync.encode(InkSync.snapshot(doc(InkOp.Add(stroke("a"))))))!!.strokes.map { it.id })
+    }
+
+    // SYNC1-R2: a replacement is staged completely before anything current changes; a failure leaves no partial notebook behind.
+    @Test
+    fun aReplacementIsStagedCompletelyOrNotAtAll() {
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val current = InkLog(folder.root.resolve("n.ink"), "n", key, "scope")
+        val mine = listOf(InkOp.Add(stroke("s1")), InkOp.Add(stroke("s2")), InkOp.Add(stroke("s3")), InkOp.Add(stroke("s4")), InkOp.Add(stroke("s5")))
+        mine.forEach(current::append)
+        val before = current.file.readBytes()
+        // A failure on the third operation: the staged file is removed, the current notebook is untouched.
+        val failing = object : InkLog(folder.root.resolve("n.staged-1.ink"), "n", key, "scope") {
+            var count = 0
+            override fun append(op: InkOp) { if (++count == 3) throw java.io.IOException("ENOSPC on stroke 3"); super.append(op) }
+        }
+        assertEquals("ENOSPC on stroke 3", InkSync.stage(failing, mine))
+        assertFalse(failing.file.exists())
+        assertTrue(before.contentEquals(current.file.readBytes()))
+        assertEquals(mine, current.load().ops)
+        // An invalid replacement (a duplicate ID) is refused the same way, before it's committed.
+        val invalid = InkLog(folder.root.resolve("n.staged-2.ink"), "n", key, "scope")
+        assertTrue(InkSync.stage(invalid, listOf(InkOp.Add(stroke("d")), InkOp.Add(stroke("d")))) != null)
+        assertFalse(invalid.file.exists())
+        // A complete staged log, sealed for the final notebook ID and scope, opens normally once it takes the notebook's name.
+        val staged = InkLog(folder.root.resolve("m.staged-3.ink"), "m", key, "scope")
+        assertNull(InkSync.stage(staged, mine.take(2)))
+        assertTrue(staged.file.renameTo(folder.root.resolve("m.ink")))
+        assertEquals(mine.take(2), InkLog(folder.root.resolve("m.ink"), "m", key, "scope").load().ops)
+    }
 }

@@ -83,6 +83,7 @@ class InkDocument {
         when (op) {
             is InkOp.Add -> strokes.remove(op.stroke.id)
             is InkOp.Tombstone -> ended.remove(op.strokeId)
+            is InkOp.Removed -> removedOnly.remove(op.strokeId)
         }
     }
 
