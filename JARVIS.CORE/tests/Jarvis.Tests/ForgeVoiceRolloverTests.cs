@@ -110,9 +110,47 @@ public sealed partial class RealtimeProtocolTests
         await run.Until(s => s.TrainingDrills.Values.Any(d => d.SessionId == run.Session));
         Assert.Equal(new string?[] { null, UsageProgrammes.Forge }, await run.Labels());
         Assert.Equal((false, true, 1, 1, 1), await run.State());
-        lock (second.SystemNotes) Assert.Contains(second.SystemNotes, n => n.StartsWith("Forge practice has started", StringComparison.Ordinal));
+        // The note is sent just after the drill commits, so wait for it (bounded by the test timeout) rather than racing it.
+        while (true)
+        {
+            lock (second.SystemNotes) if (second.SystemNotes.Any(n => n.StartsWith("Forge practice has started", StringComparison.Ordinal))) break;
+            await Task.Delay(20, run.Ct);
+        }
 
         await Send(run.Client, new { type = "stop" }, run.Ct);
+    }
+
+    // VCALL4: an acknowledgement that ends cancelled, failed or incomplete isn't permission to start. The request ends, the
+    // window carries on without renewing, and no Forge drill or Forge window is created.
+    [Theory]
+    [InlineData("cancelled")]
+    [InlineData("failed")]
+    [InlineData("incomplete")]
+    public async Task An_unsuccessful_acknowledgement_ends_the_request_without_a_rollover_or_Forge_drill(string status)
+    {
+        using var factory = new ProviderFactory(_ => throw new InvalidOperationException("No HTTP provider call expected."));
+        var first = new ProviderSocket { ToolScenario = true, ForgeStart = true, AckStatus = status };
+        var second = new ProviderSocket { StopScenario = true };
+        var (run, owned) = await StartForgeRollover(factory, first, second);
+        using var _ = owned;
+        Assert.Equal("forge_admission_pending", (await first.ToolOutputs.Reader.ReadAsync(run.Ct)).GetProperty("result").GetProperty("status").GetString());
+
+        // The request this window recorded is ended (not consumed) once the acknowledgement fails.
+        await run.Until(s => !s.ForgePendingStarts.ContainsKey(run.Session) && s.ForgeEndedStarts.ContainsKey(run.Session));
+        await Send(run.Client, new { type = "stop" }, run.Ct);
+        var seen = new List<string>();
+        while (true)
+        {
+            var message = await RealtimeGateway.ReadAsync(run.Client, 4096, run.Ct);
+            var type = message.GetProperty("type").GetString()!;
+            seen.Add(type);
+            if (type is "ended" or "stopped" || message.TryGetProperty("reason", out var _reason)) break;
+            Assert.True(seen.Count < 40, string.Join(",", seen));
+        }
+        Assert.DoesNotContain("window_renewing", seen);
+        Assert.Equal(new string?[] { null }, await run.Labels());          // only the ordinary first window was reserved
+        Assert.Equal((false, false, 0, 0, 0), await run.State());           // no pending, no binding, no drill
+        Assert.Equal(0, second.ResponseCreates);
     }
 
     // VCALL3: a spoken stop in the Forge window clears the binding, cancels the drill, and after its acknowledgement rolls over to

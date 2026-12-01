@@ -500,18 +500,24 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
         }
         // A Forge request or stop was recorded in an earlier response of this window: this response is its acknowledgement.
         var forgeAcknowledged = continuous && forgeTurn is { BoundaryRequested: true };
+        var completedResponse = response.TryGetProperty("status", out var status) && status.GetString() == "completed";
         // Only completed, authorized responses can dispatch Core operations. Tool calls in the acknowledgement are never
         // dispatched, so they can't change state or request another response.
-        if (!IsEnding && !forgeAcknowledged && response.TryGetProperty("status", out var status) && status.GetString() == "completed" &&
+        if (!IsEnding && !forgeAcknowledged && completedResponse &&
             response.TryGetProperty("output", out var items) && items.ValueKind == JsonValueKind.Array)
             await DispatchCompletedToolsAsync(items);
-        // After the acknowledgement, end this window through the existing drain/settle/successor rollover. The successor is
-        // reserved with the attribution the conversation now wants: Forge for a pending request, ordinary after a stop.
-        if (forgeAcknowledged)
+        // After a COMPLETED acknowledgement, end this window through the existing drain/settle/successor rollover. The successor
+        // is reserved with the attribution the conversation now wants: Forge for a pending request, ordinary after a stop.
+        if (forgeAcknowledged && completedResponse)
         {
             Volatile.Write(ref forgeDrained, 1);
             limitReached.TrySetResult();
         }
+        // VCALL4: a cancelled, failed or incomplete acknowledgement isn't permission to start. The request this window recorded
+        // ends (never a newer one), the boundary is released and the window carries on; saying "Forge practice" again restarts it.
+        // Usage for this response was already settled above, whatever its outcome.
+        else if (forgeAcknowledged)   // also while ending: an interrupted acknowledgement never carries the request forward
+            await tools.AbandonForgeBoundaryAsync(sessionId, forgeTurn!, timeout.Token);
         // The reply keeps playing on the device after its last audio delta, so idle time starts after that audio.
         Interlocked.Exchange(ref lastActivity, clock.GetTimestamp() +
             (long)(Interlocked.Read(ref responseAudioBytes) / (double)(VoiceWindowLimits.SampleRate * 2) * clock.TimestampFrequency));

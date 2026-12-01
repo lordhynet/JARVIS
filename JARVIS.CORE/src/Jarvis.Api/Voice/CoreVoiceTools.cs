@@ -127,6 +127,15 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
     // ConsumeAsync re-proves continuity from Core's own pending record and creates the Forge drill from the stored mode and
     // topic. Returns a system instruction for the model (the first question, or why Forge couldn't start), or null when this
     // window has nothing to start.
+    // VCALL4: the window's acknowledgement didn't complete. End exactly the request this window recorded (never a newer one) and
+    // release the boundary, so the window continues and nothing rolls over or auto-starts. A stop already committed stays done.
+    public async Task AbandonForgeBoundaryAsync(Guid sessionId, ForgeTurn turn, CancellationToken ct)
+    {
+        if (forgeStart is not null && turn.RequestedOperation is { } operation && turn.Lease.SessionId == sessionId)
+            await forgeStart.AbandonAsync(sessionId, operation, ct);
+        turn.ReleaseBoundary();
+    }
+
     public async Task<string?> StartPendingForgeAsync(Guid sessionId, ForgeTurn turn, CancellationToken ct)
     {
         if (forgeStart is null || turn.Lease.SessionId != sessionId || !await runtime.ReadAsync(s => s.ForgePendingStarts.ContainsKey(sessionId) &&
@@ -287,6 +296,9 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
                     Guard.Require(briefing is not null, 503, "The daily briefing is unavailable.");
                     result = await briefing.BuildAsync(ct); break;
                 case "core_practice_start":
+                    // VCALL5: the routing flag is exactly a JSON boolean. Anything else is malformed and changes nothing.
+                    Guard.Require(args.GetProperty("forge").ValueKind is JsonValueKind.True or JsonValueKind.False, 400,
+                        "Tool arguments do not match the Core schema.");
                     Guard.Require(Enum.GetNames<TrainingMode>().Contains(args.GetProperty("mode").GetString()), 400, "Unsupported practice mode.");
                     var mode = Enum.Parse<TrainingMode>(args.GetProperty("mode").GetString()!);
                     var topicArg = args.GetProperty("topic");
@@ -307,7 +319,7 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
                         // Recording a request: at most once per window (a second request waits for the rollover).
                         Guard.Require(!forgeTurn.BoundaryRequested, 409, "Forge practice is already starting.");
                         var pending = await forgeStart.RequestAsync(forgeTurn.Context, source, mode, topic, ct);
-                        forgeTurn.RequestBoundary();
+                        forgeTurn.RequestBoundary(pending.OperationId);
                         result = new { status = "forge_admission_pending", programme = "Forge", topic = pending.Topic?.ToString(),
                             say = "Tell the user Forge practice is starting, then stop talking. Do not ask a question yet." }; break;
                     }

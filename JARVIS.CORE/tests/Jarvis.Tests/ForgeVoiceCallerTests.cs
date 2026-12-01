@@ -218,6 +218,53 @@ public sealed class ForgeVoiceCallerTests
         Assert.NotNull((await w.Store.ReadAsync(s => s.TrainingDrills.Values.Single(d => d.SessionId == w.Session))).Forge);   // attribution kept
     }
 
+    public static TheoryData<string> MalformedForgeFlags => new() { "\"true\"", "null", "1", "{}", "[]" };
+
+    // VCALL5: the routing flag must be exactly a JSON boolean; anything else is refused and changes nothing.
+    [Theory]
+    [MemberData(nameof(MalformedForgeFlags))]
+    public async Task A_malformed_forge_flag_is_refused_without_any_state_change(string flag)
+    {
+        using var root = Root();
+        var w = await Build(root);
+        var turn = await w.Window(3);
+        var request = await w.Say("Forge practice system design");
+        var arguments = $"{{\"utterance_id\":\"{request}\",\"mode\":\"RapidDrill\",\"topic\":\"SystemDesign\",\"forge\":{flag}}}";
+        using var doc = JsonDocument.Parse(await w.Tools.ExecuteAsync("core_practice_start", arguments, w.Session, new HashSet<Guid> { request },
+            default, request, forgeTurn: turn));
+        Assert.False(doc.RootElement.GetProperty("ok").GetBoolean(), doc.RootElement.ToString());
+        Assert.Equal((false, false, 0, 0, 0), await w.State());
+        Assert.False(turn.BoundaryRequested);
+        // Valid controls still route: true records the request, false (outside Forge) starts ordinary practice.
+        Assert.True((await w.Call("core_practice_start", Start(request, forge: true), request, turn)).GetProperty("ok").GetBoolean());
+        var other = await Build(root);
+        var plain = await other.Say("Practise system design.");
+        Assert.True((await other.Call("core_practice_start", Start(plain, forge: false), plain, await other.Window(3))).GetProperty("ok").GetBoolean());
+    }
+
+    // VCALL4: abandoning a window's boundary ends exactly the request that window recorded, never a newer one.
+    [Fact]
+    public async Task Abandoning_an_unacknowledged_request_ends_only_that_request()
+    {
+        using var root = Root();
+        var w = await Build(root);
+        var (turn, _) = await w.Request();
+        await w.Tools.AbandonForgeBoundaryAsync(w.Session, turn, default);
+        Assert.False(turn.BoundaryRequested);
+        Assert.Equal((false, false, 0, 0, 0), await w.State());
+        Assert.True(await w.Store.ReadAsync(s => s.ForgeEndedStarts.ContainsKey(w.Session)));
+
+        // A newer request made after this window's request is never cleared by the older window's abandonment.
+        var (older, _) = await w.Request(window: 5);
+        var newer = await w.Window(5);
+        var renewed = await w.Say("Forge practice databases");
+        Assert.True((await w.Call("core_practice_start", Start(renewed, forge: true), renewed, newer)).GetProperty("ok").GetBoolean());
+        var current = await w.Store.ReadAsync(s => s.ForgePendingStarts[w.Session].OperationId);
+        Assert.NotEqual(older.RequestedOperation, current);
+        await w.Tools.AbandonForgeBoundaryAsync(w.Session, older, default);
+        Assert.Equal(current, await w.Store.ReadAsync(s => s.ForgePendingStarts[w.Session].OperationId));
+    }
+
     [Fact]
     public async Task Ordinary_practice_is_unchanged_without_Forge_state()
     {

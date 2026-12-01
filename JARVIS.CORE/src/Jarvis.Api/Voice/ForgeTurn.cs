@@ -13,6 +13,10 @@ public sealed class ForgeTurn(AudioLease lease, long window, bool continuous, Gu
     public bool Continuous { get; } = continuous;
     public Guid ReservationId { get; } = reservationId;
     public bool BoundaryRequested { get; private set; }
-    public void RequestBoundary() => BoundaryRequested = true;
+    // The Forge request this window recorded, if any, so an unsuccessful acknowledgement ends exactly that request.
+    public Guid? RequestedOperation { get; private set; }
+    public void RequestBoundary(Guid? requestedOperation = null) { BoundaryRequested = true; RequestedOperation ??= requestedOperation; }
+    // VCALL4: an acknowledgement that didn't complete releases the boundary; the window continues as before.
+    public void ReleaseBoundary() { BoundaryRequested = false; RequestedOperation = null; }
     public Jarvis.Orchestrator.Forge.ForgeVoiceContext Context => new(Lease, Window, Continuous);
 }

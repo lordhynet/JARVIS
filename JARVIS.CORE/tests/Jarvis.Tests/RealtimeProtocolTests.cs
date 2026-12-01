@@ -109,6 +109,8 @@ public sealed partial class RealtimeProtocolTests
         public bool ToolScenario, CancelTool, Coaching, EmitAudio, ForgeStart;
         // Forge adversaries: an ordinary start in the same batch as the Forge request, and a tool call inside the acknowledgement.
         public bool SameBatchOrdinary, AckCallsTool;
+        // The terminal status of the acknowledgement (response 2): null means completed.
+        public string? AckStatus;
         // A Forge window whose user says stop: response 1 asks the question, response 2 calls core_practice_stop with the
         // captured stop, later responses are plain acknowledgements.
         public bool StopScenario;
@@ -202,7 +204,7 @@ public sealed partial class RealtimeProtocolTests
                             Queue(new
                             {
                                 type = "response.done",
-                                response = new { id = "response-" + responses, status = "completed", output = Array.Empty<object>(), usage = new { input_tokens = 10, output_tokens = 10 } }
+                                response = new { id = "response-" + responses, status = responses == 2 && AckStatus is { } ack ? ack : "completed", output = Array.Empty<object>(), usage = new { input_tokens = 10, output_tokens = 10 } }
                             }, responses == 4);
                             Idle.TrySetResult();
                         }

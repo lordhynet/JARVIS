@@ -103,6 +103,19 @@ public sealed partial class ForgePracticeStart(ICoreTransaction transaction, IFo
             return Task.FromResult(pending || bound);
         }, ct);
 
+    // VCALL4: the acknowledgement of a request didn't complete (cancelled, failed or incomplete), so the request is not carried
+    // forward. Ends exactly the request this window recorded, through the existing compare-and-clear invalidation, and never
+    // a newer request. Renewed current intent ("Forge practice" again) is needed to start.
+    public Task<bool> AbandonAsync(Guid sessionId, Guid operationId, CancellationToken ct = default) =>
+        transaction.ExecuteAsync(async writes =>
+        {
+            var s = writes.Runtime;
+            if (!s.ForgePendingStarts.TryGetValue(sessionId, out var pending) || pending.OperationId != operationId) return false;
+            if (s.ForgeRealtimeBindings.GetValueOrDefault(sessionId) is { } binding && binding.PendingOperationId == operationId)
+                return await ForgeRealtimeAdmission.InvalidateAsync(writes, binding);
+            return EndPending(s, sessionId);
+        }, ct);
+
     public sealed record StopOutcome(bool Pending, bool Bound, TrainingDrill? Cancelled);
 
     // VCALL2: a spoken stop from the live voice session. In ONE transaction it first proves current authority (the stop is the
