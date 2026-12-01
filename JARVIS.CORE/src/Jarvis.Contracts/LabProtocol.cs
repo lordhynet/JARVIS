@@ -10,4 +10,8 @@ public static class LabProtocol
     public const string Locked = "locked";
     // The Lab access check route (LabEndpoints maps it under its /api/lab/v1 prefix); shared with the Android Lab allowlist.
     public const string AccessRoute = "/api/lab/v1/access";
+    // The notebook collection route; a notebook is NotebooksRoute + "/{id}" and its canvas NotebooksRoute + "/{id}/canvas".
+    public const string NotebooksRoute = "/api/lab/v1/notebooks";
+    // The largest canvas the phone uploads: below its 1 MB response limit, so it can always read its own notebook back.
+    public const int DeviceCanvasChars = 900_000;
 }

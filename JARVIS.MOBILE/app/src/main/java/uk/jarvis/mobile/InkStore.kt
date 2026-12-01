@@ -36,6 +36,19 @@ internal object InkStore {
         return InkLog(File(dir(context), "$id.ink"), id, key())
     }
 
+    fun notebookId(context: Context): String? = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(NOTEBOOK, null)
+
+    // Sync state lives in the same private preferences as the notebook identity, so a wipe removes both.
+    fun readSync(context: Context): InkSyncState = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).let { p ->
+        InkSyncState(p.getString("syncIncarnation", null), p.getLong("syncRevision", 0), p.getInt("syncedOps", 0),
+            p.getString("pendingOperation", null), p.getInt("pendingOps", -1), p.getBoolean("deletedOnCore", false))
+    }
+
+    fun writeSync(context: Context, state: InkSyncState): Boolean = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        .putString("syncIncarnation", state.incarnation).putLong("syncRevision", state.revision).putInt("syncedOps", state.syncedOps)
+        .putString("pendingOperation", state.pendingOperation).putInt("pendingOps", state.pendingOps)
+        .putBoolean("deletedOnCore", state.deletedOnCore).commit()
+
     /** Deletes every local notebook file, the notebook identity and the key. Returns false if anything couldn't be removed. */
     fun wipe(context: Context): Boolean {
         val files = dir(context).let { !it.exists() || it.deleteRecursively() }

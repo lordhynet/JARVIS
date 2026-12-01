@@ -4,10 +4,21 @@ import uk.jarvis.mobile.contracts.CoreLabProtocol
 
 /**
  * Lab mode's own Core surface (ADR 0041/0042). Separate from the audio companion allowlist: Lab mode reaches only Lab
- * routes, and audio-only mode never reaches them. This slice allows only the access check; notebook routes come later.
+ * routes, and audio-only mode never reaches them. Allowed: the access check, creating a notebook, reading one notebook and
+ * saving its canvas. Listing and deleting notebooks aren't reachable from the phone.
  */
 internal object LabRoutes {
-    fun allowed(path: String, method: String): Boolean = method == "GET" && path == CoreLabProtocol.ACCESS
+    private const val ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    private val notebook = Regex("^" + Regex.escape(CoreLabProtocol.NOTEBOOKS) + "/$ID$")
+    private val canvas = Regex("^" + Regex.escape(CoreLabProtocol.NOTEBOOKS) + "/$ID/canvas$")
+    fun allowed(path: String, method: String): Boolean = when (method) {
+        "GET" -> path == CoreLabProtocol.ACCESS || notebook.matches(path)
+        "POST" -> path == CoreLabProtocol.NOTEBOOKS
+        "PUT" -> canvas.matches(path)
+        else -> false
+    }
+    fun notebook(id: String) = "${CoreLabProtocol.NOTEBOOKS}/$id"
+    fun canvas(id: String) = "${CoreLabProtocol.NOTEBOOKS}/$id/canvas"
 
     /** The device's current lock state, reported on every Lab request. Core refuses anything but an explicit "unlocked". */
     fun lockReport(keyguardLocked: Boolean): String = if (keyguardLocked) CoreLabProtocol.LOCKED else CoreLabProtocol.UNLOCKED

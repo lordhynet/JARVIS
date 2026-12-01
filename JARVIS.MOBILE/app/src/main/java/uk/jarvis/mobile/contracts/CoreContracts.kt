@@ -26,6 +26,8 @@ internal object CoreRecordingProtocol {
 
 internal object CoreLabProtocol {
     const val ACCESS = "/api/lab/v1/access"
+    const val NOTEBOOKS = "/api/lab/v1/notebooks"
+    const val DEVICE_CANVAS_CHARS = 900000
     const val DEVICE_LOCK = "X-Jarvis-Device-Lock"
     const val UNLOCKED = "unlocked"
     const val LOCKED = "locked"

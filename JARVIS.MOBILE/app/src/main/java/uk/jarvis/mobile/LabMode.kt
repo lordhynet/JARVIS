@@ -42,7 +42,7 @@ fun LabPanel(status: LabStatus?, voiceActive: Boolean, retry: () -> Unit, ink: I
         Text("Engineering Lab", color = JarvisColors.Text, fontSize = 22.sp)
         if (status == LabStatus.Granted) {
             LaunchedEffect(Unit) { openInk() }
-            InkCanvas(ink.strokes, onStroke, onUndo, onClear, ink.notice)
+            InkCanvas(ink.strokes, onStroke, onUndo, onClear, ink.notice, ink.sync)
         } else {
             val (message, color) = when (status) {
                 null, LabStatus.Checking -> "Checking Lab access with Core…" to JarvisColors.Muted

@@ -52,7 +52,7 @@ class StrokeBuilder(private val widthDp: Float, private val argb: Int) {
 
 /** The owner's pen canvas (slice 4a): touch or S Pen, saved on this phone only. Undo and Clear are tombstone operations. */
 @Composable
-fun InkCanvas(strokes: List<InkStroke>, onStroke: (InkStroke) -> Unit, onUndo: () -> Unit, onClear: () -> Unit, notice: String?) {
+fun InkCanvas(strokes: List<InkStroke>, onStroke: (InkStroke) -> Unit, onUndo: () -> Unit, onClear: () -> Unit, notice: String?, sync: String? = null) {
     val density = LocalDensity.current.density
     val live = remember { mutableStateListOf<InkPoint>() }
     val ink = JarvisColors.Mint
@@ -88,7 +88,7 @@ fun InkCanvas(strokes: List<InkStroke>, onStroke: (InkStroke) -> Unit, onUndo: (
             if (live.isNotEmpty()) drawInk(live, ink, 3f, density)
         }
         if (notice != null) Text(notice, color = JarvisColors.Amber, fontSize = 13.sp)
-        Text("Saved on this phone only for now. Syncing with Core comes next.", color = JarvisColors.Muted, fontSize = 13.sp)
+        Text(sync ?: "Saved on this phone. It syncs with Core while Lab access is on.", color = JarvisColors.Muted, fontSize = 13.sp)
     }
 }
 

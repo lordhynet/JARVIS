@@ -34,6 +34,9 @@ class InkDocument {
     private val ended = HashSet<String>()
     val visible: List<InkStroke> get() = strokes.values.filter { it.id !in ended }
     val strokeCount: Int get() = strokes.size
+    val removedIds: Set<String> get() = ended.toSet()
+    fun knows(id: String): Boolean = id in strokes
+    fun copy(): InkDocument = InkDocument().also { d -> d.strokes.putAll(strokes); d.ended.addAll(ended) }
 
     /** Validates before changing anything; a rejected operation leaves the document as it was. */
     fun apply(op: InkOp) {
@@ -103,7 +106,7 @@ object InkCodec {
 }
 
 /** What the Lab screen shows of the local notebook. */
-data class InkView(val strokes: List<InkStroke> = emptyList(), val notice: String? = null, val loaded: Boolean = false)
+data class InkView(val strokes: List<InkStroke> = emptyList(), val notice: String? = null, val loaded: Boolean = false, val sync: String? = null)
 
 internal object InkViewPolicy {
     fun notice(recovery: InkLog.Recovery): String? = when (recovery) {

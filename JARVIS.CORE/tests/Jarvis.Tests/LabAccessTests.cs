@@ -162,6 +162,13 @@ public sealed class LabAccessTests
         var routes = host.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>().Select(e => "/" + e.RoutePattern.RawText!.TrimStart('/'));
         Assert.Contains(LabProtocol.AccessRoute, routes);
         Assert.Equal(LabEndpoints.Prefix + "/access", LabProtocol.AccessRoute);
+        // The notebook routes the phone syncs with are exactly the ones Core serves.
+        Assert.Contains(LabProtocol.NotebooksRoute, routes);
+        Assert.Contains(LabProtocol.NotebooksRoute + "/{id:guid}", routes);
+        Assert.Contains(LabProtocol.NotebooksRoute + "/{id:guid}/canvas", routes);
+        Assert.Equal(LabEndpoints.Prefix + "/notebooks", LabProtocol.NotebooksRoute);
+        // The phone's upload limit fits Core's canvas limit.
+        Assert.True(LabProtocol.DeviceCanvasChars < Jarvis.Orchestrator.Lab.LabNotebookService.MaximumCanvasChars);
     }
     // LAB-15 and ADR 0042: every Lab route requires LabDevice, and no pilot, student or research route exists.
     [Fact]

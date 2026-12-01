@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.google.gson.JsonObject
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.withLock
 import uk.jarvis.mobile.contracts.*
 import java.util.UUID
 import java.net.URI
@@ -72,8 +73,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     val loaded = log.load()
                     val document = InkDocument()
                     loaded.ops.forEach { op -> runCatching { document.apply(op) } }
-                    inkLog = log; inkDocument = document
+                    inkLog = log; inkDocument = document; inkOps = loaded.ops.size
                     inkState.value = InkView(document.visible, InkViewPolicy.notice(loaded.recovery), loaded = true)
+                    scheduleInkSync()
                 } catch (error: Exception) {
                     inkState.value = InkView(notice = "The Lab notebook couldn't be opened on this phone.", loaded = false)
                 }
@@ -94,17 +96,118 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 val log = inkLog ?: return@launch
                 if (generation != inkGeneration) return@launch
                 var notice: String? = null
-                for (op in ops) {
-                    try { inkDocument.apply(op) } catch (error: IllegalArgumentException) { notice = error.message; break }
-                    try { log.append(op) } catch (error: Exception) {
-                        // The document changed but the save failed: reload from what is actually on storage.
-                        inkDocument = InkDocument().also { d -> log.load().ops.forEach { runCatching { d.apply(it) } } }
-                        notice = "That stroke couldn't be saved on this phone."; break
-                    }
-                }
-                inkState.value = InkView(inkDocument.visible, notice, loaded = true)
+                notice = appendInk(log, ops)
+                inkState.value = inkState.value.copy(strokes = inkDocument.visible, notice = notice, loaded = true)
+            }
+            scheduleInkSync()
+        }
+    }
+
+    /** Under inkLock: validate each operation, append and sync it to storage. Returns a notice if one was refused or not saved. */
+    private fun appendInk(log: InkLog, ops: List<InkOp>): String? {
+        for (op in ops) {
+            try { inkDocument.apply(op) } catch (error: IllegalArgumentException) { return error.message }
+            try { log.append(op); inkOps++ } catch (error: Exception) {
+                // The document changed but the save failed: reload from what is actually on storage.
+                val stored = log.load().ops
+                inkDocument = InkDocument().also { d -> stored.forEach { runCatching { d.apply(it) } } }; inkOps = stored.size
+                return "That stroke couldn't be saved on this phone."
             }
         }
+        return null
+    }
+
+    // Lab ink sync (slice 4b): one sync at a time, started shortly after drawing stops, only while Lab access is granted and the
+    // phone is unlocked. Every local write re-checks the wipe generation, so revocation can't be undone by a late response.
+    private var inkOps = 0
+    private val inkSyncLock = kotlinx.coroutines.sync.Mutex()
+    private var inkSyncJob: Job? = null
+
+    private fun scheduleInkSync() {
+        if (inkSyncJob?.isActive == true) return
+        inkSyncJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(1_500)
+            inkSyncLock.withLock { repeat(3) { if (!syncInkOnce()) return@withLock } }
+        }
+    }
+
+    private fun persistInkSync(generation: Int, state: InkSyncState): Boolean = synchronized(inkLock) {
+        generation == inkGeneration && InkStore.writeSync(getApplication(), state)
+    }
+
+    private fun inkSyncNotice(generation: Int, message: String?) = synchronized(inkLock) {
+        if (generation == inkGeneration) inkState.value = inkState.value.copy(sync = message)
+    }
+
+    /** One sync pass. Returns true when another pass may be needed (new strokes arrived or Core's copy was merged). */
+    private suspend fun syncInkOnce(): Boolean {
+        val client = api ?: return false
+        if (state.value.lab != LabStatus.Granted || locked()) return false
+        val app = getApplication<Application>()
+        val (generation, canvas, ops, id) = synchronized(inkLock) {
+            if (inkLog == null) return false
+            InkSyncSnapshot(inkGeneration, InkSync.encode(InkSync.snapshot(inkDocument)), inkOps, InkStore.notebookId(app))
+        }
+        id ?: return false
+        val sync = InkStore.readSync(app)
+        if (sync.deletedOnCore) { inkSyncNotice(generation, "This notebook was deleted on Core. New strokes stay on this phone only."); return false }
+        if (!InkSyncPolicy.needsSync(sync, ops)) { inkSyncNotice(generation, if (sync.incarnation != null) "Synced with Core." else null); return false }
+        if (canvas == null) { inkSyncNotice(generation, "This notebook is too large to sync. It's saved on this phone."); return false }
+        val (operation, pending) = InkSyncPolicy.operationFor(sync, ops) { UUID.randomUUID().toString() }
+        if (!persistInkSync(generation, pending)) return false   // the operation ID is stored before it is sent
+        try {
+            val result = if (sync.incarnation == null) client.labCreateNotebook(locked(), LabCreateBody(operation, id, "Lab notebook", canvas))
+                else client.labSaveCanvas(locked(), id, LabSaveBody(operation, sync.incarnation, sync.revision, canvas))
+            persistInkSync(generation, pending.copy(incarnation = result.incarnation, revision = result.revision, syncedOps = ops,
+                pendingOperation = null, pendingOps = -1))
+            inkSyncNotice(generation, "Synced with Core.")
+            return synchronized(inkLock) { inkOps != ops }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            if (revoked(error)) { revoke(client, CompanionAccessPolicy.eraseLegacyFor(error)); return false }
+            val status = (error as? CoreHttpException)?.status
+            if (status == 410) {
+                persistInkSync(generation, pending.copy(deletedOnCore = true))
+                inkSyncNotice(generation, "This notebook was deleted on Core. New strokes stay on this phone only.")
+                return false
+            }
+            if (status == 409) return mergeFromCore(client, generation, id, sync)
+            inkSyncNotice(generation, "Not synced yet. Strokes are saved on this phone and will sync when Core can be reached.")
+            return false
+        }
+    }
+
+    /** Core's copy moved on (or already exists): read it, merge by stroke ID into the local log, then sync again. */
+    private suspend fun mergeFromCore(client: CoreApi, generation: Int, id: String, sync: InkSyncState): Boolean {
+        val server = try { client.labNotebook(locked(), id) } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            if (revoked(error)) revoke(client, CompanionAccessPolicy.eraseLegacyFor(error))
+            else inkSyncNotice(generation, "Not synced yet. Strokes are saved on this phone.")
+            return false
+        }
+        if (sync.incarnation != null && server.incarnation != sync.incarnation) {
+            // A different notebook now has this ID on Core (the old one was deleted): never write into it.
+            persistInkSync(generation, sync.copy(deletedOnCore = true))
+            inkSyncNotice(generation, "This notebook was deleted on Core. New strokes stay on this phone only.")
+            return false
+        }
+        if (sync.incarnation != null && server.revision == sync.revision) {
+            inkSyncNotice(generation, "Core refused this sync. Strokes are saved on this phone."); return false
+        }
+        val merged = try { InkSync.decode(server.canvas) } catch (error: IllegalArgumentException) {
+            inkSyncNotice(generation, error.message); return false
+        }
+        synchronized(inkLock) {
+            val log = inkLog ?: return false
+            if (generation != inkGeneration) return false
+            val ops = try { InkSync.merge(inkDocument, merged) } catch (error: IllegalArgumentException) {
+                inkState.value = inkState.value.copy(sync = "Core's copy of this notebook couldn't be merged."); return false
+            }
+            val notice = appendInk(log, ops)
+            if (!InkStore.writeSync(getApplication(), sync.copy(incarnation = server.incarnation, revision = server.revision))) return false
+            inkState.value = inkState.value.copy(strokes = inkDocument.visible, notice = notice)
+        }
+        return true
     }
 
     /** Deletes the local notebook, its identity and key (revocation, Core erasure, disconnect). */
@@ -127,6 +230,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     LabModePolicy.statusFor(error, revoked(error)) ?: run { revoke(client, CompanionAccessPolicy.eraseLegacyFor(error)); return@launch }
                 }
             if (api === client) mutable.update { it.copy(lab = status) }
+            if (api === client && status == LabStatus.Granted && inkState.value.loaded) scheduleInkSync()
         }
     }
     fun sendHandoff(target: CompanionHandoffTarget) = work { client ->
