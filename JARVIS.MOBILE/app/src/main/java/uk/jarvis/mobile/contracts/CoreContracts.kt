@@ -26,6 +26,9 @@ internal object CoreRecordingProtocol {
 
 internal object CoreLabProtocol {
     const val ACCESS = "/api/lab/v1/access"
+    const val REFUSAL_FIELD = "labRefusal"
+    const val REFUSAL_LOCKED = "locked"
+    const val REFUSAL_NOT_GRANTED = "not_granted"
     const val DEVICE_LOCK = "X-Jarvis-Device-Lock"
     const val UNLOCKED = "unlocked"
     const val LOCKED = "locked"

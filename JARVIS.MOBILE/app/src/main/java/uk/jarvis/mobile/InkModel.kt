@@ -1,0 +1,122 @@
+package uk.jarvis.mobile
+
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.util.UUID
+
+/**
+ * Lab ink as delta operations (Phase 0 v1.2 supplement §2a and §7): every stroke has a client-generated immutable ID and
+ * belongs to a layer; an edit is either "add stroke" or "tombstone stroke ID", never an in-place change. Only the owner layer
+ * exists in this slice. Points are in dp, so a notebook looks the same at any screen density.
+ */
+enum class InkLayer(val code: Int) { Owner(0) }
+
+data class InkPoint(val x: Float, val y: Float, val pressure: Float, val millis: Int)
+
+data class InkStroke(val id: String, val layer: InkLayer, val widthDp: Float, val argb: Int, val points: List<InkPoint>)
+
+sealed interface InkOp {
+    data class Add(val stroke: InkStroke) : InkOp
+    data class Tombstone(val strokeId: String, val layer: InkLayer) : InkOp
+}
+
+object InkLimits {
+    const val MAX_POINTS = 4_000
+    const val MAX_STROKES = 10_000
+    const val MAX_OP_BYTES = 80_000
+}
+
+/** The visible notebook: strokes added and not tombstoned, in the order they were drawn. */
+class InkDocument {
+    private val strokes = LinkedHashMap<String, InkStroke>()
+    private val ended = HashSet<String>()
+    val visible: List<InkStroke> get() = strokes.values.filter { it.id !in ended }
+    val strokeCount: Int get() = strokes.size
+
+    /** Validates before changing anything; a rejected operation leaves the document as it was. */
+    fun apply(op: InkOp) {
+        when (op) {
+            is InkOp.Add -> {
+                val stroke = op.stroke
+                require(stroke.id !in strokes) { "Stroke IDs are immutable and unique." }
+                require(strokes.size < InkLimits.MAX_STROKES) { "This notebook is full." }
+                require(stroke.points.size in 1..InkLimits.MAX_POINTS) { "A stroke needs between 1 and ${InkLimits.MAX_POINTS} points." }
+                require(stroke.widthDp > 0f && stroke.widthDp <= 64f && stroke.points.all { it.x.isFinite() && it.y.isFinite() && it.pressure in 0f..1f })
+                strokes[stroke.id] = stroke
+            }
+            is InkOp.Tombstone -> {
+                val target = strokes[op.strokeId]
+                require(target != null && target.layer == op.layer && op.strokeId !in ended) { "Only a visible stroke of that layer can be removed." }
+                ended += op.strokeId
+            }
+        }
+    }
+
+    /** Undo removes the newest visible owner stroke, as a tombstone operation (nothing is rewritten). */
+    /** Takes back an operation that was just applied but couldn't be saved (INK3-LOAD). Only for the most recent apply. */
+    internal fun revert(op: InkOp) {
+        when (op) {
+            is InkOp.Add -> strokes.remove(op.stroke.id)
+            is InkOp.Tombstone -> ended.remove(op.strokeId)
+        }
+    }
+
+    fun undo(): InkOp? = visible.lastOrNull { it.layer == InkLayer.Owner }?.let { InkOp.Tombstone(it.id, it.layer) }
+    fun clear(): List<InkOp> = visible.filter { it.layer == InkLayer.Owner }.map { InkOp.Tombstone(it.id, it.layer) }
+
+    companion object {
+        fun newStrokeId(): String = UUID.randomUUID().toString()
+    }
+}
+
+/** Compact, versioned plaintext encoding of one operation, before it is sealed. */
+object InkCodec {
+    private const val VERSION = 1
+    fun encode(op: InkOp): ByteArray {
+        val bytes = ByteArrayOutputStream()
+        DataOutputStream(bytes).use { out ->
+            out.writeByte(VERSION)
+            when (op) {
+                is InkOp.Add -> {
+                    out.writeByte(1); out.writeUTF(op.stroke.id); out.writeByte(op.stroke.layer.code)
+                    out.writeFloat(op.stroke.widthDp); out.writeInt(op.stroke.argb); out.writeInt(op.stroke.points.size)
+                    for (p in op.stroke.points) { out.writeFloat(p.x); out.writeFloat(p.y); out.writeFloat(p.pressure); out.writeInt(p.millis) }
+                }
+                is InkOp.Tombstone -> { out.writeByte(2); out.writeUTF(op.strokeId); out.writeByte(op.layer.code) }
+            }
+        }
+        return bytes.toByteArray().also { require(it.size <= InkLimits.MAX_OP_BYTES) { "Stroke too large." } }
+    }
+
+    fun decode(bytes: ByteArray): InkOp {
+        require(bytes.size <= InkLimits.MAX_OP_BYTES)
+        DataInputStream(ByteArrayInputStream(bytes)).use { input ->
+            require(input.readUnsignedByte() == VERSION) { "Unknown ink version." }
+            return when (input.readUnsignedByte()) {
+                1 -> {
+                    val id = input.readUTF(); val layer = layer(input.readUnsignedByte())
+                    val width = input.readFloat(); val argb = input.readInt(); val count = input.readInt()
+                    require(count in 1..InkLimits.MAX_POINTS)
+                    InkOp.Add(InkStroke(id, layer, width, argb, List(count) { InkPoint(input.readFloat(), input.readFloat(), input.readFloat(), input.readInt()) }))
+                }
+                2 -> InkOp.Tombstone(input.readUTF(), layer(input.readUnsignedByte()))
+                else -> throw IllegalArgumentException("Unknown ink operation.")
+            }.also { require(input.available() == 0) { "Trailing bytes in an ink operation." } }
+        }
+    }
+
+    private fun layer(code: Int) = InkLayer.entries.firstOrNull { it.code == code } ?: throw IllegalArgumentException("Unknown ink layer.")
+}
+
+/** What the Lab screen shows of the local notebook. */
+data class InkView(val strokes: List<InkStroke> = emptyList(), val notice: String? = null, val loaded: Boolean = false, val readOnly: Boolean = false)
+
+internal object InkViewPolicy {
+    fun notice(recovery: InkLog.Recovery): String? = when (recovery) {
+        InkLog.Recovery.Clean -> null
+        is InkLog.Recovery.TornTailRemoved -> "The last stroke wasn't finished saving before the app closed, so it was removed."
+        is InkLog.Recovery.Damaged -> "Part of this notebook couldn't be read. Strokes after that point aren't shown."
+    }
+}
