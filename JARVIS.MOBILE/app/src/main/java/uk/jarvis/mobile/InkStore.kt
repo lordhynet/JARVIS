@@ -37,8 +37,7 @@ internal object InkStore {
 
     /** Opens the notebook for [scope], wiping first if it belongs to another or unknown scope or an earlier wipe is unfinished. */
     fun open(context: Context, scope: String): InkLog {
-        val guard = context.getSharedPreferences(GUARD, Context.MODE_PRIVATE)
-        check(!guard.getBoolean("cleanupPending", false) || wipe(context)) { "The Lab notebook cleanup hasn't finished." }
+        check(!cleanup(context).mustCleanFirst() || wipe(context)) { "The Lab notebook cleanup hasn't finished." }
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val hasData = dir(context).listFiles()?.isNotEmpty() == true || prefs.getString(NOTEBOOK, null) != null
         if (InkScopePolicy.mustWipe(prefs.getString(SCOPE, null), scope, hasData)) check(wipe(context)) { "The Lab notebook cleanup hasn't finished." }
@@ -61,20 +60,24 @@ internal object InkStore {
     }
 
     /** Deletes every local notebook file, the notebook identity and the key. Returns false if anything couldn't be removed. */
-    fun wipe(context: Context): Boolean {
-        val guard = context.getSharedPreferences(GUARD, Context.MODE_PRIVATE)
-        // INK1: the marker is a durable boundary. Cleanup counts as complete only when the marker was durably set, everything was
-        // removed and the marker was durably cleared; otherwise it reports failure and callers keep the Lab blocked.
-        val guardSet = guard.edit().putBoolean("cleanupPending", true).commit()
-        return InkCleanup.complete(
-            guardSet = guardSet,
-            removed = {
-                val files = dir(context).let { !it.exists() || it.deleteRecursively() }
-                val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().commit()
-                val keyGone = runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(KEY_ALIAS) }.isSuccess
-                files && prefs && keyGone
-            },
-            guardCleared = { guard.edit().clear().commit() })
+    fun wipe(context: Context): Boolean = cleanup(context).wipe {
+        val files = dir(context).let { !it.exists() || it.deleteRecursively() }
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().commit()
+        val keyGone = runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(KEY_ALIAS) }.isSuccess
+        files && prefs && keyGone
+    }
+
+    // INK1-R3: one cleanup guard per process, shared by every caller (open's own wipes included). It remembers an unfinished
+    // cleanup in memory as well as in the durable marker, because a failed marker clear can drop the in-memory preference value
+    // while the file on disk still says "pending".
+    @Volatile private var guard: InkCleanupGuard? = null
+    private fun cleanup(context: Context): InkCleanupGuard = guard ?: synchronized(this) {
+        guard ?: context.getSharedPreferences(GUARD, Context.MODE_PRIVATE).let { prefs ->
+            InkCleanupGuard(
+                readDurable = { prefs.getBoolean("cleanupPending", false) },
+                setDurable = { prefs.edit().putBoolean("cleanupPending", true).commit() },
+                clearDurable = { prefs.edit().clear().commit() })
+        }.also { guard = it }
     }
 }
 
@@ -93,5 +96,23 @@ internal object InkCleanup {
     fun complete(guardSet: Boolean, removed: () -> Boolean, guardCleared: () -> Boolean): Boolean {
         val done = removed()
         return guardSet && done && guardCleared()
+    }
+}
+
+/**
+ * INK1-R3: the cleanup state machine. A cleanup is pending from the moment it starts until it fully completes (marker durably set,
+ * everything removed, marker durably cleared). While pending, in memory or on disk, nothing may open without retrying it first.
+ */
+internal class InkCleanupGuard(
+    private val readDurable: () -> Boolean, private val setDurable: () -> Boolean, private val clearDurable: () -> Boolean) {
+    @Volatile private var pending = false
+
+    fun mustCleanFirst(): Boolean = pending || readDurable()
+
+    fun wipe(removed: () -> Boolean): Boolean {
+        pending = true
+        val done = InkCleanup.complete(guardSet = setDurable(), removed = removed, guardCleared = clearDurable)
+        if (done) pending = false
+        return done
     }
 }

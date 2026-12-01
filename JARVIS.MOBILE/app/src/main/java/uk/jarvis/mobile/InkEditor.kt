@@ -50,7 +50,13 @@ class InkEditor(val log: InkLog, loaded: InkLog.Loaded) {
             try { document.apply(op) } catch (error: IllegalArgumentException) { return error.message }
             try { log.append(op); operations++ } catch (error: Exception) {
                 // The save failed: show only what is actually on storage, and stop if storage turns out to be damaged (INK3).
-                adopt(log.load())
+                val stored = try { log.load() } catch (reload: Exception) { null }
+                if (stored == null) {
+                    // INK3-LOAD: storage can't even be read back. Take back exactly the unsaved operation, stop editing and say so.
+                    document.revert(op); readOnly = true; openNotice = UNREADABLE
+                    return UNREADABLE
+                }
+                adopt(stored)
                 return if (readOnly) DAMAGED else "That change couldn't be saved on this phone."
             }
         }
@@ -59,5 +65,6 @@ class InkEditor(val log: InkLog, loaded: InkLog.Loaded) {
 
     companion object {
         const val DAMAGED = "Part of this notebook couldn't be read, so it's read-only. Start a new notebook to keep drawing; the damaged one is kept aside."
+        const val UNREADABLE = "This notebook couldn't be read back from this phone's storage, so it's read-only for now. Close and reopen the Lab to try again."
     }
 }

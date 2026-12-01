@@ -146,4 +146,66 @@ class InkEditorTest {
         assertEquals(LabStatus.Granted, LabModePolicy.published(LabStatus.Granted, lockedNow = false))
         assertEquals(LabStatus.NotGranted, LabModePolicy.published(LabStatus.NotGranted, lockedNow = true))
     }
+
+    /** Android preferences as seen in the failure the review describes: a failed commit still changes the in-memory value. */
+    private class Prefs(var durable: Boolean) {
+        var live = durable
+        var failNextClear = false
+        val guard get() = InkCleanupGuard(
+            readDurable = { live },
+            setDurable = { live = true; durable = true; true },
+            clearDurable = { live = false; if (failNextClear) { failNextClear = false; false } else { durable = false; true } })
+    }
+
+    // INK1-R3: a failed marker clear (in memory cleared, disk still pending) keeps the cleanup pending in this process, so nothing
+    // opens until a retry fully succeeds, and a restart never finds acknowledged work to erase.
+    @Test
+    fun aFailedMarkerClearKeepsTheCleanupPendingInThisProcess() {
+        for (startPending in listOf(true, false)) {   // after a restart with the marker on disk, or a fresh scope-switch wipe
+            val prefs = Prefs(durable = startPending)
+            val guard = prefs.guard
+            prefs.failNextClear = true
+            var removals = 0
+            assertFalse(guard.wipe { removals++; true })
+            assertFalse(prefs.live)                      // the in-memory preference says "done"...
+            assertTrue(prefs.durable)                    // ...the file on disk still says "pending"...
+            assertTrue(guard.mustCleanFirst())           // ...and the guard still refuses to open
+            assertTrue(guard.wipe { removals++; true })  // the retry completes
+            assertFalse(guard.mustCleanFirst())
+            assertFalse(prefs.durable)                   // so a restart has nothing pending to erase
+            assertEquals(2, removals)
+        }
+        assertTrue(Prefs(durable = true).guard.mustCleanFirst())     // restart with a pending marker: clean first
+        assertFalse(Prefs(durable = false).guard.mustCleanFirst())
+    }
+
+    // INK3-LOAD: when the save and the read-back both fail, nothing crashes and the unsaved change isn't shown.
+    @Test
+    fun aFailedSaveThatCantBeReadBackRevertsTheChangeAndStopsEditing() {
+        val unreadable = object : InkLog(folder.root.resolve("u.ink"), "notebook-1", key, "scope-a") {
+            var broken = false
+            override fun append(op: InkOp) { if (broken) throw java.io.IOException("ENOSPC"); super.append(op) }
+            override fun load(): Loaded = if (broken) throw java.io.UncheckedIOException(java.io.IOException("EROFS on truncate")) else super.load()
+        }
+        val editor = editor(unreadable)
+        assertNull(editor.execute(InkEditor.Command.Add(stroke("kept"))))
+        unreadable.broken = true
+        assertEquals(InkEditor.UNREADABLE, editor.execute(InkEditor.Command.Add(stroke("unsaved"))))
+        assertTrue(editor.readOnly)
+        assertEquals(listOf("kept"), editor.document.visible.map { it.id })
+        assertEquals(1, editor.operations)
+        unreadable.broken = false
+        assertNotNull(editor.execute(InkEditor.Command.Undo))   // still read-only: nothing acknowledged after the failure
+        // A tombstone that can't be saved or read back is taken back too.
+        val second = object : InkLog(folder.root.resolve("u2.ink"), "notebook-1", key, "scope-a") {
+            var broken = false
+            override fun append(op: InkOp) { if (broken) throw java.io.IOException("ENOSPC"); super.append(op) }
+            override fun load(): Loaded = if (broken) throw java.io.IOException("EROFS") else super.load()
+        }
+        val other = editor(second)
+        assertNull(other.execute(InkEditor.Command.Add(stroke("x"))))
+        second.broken = true
+        assertEquals(InkEditor.UNREADABLE, other.execute(InkEditor.Command.Undo))
+        assertEquals(listOf("x"), other.document.visible.map { it.id })
+    }
 }

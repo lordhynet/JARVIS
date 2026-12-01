@@ -55,6 +55,14 @@ class InkDocument {
     }
 
     /** Undo removes the newest visible owner stroke, as a tombstone operation (nothing is rewritten). */
+    /** Takes back an operation that was just applied but couldn't be saved (INK3-LOAD). Only for the most recent apply. */
+    internal fun revert(op: InkOp) {
+        when (op) {
+            is InkOp.Add -> strokes.remove(op.stroke.id)
+            is InkOp.Tombstone -> ended.remove(op.strokeId)
+        }
+    }
+
     fun undo(): InkOp? = visible.lastOrNull { it.layer == InkLayer.Owner }?.let { InkOp.Tombstone(it.id, it.layer) }
     fun clear(): List<InkOp> = visible.filter { it.layer == InkLayer.Owner }.map { InkOp.Tombstone(it.id, it.layer) }
 
