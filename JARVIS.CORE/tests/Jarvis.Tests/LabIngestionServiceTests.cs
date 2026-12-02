@@ -109,6 +109,10 @@ public sealed class LabIngestionServiceTests
         await Approve(lab);
         Assert.Equal(400, await Status(() => lab.Ingestion.FetchAsync(Owner, Guid.NewGuid(), Book, "https://sre.google/workbook/x/")));
         Assert.Equal(400, await Status(() => lab.Ingestion.FetchAsync(Owner, Guid.NewGuid(), Book, "not a url")));
+        // ING2: addresses the fetcher itself would refuse are bad requests here, with nothing recorded.
+        foreach (var bad in new[] { Chapter + "#intro", " " + Chapter, "https://user@sre.google/sre-book/postmortem-culture/",
+                     "https://@sre.google/sre-book/postmortem-culture/", "http://sre.google/sre-book/postmortem-culture/", "https://evil.example.com/sre-book/x/" })
+            Assert.Equal(400, await Status(() => lab.Ingestion.FetchAsync(Owner, Guid.NewGuid(), Book, bad)));
         Assert.Equal(400, await Status(() => lab.Ingestion.FetchAsync(Owner, Guid.Empty, Book, Chapter)));
         Assert.Empty(lab.Transport.Requests);
         Assert.Null((await lab.Export()).LabIngestionRequests);                                          // refused requests leave no record
@@ -197,6 +201,37 @@ public sealed class LabIngestionServiceTests
             await Assert.ThrowsAsync<DomainException>(() => lab.Ingestion.FetchAsync(Owner, Guid.NewGuid(), Book, Chapter));
         var export = await lab.Export();
         Assert.Null(export.LabSourceVersions); Assert.Null(export.LabIngestionRequests);
+    }
+
+    // ING1: the request fences itself to the epoch it started in, even when the caller set none: an erase AND reopen during the
+    // fetch still writes nothing into the new epoch.
+    [Fact]
+    public async Task An_erase_and_reopen_during_the_fetch_writes_nothing_even_without_a_caller_epoch()
+    {
+        using var lab = Build(); await Approve(lab);
+        var privacy = lab.Host.Services.GetRequiredService<IPrivacyStore>(); var before = await privacy.StatusAsync();
+        lab.Transport.OnRequest = async address =>
+        {
+            if (address != Chapter) return;
+            var erased = await privacy.EraseAsync(new(Guid.NewGuid(), before.Revision, PrivacyData.ErasePhrase), new string('a', 64), DateTimeOffset.UtcNow);
+            await privacy.ReopenAsync(new(erased.Revision, PrivacyData.ReopenPhrase), new string('b', 64));
+        };
+        Assert.Null(PrivacyContext.Epoch);                                                               // no outer fence
+        Assert.Equal(409, await Status(() => lab.Ingestion.FetchAsync(Owner, Guid.NewGuid(), Book, Chapter)));
+        Assert.Null(PrivacyContext.Epoch);                                                               // and none left behind
+        var export = await lab.Export();
+        Assert.Null(export.LabSourceVersions); Assert.Null(export.LabIngestionRequests);
+    }
+
+    // The excerpt never ends on half a character (a lone UTF-16 high surrogate).
+    [Fact]
+    public async Task An_excerpt_never_splits_a_character()
+    {
+        var text = new string('a', LabIngestionService.ExcerptChars - 1) + "😀 and more text after the emoji";
+        using var lab = Build(new() { [Chapter] = Html($"<p>{text}</p>") });
+        await Approve(lab, SourceOperation.Link | SourceOperation.Excerpt);
+        Assert.Equal(LabIngestionState.Stored, (await lab.Ingestion.FetchAsync(Owner, Guid.NewGuid(), Book, Chapter)).State);
+        Assert.Equal(LabIngestionService.ExcerptChars - 1L, Assert.Single((await lab.Export()).LabSourceVersions!).TextBytes);   // the emoji is left out whole
     }
 
     [Fact]

@@ -41,6 +41,9 @@ public sealed class LabIngestionService(ICoreTransaction transaction, IPrivacyRe
         Guard.Require(Uri.TryCreate(url, UriKind.Absolute, out var requested) && url.Length <= MaximumUrl, 400, "The address must be an absolute address.");
         var status = await privacy.StatusAsync(ct);
         var epoch = PrivacyContext.Epoch ?? status.Epoch;
+        // ING1: this request is fenced to the data epoch it started in, even when the caller set none, so an erase and reopen
+        // during the fetch makes the second transaction refuse instead of writing into the new epoch.
+        using var fence = PrivacyContext.Enter(epoch);
 
         // 1. Before: decide on the current registry and record the request, then commit before any network use.
         var start = await transaction.ExecuteAsync(async writes =>
@@ -56,7 +59,11 @@ public sealed class LabIngestionService(ICoreTransaction transaction, IPrivacyRe
             Guard.Require(record is not null, 404, "There's no source with that key.");
             var terms = await writes.ReadCurrentLabSourceTermsAsync(OwnerScope, sourceKey);
             var entry = LabSourceService.EntryOf(record!, terms);
-            Guard.Require(IngestionPipeline.Within(entry.Root, requested!), 400, "That address isn't inside this source's registered root.");
+            // ING2: the fetcher's own address rules (scheme, user info, fragment, host form, origin) apply here, so a malformed address
+            // is a 400 with nothing written rather than a recorded refusal.
+            try { requested = IngestionDestination.RequireApproved(url, [new ApprovedOrigin(entry.Root.IdnHost.ToLowerInvariant(), entry.Root.Port, true)]); }
+            catch (FetchRefusedException refused) { throw new DomainException(400, refused.Message); }
+            Guard.Require(IngestionPipeline.Within(entry.Root, requested), 400, "That address isn't inside this source's registered root.");
             // Checked here, not left to the pipeline: a source cleared only to derive exercises is never fetched.
             Guard.Require(Mode(entry) is not null && terms is not null, 409, "This source isn't approved for storing pages.");
             Guard.Require(await writes.CountLabSourceVersionsAsync(OwnerScope, sourceKey) < MaximumVersionsPerSource, 409, "This source has too many stored versions.");
@@ -100,7 +107,7 @@ public sealed class LabIngestionService(ICoreTransaction transaction, IPrivacyRe
                 : text.Text.Length == 0 ? "The page had no readable text."
                 : text.Title.Length > MaximumTitle ? "The page's title is too long." : null;
             var stored = quarantine is not null ? null
-                : started.StorageMode == LabStoredMode.Full || text.Text.Length <= ExcerptChars ? text.Text : text.Text[..ExcerptChars];
+                : started.StorageMode == LabStoredMode.Full || text.Text.Length <= ExcerptChars ? text.Text : text.Text[..(char.IsHighSurrogate(text.Text[ExcerptChars - 1]) ? ExcerptChars - 1 : ExcerptChars)];   // never end on half a character
             var bytes = stored is null ? 0L : Encoding.UTF8.GetByteCount(stored);
 
             // Deduplicate only against a stored version with text, the same content and the same mode.
