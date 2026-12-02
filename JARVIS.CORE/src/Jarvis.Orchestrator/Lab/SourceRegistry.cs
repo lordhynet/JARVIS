@@ -1,4 +1,4 @@
-namespace Jarvis.Api.Ingestion;
+namespace Jarvis.Orchestrator.Lab;
 
 /// <summary>What JARVIS may do with a source's content (Phase 0 v1.2 supplement §3). Linking is the default and needs no licence.</summary>
 [Flags]
