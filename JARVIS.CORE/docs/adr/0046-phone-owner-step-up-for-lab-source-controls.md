@@ -1,6 +1,6 @@
 # ADR 0046: owner step-up on the phone for Lab source controls
 
-Status: proposed (Engineering Lab Phase 2). Date: 2 December 2026. **Needs an owner choice between the options below before any code.**
+Status: accepted, option C (Engineering Lab Phase 2). Date: 2 December 2026. **The owner chose option C on 2 December 2026 ("Phone approval choice c").** Nothing is built yet.
 
 ## Context
 ADR 0045 records the owner's decision that the source registry controls (approve, pause, exclude and the rest) are offered on the phone in Lab mode as well as in the browser. It also sets the limits:
@@ -69,8 +69,8 @@ The registry's worst case is bounded: approving a source lets JARVIS fetch publi
 - **If the PIN leaks:** the attacker also needs the paired, unlocked phone with a live Lab grant. The most they can do is change registry states, and each change is in the audit history and reversible in the browser.
 - **Against:** one new secret to set, and new code (challenge store, PIN store and check, lockout, one migration).
 
-## Decision (proposed)
-Adopt **Option C**. Until it's built and reviewed, the phone shows the registry read-only and directs approvals to the browser. If the owner prefers no PIN, **Option B** is the fallback, since it needs no secret on the phone at all.
+## Decision
+**Option C, chosen by the owner on 2 December 2026.** Until it's built and reviewed, the phone has no source-registry view or controls, and the registry is managed in the browser only. A read-only phone view may come with the phone slices; it isn't built. If the owner prefers no PIN, **Option B** is the fallback, since it needs no secret on the phone at all.
 
 ## Consequences
 - ADR 0042 holds: the owner management key and owner sessions never reach the phone, and the PIN is useless outside this one scope.
@@ -80,5 +80,5 @@ Adopt **Option C**. Until it's built and reviewed, the phone shows the registry 
   - an `Origin` column on `LabSourceChanges`.
 - A new browser step-up scope, `lab.sources.pin`, and a small browser control to set or reset the PIN and re-enable phone approvals.
 
-## Question for the owner
-Which option: **A** (type the full owner key each time), **B** (ask on the phone, confirm in the browser), or **C** (a separate short PIN just for approving sources; recommended)?
+## Owner decision (2 December 2026)
+The owner answered **C**. The question as asked: which option: **A** (type the full owner key each time), **B** (ask on the phone, confirm in the browser), or **C** (a separate short PIN just for approving sources; recommended)?
