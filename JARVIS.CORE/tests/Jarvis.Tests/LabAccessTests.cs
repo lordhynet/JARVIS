@@ -200,10 +200,13 @@ public sealed class LabAccessTests
         // Every Lab route needs the LabDevice policy, or the stricter owner-only policy (ADR 0045's source registry controls: the
         // owner satisfies LabDevice too, while a Lab device grant never satisfies CoreOwner).
         Assert.All(lab, e => Assert.Contains(e.Metadata.GetOrderedMetadata<IAuthorizeData>(),
-            a => a.Policy == CorePolicies.LabDevice || a.Policy == CorePolicies.Owner));
+            a => a.Policy == CorePolicies.LabDevice || a.Policy == CorePolicies.Owner || a.Policy == CorePolicies.LabIngestionFetch));
         var sources = lab.Where(e => e.RoutePattern.RawText!.StartsWith(LabEndpoints.Prefix + "/sources", StringComparison.OrdinalIgnoreCase)).ToArray();
-        Assert.Equal(3, sources.Length);
-        Assert.All(sources, e => Assert.Equal([CorePolicies.Owner], e.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy)));
+        Assert.Equal(4, sources.Length);
+        // ADR 0047: the one route that causes outbound network use needs owner step-up, exactly; the registry routes stay owner-only.
+        var fetch = Assert.Single(sources, e => e.RoutePattern.RawText!.EndsWith("/fetch", StringComparison.Ordinal));
+        Assert.Equal([CorePolicies.LabIngestionFetch], fetch.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy));
+        Assert.All(sources.Except([fetch]), e => Assert.Equal([CorePolicies.Owner], e.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy)));
         // Outside the source registry, nothing in the Lab is owner-only by this exception.
         Assert.All(lab.Except(sources), e => Assert.Contains(e.Metadata.GetOrderedMetadata<IAuthorizeData>(), a => a.Policy == CorePolicies.LabDevice));
         Assert.DoesNotContain(endpoints, e => e.RoutePattern.RawText is { } raw &&

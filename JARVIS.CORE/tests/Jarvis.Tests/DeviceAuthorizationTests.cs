@@ -52,6 +52,7 @@ public sealed class DeviceAuthorizationTests
     [InlineData("GET", "/api/lab/v1/sources")]                                    // ADR 0045: registry controls are owner-only
     [InlineData("POST", "/api/lab/v1/sources")]
     [InlineData("POST", "/api/lab/v1/sources/google-sre-book/actions")]
+    [InlineData("POST", "/api/lab/v1/sources/google-sre-book/fetch")]
     public async Task Companion_is_denied_every_non_companion_surface(string method, string path)
     {
         using var host = new JarvisApiFactory(); var issued = await Enrol(host);

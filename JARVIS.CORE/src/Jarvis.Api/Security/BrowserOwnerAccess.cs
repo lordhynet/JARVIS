@@ -36,7 +36,7 @@ public sealed class BrowserOwnerAccess(IRuntimeStore store, IPrivacyReader priva
     public static readonly IReadOnlySet<string> AllowedScopes = new[] {
         "privacy.manage", "device.manage", "device.verify", "budget.manage", "domain.manage",
         DeviceGrantService.ManageScope, DeviceCommandService.ConfirmScope, ToolService.ConfirmScope,
-        AgentToolGateway.ManageScope, IntelligenceEvaluation.ManageScope
+        AgentToolGateway.ManageScope, IntelligenceEvaluation.ManageScope, Jarvis.Api.Ingestion.LabIngestionService.FetchScope
     }.ToFrozenSet(StringComparer.Ordinal);
     public async Task<IssuedOwnerElevation> IssueAsync(CoreActor actor, OwnerElevationRequest request, CancellationToken ct)
     {

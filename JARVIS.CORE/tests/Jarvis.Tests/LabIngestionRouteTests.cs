@@ -1,0 +1,118 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text;
+using Jarvis.Api.Endpoints;
+using Jarvis.Api.Ingestion;
+using Jarvis.Contracts;
+using Jarvis.Orchestrator.Lab;
+using Jarvis.Orchestrator.Runtime;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Jarvis.Tests;
+
+// ADR 0047 route: POST /api/lab/v1/sources/{key}/fetch needs owner step-up and the data epoch; fetching is off unless the operator
+// switched it on. The app's real wiring is used with a fixture resolver and transport; no network.
+public sealed class LabIngestionRouteTests
+{
+    private const string Chapter = "https://sre.google/sre-book/postmortem-culture/";
+    private const string Fetch = LabEndpoints.Prefix + "/sources/google-sre-book/fetch";
+    private const string Actions = LabEndpoints.Prefix + "/sources/google-sre-book/actions";
+
+    private sealed class Resolver : IIngestionResolver
+    {
+        public Task<IPAddress[]> ResolveAsync(string host, CancellationToken ct) => Task.FromResult(new[] { IPAddress.Parse("142.250.187.206") });
+    }
+
+    private sealed class Transport : IIngestionTransport
+    {
+        public readonly List<string> Requests = [];
+        public Task<IngestionResponse> GetAsync(IPAddress pinned, Uri uri, long maxBytes, CancellationToken ct)
+        {
+            Requests.Add(uri.AbsoluteUri);
+            return Task.FromResult(uri.AbsoluteUri == Chapter
+                ? new IngestionResponse(200, "text/html; charset=utf-8", null, Encoding.UTF8.GetBytes("<title>Postmortem Culture</title><p>Blameless postmortems.</p>"), false)
+                : new IngestionResponse(404, "text/html", null, [], false));
+        }
+    }
+
+    private static WebApplicationFactory<Program> Host(JarvisApiFactory root, Transport transport, bool enabled) => root.WithWebHostBuilder(b =>
+    {
+        if (enabled) b.UseSetting(LabIngestionService.EnabledKey, "true");
+        b.ConfigureTestServices(s => { s.AddSingleton<IIngestionResolver>(new Resolver()); s.AddSingleton<IIngestionTransport>(transport); });
+    });
+
+    private static async Task<HttpClient> Owner(WebApplicationFactory<Program> host, bool stepUp = true)
+    {
+        var client = host.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Jarvis-Key", JarvisApiFactory.TestKey);
+        if (stepUp) TestOwnerManagement.Authorize(client);
+        var status = await host.Services.GetRequiredService<IPrivacyReader>().StatusAsync();
+        client.DefaultRequestHeaders.Add("X-Jarvis-Data-Epoch", status.Epoch.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        return client;
+    }
+
+    private static async Task Approve(HttpClient owner)
+    {
+        (await owner.GetAsync(LabEndpoints.Prefix + "/sources")).EnsureSuccessStatusCode();
+        (await owner.PostAsJsonAsync(Actions, new LabSourceCommand(LabSourceAction.Approve, 1), LifeScenarioTests.Json)).EnsureSuccessStatusCode();
+    }
+
+    [Fact]
+    public async Task With_step_up_and_the_switch_on_a_page_is_fetched_and_stored_once()
+    {
+        using var root = new JarvisApiFactory(); var transport = new Transport(); using var host = Host(root, transport, enabled: true);
+        using var owner = await Owner(host); await Approve(owner);
+        var id = Guid.NewGuid();
+        using var response = await owner.PostAsJsonAsync(Fetch, new LabEndpoints.FetchLabSourceRequest(id, Chapter), LifeScenarioTests.Json);
+        response.EnsureSuccessStatusCode();
+        var request = (await response.Content.ReadFromJsonAsync<LabIngestionRequestRecord>(LifeScenarioTests.Json))!;
+        Assert.Equal((LabIngestionState.Stored, id), (request.State, request.RequestId));
+        Assert.Equal(["https://sre.google/robots.txt", Chapter], transport.Requests);
+        var export = await host.Services.GetRequiredService<IPrivacyStore>().ExportAsync(DateTimeOffset.UtcNow);
+        Assert.Equal("Postmortem Culture", Assert.Single(export.LabSourceVersions!).Title);
+        // The same request again returns its outcome without another fetch.
+        using var replay = await owner.PostAsJsonAsync(Fetch, new LabEndpoints.FetchLabSourceRequest(id, Chapter), LifeScenarioTests.Json);
+        replay.EnsureSuccessStatusCode();
+        Assert.Equal(2, transport.Requests.Count);
+        using var missing = await owner.PostAsJsonAsync(Fetch, new LabEndpoints.FetchLabSourceRequest(Guid.NewGuid(), null), LifeScenarioTests.Json);
+        Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
+    }
+
+    [Fact]
+    public async Task Fetching_is_off_by_default_and_needs_step_up_and_the_epoch()
+    {
+        // Default configuration: the switch is off, so even a fully authorised owner gets 503 and nothing is requested.
+        using var root = new JarvisApiFactory(); var transport = new Transport(); using var host = Host(root, transport, enabled: false);
+        using var owner = await Owner(host); await Approve(owner);
+        using var off = await owner.PostAsJsonAsync(Fetch, new LabEndpoints.FetchLabSourceRequest(Guid.NewGuid(), Chapter), LifeScenarioTests.Json);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, off.StatusCode);
+
+        using var onRoot = new JarvisApiFactory(); using var on = Host(onRoot, transport, enabled: true);
+        using var full = await Owner(on); await Approve(full);
+        // The ordinary owner key without step-up is refused, even with the switch on.
+        using var plain = await Owner(on, stepUp: false);
+        using var noStepUp = await plain.PostAsJsonAsync(Fetch, new LabEndpoints.FetchLabSourceRequest(Guid.NewGuid(), Chapter), LifeScenarioTests.Json);
+        Assert.Equal(HttpStatusCode.Forbidden, noStepUp.StatusCode);
+        // Step-up without the data epoch is refused.
+        using var noEpoch = on.CreateClient(); noEpoch.DefaultRequestHeaders.Add("X-Jarvis-Key", JarvisApiFactory.TestKey); TestOwnerManagement.Authorize(noEpoch);
+        using var bare = await noEpoch.PostAsJsonAsync(Fetch, new LabEndpoints.FetchLabSourceRequest(Guid.NewGuid(), Chapter), LifeScenarioTests.Json);
+        Assert.Equal((HttpStatusCode)428, bare.StatusCode);
+        using var stranger = on.CreateClient();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await stranger.PostAsJsonAsync(Fetch, new LabEndpoints.FetchLabSourceRequest(Guid.NewGuid(), Chapter))).StatusCode);
+        Assert.Empty(transport.Requests);
+        Assert.Null((await on.Services.GetRequiredService<IPrivacyStore>().ExportAsync(DateTimeOffset.UtcNow)).LabIngestionRequests);
+    }
+
+    [Fact]
+    public void The_fetch_scope_can_be_elevated_in_the_browser_and_real_fetching_is_wired_but_off()
+    {
+        Assert.Contains(LabIngestionService.FetchScope, Jarvis.Api.Security.BrowserOwnerAccess.AllowedScopes);
+        using var host = new JarvisApiFactory();
+        Assert.IsType<PinnedIngestionTransport>(host.Services.GetRequiredService<IIngestionTransport>());
+        Assert.IsType<SystemIngestionResolver>(host.Services.GetRequiredService<IIngestionResolver>());
+        Assert.False(bool.TryParse(host.Services.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>()[LabIngestionService.EnabledKey], out var enabled) && enabled);
+    }
+}
