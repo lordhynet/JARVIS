@@ -64,14 +64,17 @@ public static partial class IngestionDestination
             !string.Equals(writtenHost.Trim('[', ']'), uri.IdnHost, StringComparison.OrdinalIgnoreCase))
             throw Refuse(FetchRefusal.HostEncoding, "The host must be written in its plain canonical form.");
         var host = uri.IdnHost.ToLowerInvariant();
-        var entry = registry.FirstOrDefault(o => string.Equals(o.Host, host, StringComparison.OrdinalIgnoreCase));
-        if (entry is null)
+        // FETCH2: an origin is its host and port. Every entry for this exact origin must be approved (a revoked duplicate wins,
+        // whatever the order); a registered host on another port is a wrong port.
+        var sameHost = registry.Where(o => string.Equals(o.Host, host, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (sameHost.Count == 0)
         {
             if (uri.HostNameType is UriHostNameType.IPv4 or UriHostNameType.IPv6) throw Refuse(FetchRefusal.IpLiteral, "IP-address hosts aren't registered sources.");
             throw Refuse(FetchRefusal.NotRegistered, "That origin isn't in the source registry.");
         }
-        if (!entry.Approved) throw Refuse(FetchRefusal.NotApproved, "That source isn't currently approved.");
-        if (uri.Port != entry.Port) throw Refuse(FetchRefusal.WrongPort, "That port isn't the registered one.");
+        var origin = sameHost.Where(o => o.Port == uri.Port).ToList();
+        if (origin.Count == 0) throw Refuse(FetchRefusal.WrongPort, "That port isn't the registered one.");
+        if (!origin.All(o => o.Approved)) throw Refuse(FetchRefusal.NotApproved, "That source isn't currently approved.");
         return uri;
     }
 
@@ -118,7 +121,12 @@ public sealed class SafeFetcher(IIngestionResolver resolver, IIngestionTransport
     public const int MaxRedirects = 3;
     public const long MaxBytes = 5 * 1024 * 1024;
     public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
-    private static readonly string[] AllowedTypes = ["text/html", "text/plain"];
+    internal static readonly string[] AllowedTypes = ["text/html", "text/plain"];
+
+    /// <summary>FETCH3: whether a response's body is worth reading at all (a 2xx answer of an allowed type).</summary>
+    internal static bool WantsBody(int status, string? contentType) =>
+        status is >= 200 and <= 299 && MediaTypeHeaderValue.TryParse(contentType, out var parsed)
+        && parsed.MediaType is { } media && AllowedTypes.Contains(media.ToLowerInvariant());
 
     /// <summary>
     /// Fetches one approved document. Every hop (the first request and each redirect) is checked from the start: approved origin,
@@ -142,9 +150,13 @@ public sealed class SafeFetcher(IIngestionResolver resolver, IIngestionTransport
                     if (string.IsNullOrEmpty(response.Location)) throw IngestionDestination.Refuse(FetchRefusal.RedirectWithoutLocation, "A redirect gave no location.");
                     // An absolute target is checked exactly as written; a relative one is resolved against this approved URL. Either
                     // way the next hop goes through every check again.
-                    current = Uri.TryCreate(response.Location, UriKind.Absolute, out var absolute) && absolute.Scheme is "http" or "https"
-                        ? response.Location
-                        : new Uri(uri, response.Location).AbsoluteUri;
+                    // FETCH1: a location that can't be read as a URL is a typed refusal, never an unhandled exception.
+                    if (Uri.TryCreate(response.Location, UriKind.Absolute, out var absolute) && absolute.Scheme is "http" or "https")
+                        current = response.Location;
+                    else if (Uri.TryCreate(uri, response.Location, out var resolved))
+                        current = resolved.AbsoluteUri;
+                    else
+                        throw IngestionDestination.Refuse(FetchRefusal.InvalidUrl, "The redirect location isn't a valid URL.");
                     continue;
                 }
                 if (response.Status is < 200 or > 299) throw IngestionDestination.Refuse(FetchRefusal.HttpError, $"The source answered {response.Status}.");
@@ -207,6 +219,8 @@ public sealed class PinnedIngestionTransport : IIngestionTransport
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
         var type = response.Content.Headers.ContentType?.ToString();
         var location = response.Headers.Location?.OriginalString;
+        // FETCH3: redirects, errors and disallowed types are refused on their headers; their bodies are never downloaded.
+        if (!SafeFetcher.WantsBody((int)response.StatusCode, type)) return new((int)response.StatusCode, type, location, [], Truncated: false);
         if (response.Content.Headers.ContentLength > maxBytes) return new((int)response.StatusCode, type, location, [], Truncated: true);
         await using var stream = await response.Content.ReadAsStreamAsync(ct);
         using var buffer = new MemoryStream();

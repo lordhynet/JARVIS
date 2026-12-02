@@ -181,6 +181,50 @@ public sealed class SafeFetchTests
         Assert.Equal(FetchRefusal.TimedOut, await Refusal(slow));
     }
 
+    // FETCH1: a malformed redirect location is a typed refusal, never an unhandled exception; only the first hop connected.
+    [Theory]
+    [InlineData("https://[bad")]
+    [InlineData("https://docs.example.org:99999/x")]
+    public async Task A_malformed_redirect_location_is_refused_cleanly(string location)
+    {
+        var transport = new Transport(new IngestionResponse(302, null, location, [], false));
+        var refused = await Assert.ThrowsAsync<FetchRefusedException>(() =>
+            new SafeFetcher(Dns(("docs.example.org", ["93.184.216.34"])), transport).FetchAsync("https://docs.example.org/a", Registry));
+        Assert.Equal(FetchRefusal.InvalidUrl, refused.Reason);
+        Assert.Single(transport.Connections);
+    }
+
+    // FETCH2: an origin is host and port; every entry for that exact origin must be approved, whatever the registry order.
+    [Fact]
+    public void Origins_match_on_host_and_port_and_any_revoked_duplicate_wins()
+    {
+        ApprovedOrigin[] twoPorts = [new("docs.example.org", 443, true), new("docs.example.org", 8443, true)];
+        Assert.Equal(8443, IngestionDestination.RequireApproved("https://docs.example.org:8443/a", twoPorts).Port);
+        Assert.Equal(443, IngestionDestination.RequireApproved("https://docs.example.org/a", twoPorts).Port);
+        Assert.Equal(FetchRefusal.WrongPort,
+            Assert.Throws<FetchRefusedException>(() => IngestionDestination.RequireApproved("https://docs.example.org:9443/a", twoPorts)).Reason);
+        foreach (var registry in new ApprovedOrigin[][]
+                 {
+                     [new("docs.example.org", 443, true), new("docs.example.org", 443, false)],
+                     [new("docs.example.org", 443, false), new("docs.example.org", 443, true)],
+                 })
+            Assert.Equal(FetchRefusal.NotApproved,
+                Assert.Throws<FetchRefusedException>(() => IngestionDestination.RequireApproved("https://docs.example.org/a", registry)).Reason);
+    }
+
+    // FETCH3: the transport reads a body only for a 2xx answer of an allowed type.
+    [Theory]
+    [InlineData(200, "text/html; charset=utf-8", true)]
+    [InlineData(200, "TEXT/PLAIN", true)]
+    [InlineData(302, "text/html", false)]
+    [InlineData(404, "text/html", false)]
+    [InlineData(500, "text/plain", false)]
+    [InlineData(200, "application/pdf", false)]
+    [InlineData(200, null, false)]
+    [InlineData(200, "not a type", false)]
+    public void Only_wanted_bodies_are_downloaded(int status, string? type, bool wanted) =>
+        Assert.Equal(wanted, SafeFetcher.WantsBody(status, type));
+
     [Fact]
     public void The_production_handler_carries_no_ambient_authority()
     {
