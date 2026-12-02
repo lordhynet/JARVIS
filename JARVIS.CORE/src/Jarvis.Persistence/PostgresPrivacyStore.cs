@@ -140,6 +140,7 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
         await db.ForgeProgrammes.ExecuteDeleteAsync(ct);
         await db.LabMutationReceipts.ExecuteDeleteAsync(ct); await db.LabNotebooks.ExecuteDeleteAsync(ct);
         await db.LabSourceVersions.ExecuteDeleteAsync(ct); await db.LabIngestionRequests.ExecuteDeleteAsync(ct);
+        await db.LabSourcePins.ExecuteDeleteAsync(ct);   // ADR 0046: erasure removes the PIN; phone approvals stay off until it is set again
         await db.LabSourceChanges.ExecuteDeleteAsync(ct); await db.LabSourceTerms.ExecuteDeleteAsync(ct); await db.LabSources.ExecuteDeleteAsync(ct);
         control.Epoch = checked(control.Epoch + 1); control.Revision++; control.Erased = true; control.ErasedAt = now;
         control.ErasureRequestId = request.RequestId; control.ErasureKeyFingerprint = keyFingerprint;

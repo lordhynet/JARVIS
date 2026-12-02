@@ -25,6 +25,7 @@ public sealed class MemoryPrivacyBoundary
     internal Dictionary<(string Owner, string Key, int Sequence), LabSourceChangeRecord> LabSourceChanges { get; } = [];
     internal Dictionary<(string Owner, string Key, int Sequence), LabSourceVersionRecord> LabSourceVersions { get; } = [];
     internal Dictionary<(string Owner, Guid Id), LabIngestionRequestRecord> LabIngestionRequests { get; } = [];
+    internal Dictionary<string, LabSourcePinRecord> LabSourcePins { get; } = [];
     internal List<Jarvis.Orchestrator.Forge.ForgeProtectedRecord> ForgeProtectedRecords { get; } = [];
     public Jarvis.Orchestrator.Travel.TravelState Travel { get; internal set; } = new();
     public Jarvis.Orchestrator.Recordings.RecordingState Recordings { get; internal set; } = new();
@@ -222,6 +223,7 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
             boundary.LabSourceChanges.Clear();
             boundary.LabSourceVersions.Clear();
             boundary.LabIngestionRequests.Clear();
+            boundary.LabSourcePins.Clear();   // ADR 0046: erasure removes the PIN; phone approvals stay off until it is set again
             boundary.ForgeProtectedRecords.Clear();
             boundary.Status = new(boundary.Status.Epoch + 1, boundary.Status.Revision + 1, true, now, request.RequestId); boundary.ErasureKeyFingerprint = fingerprint;
             boundary.Jobs[request.RequestId] = new(request.RequestId, "erasure", PrivacyData.Hash("erasure:" + boundary.Status.Epoch), now, removed);

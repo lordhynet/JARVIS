@@ -41,7 +41,14 @@ public sealed record LabSourceTermsRecord(string OwnerScope, string Key, int Seq
 
 // Content-free audit of one owner action: what was done, the state before and after, and the source revision it produced.
 public sealed record LabSourceChangeRecord(string OwnerScope, string Key, int Sequence, string Action, int FromState, int ToState,
-    long Revision, DateTimeOffset At);
+    long Revision, DateTimeOffset At,
+    // ADR 0046: where the action came from. Null for the owner in the browser; the device id for a verified phone step-up.
+    string? Origin = null);
+
+// The stored Lab-sources PIN and its guessing state (ADR 0046). Only a slow salted hash is kept, never the PIN. It is never
+// exported; whole-Core erasure deletes it.
+public sealed record LabSourcePinRecord(string OwnerScope, byte[] Hash, byte[] Salt, int Iterations, int Failures, DateTimeOffset? LockedUntil,
+    bool Enabled, DateTimeOffset SetAt, long Revision);
 
 // Engineering Lab stored source versions and fetch requests (ADR 0047).
 public enum LabStoredMode { Full, Excerpt }

@@ -165,6 +165,27 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
             if (row is null) { row = new() { OwnerScope = request.OwnerScope, RequestId = request.RequestId }; db.LabIngestionRequests.Add(row); }
             row.Apply(request);
         }
+        // ADR 0046: the Lab-sources PIN. Revision is the concurrency token of the row, so a stale save fails the transaction.
+        public async Task<LabSourcePinRecord?> ReadLabSourcePinAsync(string ownerScope)
+        {
+            var tracked = db.ChangeTracker.Entries<LabSourcePinRow>().SingleOrDefault(e => e.Entity.OwnerScope == ownerScope);
+            if (tracked is not null) return tracked.State == EntityState.Deleted ? null : tracked.Entity.Contract();
+            return (await db.LabSourcePins.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope, ct))?.Contract();
+        }
+        public async Task SaveLabSourcePinAsync(LabSourcePinRecord pin)
+        {
+            var entry = db.ChangeTracker.Entries<LabSourcePinRow>().SingleOrDefault(e => e.Entity.OwnerScope == pin.OwnerScope);
+            Guard.Require(entry is null || entry.State != EntityState.Deleted, 409, "The Lab-sources PIN changed at the same time. Try again.");
+            var row = entry?.Entity ?? await db.LabSourcePins.SingleOrDefaultAsync(x => x.OwnerScope == pin.OwnerScope, ct);
+            Guard.Require(pin.Revision == (row?.Revision ?? 0) + 1, 409, "The Lab-sources PIN changed at the same time. Try again.");
+            if (row is null) { row = new() { OwnerScope = pin.OwnerScope }; db.LabSourcePins.Add(row); }
+            row.Apply(pin);
+        }
+        public async Task DeleteLabSourcePinAsync(string ownerScope)
+        {
+            var row = db.LabSourcePins.Local.SingleOrDefault(x => x.OwnerScope == ownerScope) ?? await db.LabSourcePins.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope, ct);
+            if (row is not null) db.LabSourcePins.Remove(row);
+        }
         public async Task SaveForgeProgrammeAsync(ForgeProgramme programme) {
             var row = db.ForgeProgrammes.Local.SingleOrDefault(x => x.OwnerScope == programme.OwnerScope && x.Id == programme.Id) ??
                 await db.ForgeProgrammes.SingleOrDefaultAsync(x => x.OwnerScope == programme.OwnerScope && x.Id == programme.Id, ct);

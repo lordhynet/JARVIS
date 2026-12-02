@@ -872,6 +872,10 @@ namespace Jarvis.Persistence.Migrations
                     b.Property<int>("FromState")
                         .HasColumnType("integer");
 
+                    b.Property<string>("Origin")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
                     b.Property<long>("Revision")
                         .HasColumnType("bigint");
 
@@ -881,6 +885,46 @@ namespace Jarvis.Persistence.Migrations
                     b.HasKey("OwnerScope", "Key", "Sequence");
 
                     b.ToTable("LabSourceChanges", (string)null);
+                });
+
+            modelBuilder.Entity("Jarvis.Persistence.LabSourcePinRow", b =>
+                {
+                    b.Property<string>("OwnerScope")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("Failures")
+                        .HasColumnType("integer");
+
+                    b.Property<byte[]>("Hash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("bytea");
+
+                    b.Property<int>("Iterations")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("LockedUntil")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("bigint");
+
+                    b.Property<byte[]>("Salt")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("bytea");
+
+                    b.Property<DateTimeOffset>("SetAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("OwnerScope");
+
+                    b.ToTable("LabSourcePins", (string)null);
                 });
 
             modelBuilder.Entity("Jarvis.Persistence.LabSourceRow", b =>
