@@ -22,6 +22,8 @@ public sealed class LabIngestionService(ICoreTransaction transaction, IPrivacyRe
     IConfiguration configuration)
 {
     public const string EnabledKey = "Lab:Ingestion:Enabled";
+    /// <summary>The browser owner step-up scope a fetch needs: it causes outbound network use and storage (ADR 0047).</summary>
+    public const string FetchScope = "lab.ingestion.fetch";
     public const string OwnerScope = LabSourceService.OwnerScope;
     public const int MaximumVersionsPerSource = 2_000;
     public const long MaximumTextBytes = 200L * 1024 * 1024;

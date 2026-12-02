@@ -57,12 +57,26 @@ public static class LabEndpoints
             RequireEpoch(context);
             return sources.ApplyAsync(Actor(context), key, new LabSourceCommand(request.Action, request.BaseRevision, request.Terms?.ToTerms(), request.Requested), ct);
         });
+
+        // Fetch one page of an approved source and store it as a version (ADR 0047). Owner step-up, because it causes outbound network
+        // use and storage; the data epoch like every other Lab change. The service refuses (503) unless the operator switched
+        // fetching on, and it decides everything else.
+        app.MapPost(Prefix + "/sources/{key}/fetch", (string key, FetchLabSourceRequest request, HttpContext context,
+                Jarvis.Api.Ingestion.LabIngestionService ingestion, CancellationToken ct) =>
+            {
+                RequireEpoch(context);
+                return ingestion.FetchAsync(Actor(context), request.RequestId, key, request.Url ?? "", ct);
+            })
+            .WithTags("Engineering Lab sources").RequireAuthorization(CorePolicies.LabIngestionFetch);
     }
 
     // ENDPT1: wire shapes with nullable text, so an omitted or null field becomes a clear 400 here rather than a crash deeper in.
 
     /// <summary>A source the owner adds. It always starts proposed; the requested operations and an optional terms check come with it.</summary>
     public sealed record AddLabSourceRequest(string? Key, string? Name, string? Root, SourceOperation Requested, TermsCheckRequest? Terms = null);
+
+    /// <summary>One owner request to fetch a page: a fresh request ID (a repeat returns the first outcome) and the page's address.</summary>
+    public sealed record FetchLabSourceRequest(Guid RequestId, string? Url);
 
     /// <summary>One owner action on a source, against the revision the owner last saw.</summary>
     public sealed record LabSourceActionRequest(LabSourceAction Action, long BaseRevision, TermsCheckRequest? Terms = null, SourceOperation? Requested = null);

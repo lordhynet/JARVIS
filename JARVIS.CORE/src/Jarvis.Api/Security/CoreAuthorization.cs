@@ -26,6 +26,8 @@ public static class CorePolicies
     public const string BudgetManage = "CoreOwnerStepUp:budget.manage";
     // Personal Engineering Lab: the owner, or an Android device with a current Lab grant for its presented credential (ADR 0042).
     public const string LabDevice = "CoreLabDevice";
+    // Fetching a Lab source page (ADR 0047): owner step-up, because it causes outbound network use and storage.
+    public const string LabIngestionFetch = "CoreOwnerStepUp:" + Jarvis.Api.Ingestion.LabIngestionService.FetchScope;
 }
 
 /// <summary>Turns the identity validated by ApiKeyMiddleware into the principal used by endpoint policies.</summary>
