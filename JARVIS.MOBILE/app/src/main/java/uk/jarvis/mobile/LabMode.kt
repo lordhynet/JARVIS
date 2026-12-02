@@ -40,16 +40,20 @@ fun LabPanel(status: LabStatus?, voiceActive: Boolean, retry: () -> Unit, ink: I
              onStroke: (InkStroke) -> Unit = {}, onUndo: () -> Unit = {}, onClear: () -> Unit = {}, resolve: (InkConflictChoice) -> Unit = {}) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Engineering Lab", color = JarvisColors.Text, fontSize = 22.sp)
-        if (status == LabStatus.Granted) {
+        if (LabModePolicy.usable(status)) {
             LaunchedEffect(Unit) { openInk() }
-            InkCanvas(ink.strokes, onStroke, onUndo, onClear, ink.notice, ink.readOnly, newNotebook, ink.sync, ink.conflict, resolve)
+            if (status == LabStatus.Offline)
+                Text("Offline: Core can't be reached. Your strokes are saved on this phone and will sync when Core is back.",
+                    color = JarvisColors.Amber, fontSize = 13.sp)
+            InkCanvas(ink.strokes, onStroke, onUndo, onClear, ink.notice, ink.readOnly, newNotebook,
+                if (status == LabStatus.Offline) "Not synced: offline." else ink.sync, ink.conflict, resolve)
         } else {
             val (message, color) = when (status) {
                 null, LabStatus.Checking -> "Checking Lab access with Core…" to JarvisColors.Muted
-                LabStatus.Granted -> "" to JarvisColors.Mint
+                LabStatus.Granted, LabStatus.Offline -> "" to JarvisColors.Mint
                 LabStatus.NotGranted -> "Lab access isn't on for this phone yet. Turn it on for this device in JARVIS device permissions." to JarvisColors.Amber
                 LabStatus.Locked -> "Unlock this phone to use the Lab." to JarvisColors.Amber
-                LabStatus.Unreachable -> "Core can't be reached right now. The Lab needs a live connection for now." to JarvisColors.Amber
+                LabStatus.Unreachable -> "Core can't be reached right now. Check again when you're back online." to JarvisColors.Amber
             }
             Text(message, color = color, fontSize = 15.sp)
             // INK1: a cleanup that hasn't finished is reported even while the canvas is hidden.
