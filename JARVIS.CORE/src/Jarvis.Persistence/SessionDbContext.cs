@@ -10,6 +10,9 @@ public sealed class SessionDbContext(DbContextOptions<SessionDbContext> options)
     public DbSet<ForgeProgrammeRow> ForgeProgrammes => Set<ForgeProgrammeRow>();
     public DbSet<LabNotebookRow> LabNotebooks => Set<LabNotebookRow>();
     public DbSet<LabMutationReceiptRow> LabMutationReceipts => Set<LabMutationReceiptRow>();
+    public DbSet<LabSourceRow> LabSources => Set<LabSourceRow>();
+    public DbSet<LabSourceTermsRow> LabSourceTerms => Set<LabSourceTermsRow>();
+    public DbSet<LabSourceChangeRow> LabSourceChanges => Set<LabSourceChangeRow>();
     public DbSet<ForgeProtectedRow> ForgeCheckIns => Set<ForgeProtectedRow>(nameof(ForgeCheckIns));
     public DbSet<ForgeProtectedRow> ForgeCapacity => Set<ForgeProtectedRow>(nameof(ForgeCapacity));
     public DbSet<RuntimeLearningRow> RuntimeLearningRows => Set<RuntimeLearningRow>();
@@ -46,6 +49,9 @@ public sealed class SessionDbContext(DbContextOptions<SessionDbContext> options)
         ForgeProgrammeRow.Configure(model);
         LabNotebookRow.Configure(model);
         LabMutationReceiptRow.Configure(model);
+        LabSourceRow.Configure(model);
+        LabSourceTermsRow.Configure(model);
+        LabSourceChangeRow.Configure(model);
         ForgeProtectedRow.Configure(model);
         RuntimeLearningModel.Configure(model);
         RuntimeTrainingModel.Configure(model);

@@ -29,6 +29,16 @@ public interface ICoreTransactionWrites
     Task SaveLabNotebookAsync(LabNotebook notebook) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task<LabMutationReceipt?> ReadLabReceiptAsync(string ownerScope, Guid operationId) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task AddLabReceiptAsync(LabMutationReceipt receipt) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    // The Lab source registry (ADR 0045), read and written under this transaction with staged values applied. No permissive
+    // default. Terms checks and changes are append-only; a (owner, key, sequence) is written once.
+    Task<IReadOnlyList<LabSourceRecord>> ListLabSourcesAsync(string ownerScope) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task SaveLabSourceAsync(LabSourceRecord source) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    // The current terms check: the highest sequence for that source, or null.
+    Task<LabSourceTermsRecord?> ReadCurrentLabSourceTermsAsync(string ownerScope, string key) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task<int> CountLabSourceTermsAsync(string ownerScope, string key) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task AddLabSourceTermsAsync(LabSourceTermsRecord terms) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task<int> CountLabSourceChangesAsync(string ownerScope, string key) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task AddLabSourceChangeAsync(LabSourceChangeRecord change) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task<IReadOnlyList<ForgeProgramme>> ReadLiveForgeProgrammesAsync(string ownerScope) =>
         throw new DomainException(503, "Forge programmes cannot be read in this transaction.");
     Task SaveForgeProgrammeAsync(ForgeProgramme programme);
@@ -95,6 +105,40 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
         private readonly Dictionary<(string Owner, Guid Id), ForgeProgramme> stagedForge = [];
         private readonly Dictionary<(string Owner, Guid Id), LabNotebook> stagedLab = [];
         private readonly Dictionary<(string Owner, Guid Id), LabMutationReceipt> stagedLabReceipts = [];
+        private readonly Dictionary<(string Owner, string Key), LabSourceRecord> stagedSources = [];
+        private readonly Dictionary<(string Owner, string Key, int Sequence), LabSourceTermsRecord> stagedSourceTerms = [];
+        private readonly Dictionary<(string Owner, string Key, int Sequence), LabSourceChangeRecord> stagedSourceChanges = [];
+        public Task<IReadOnlyList<LabSourceRecord>> ListLabSourcesAsync(string ownerScope) => Task.FromResult<IReadOnlyList<LabSourceRecord>>(
+            boundary.LabSources.Values.Where(x => !stagedSources.ContainsKey((x.OwnerScope, x.Key))).Concat(stagedSources.Values)
+                .Where(x => x.OwnerScope == ownerScope).OrderBy(x => x.Key, StringComparer.Ordinal).ToList());
+        public Task SaveLabSourceAsync(LabSourceRecord source)
+        {
+            // The same uniqueness the database enforces: one root per owner, compared case-insensitively.
+            var clash = boundary.LabSources.Values.Where(x => !stagedSources.ContainsKey((x.OwnerScope, x.Key))).Concat(stagedSources.Values)
+                .Any(x => x.OwnerScope == source.OwnerScope && x.Key != source.Key && x.NormalizedRoot == source.NormalizedRoot);
+            Guard.Require(!clash, 409, "Another source already has that root.");
+            stagedSources[(source.OwnerScope, source.Key)] = source;
+            return Task.CompletedTask;
+        }
+        private IEnumerable<LabSourceTermsRecord> SourceTerms(string ownerScope, string key) =>
+            boundary.LabSourceTerms.Values.Concat(stagedSourceTerms.Values).Where(x => x.OwnerScope == ownerScope && x.Key == key);
+        public Task<LabSourceTermsRecord?> ReadCurrentLabSourceTermsAsync(string ownerScope, string key) =>
+            Task.FromResult(SourceTerms(ownerScope, key).MaxBy(x => x.Sequence));
+        public Task<int> CountLabSourceTermsAsync(string ownerScope, string key) => Task.FromResult(SourceTerms(ownerScope, key).Count());
+        public Task AddLabSourceTermsAsync(LabSourceTermsRecord terms)
+        {
+            var id = (terms.OwnerScope, terms.Key, terms.Sequence);
+            Guard.Require(!boundary.LabSourceTerms.ContainsKey(id) && stagedSourceTerms.TryAdd(id, terms), 409, "That terms check was already recorded.");
+            return Task.CompletedTask;
+        }
+        public Task<int> CountLabSourceChangesAsync(string ownerScope, string key) => Task.FromResult(
+            boundary.LabSourceChanges.Values.Concat(stagedSourceChanges.Values).Count(x => x.OwnerScope == ownerScope && x.Key == key));
+        public Task AddLabSourceChangeAsync(LabSourceChangeRecord change)
+        {
+            var id = (change.OwnerScope, change.Key, change.Sequence);
+            Guard.Require(!boundary.LabSourceChanges.ContainsKey(id) && stagedSourceChanges.TryAdd(id, change), 409, "That change was already recorded.");
+            return Task.CompletedTask;
+        }
         public Task<LabNotebook?> ReadLabNotebookAsync(string ownerScope, Guid id) =>
             Task.FromResult(stagedLab.GetValueOrDefault((ownerScope, id)) ?? boundary.LabNotebooks.GetValueOrDefault((ownerScope, id)));
         public Task<IReadOnlyList<LabNotebookHeader>> ListLabNotebookHeadersAsync(string ownerScope) => Task.FromResult<IReadOnlyList<LabNotebookHeader>>(
@@ -218,6 +262,9 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             foreach (var (key, programme) in stagedForge) boundary.ForgeProgrammes[key] = programme;
             foreach (var (key, notebook) in stagedLab) boundary.LabNotebooks[key] = notebook;
             foreach (var (key, receipt) in stagedLabReceipts) boundary.LabReceipts[key] = receipt;
+            foreach (var (key, source) in stagedSources) boundary.LabSources[key] = source;
+            foreach (var (key, terms) in stagedSourceTerms) boundary.LabSourceTerms[key] = terms;
+            foreach (var (key, change) in stagedSourceChanges) boundary.LabSourceChanges[key] = change;
             boundary.ForgeProtectedRecords.AddRange(stagedProtected);
             // Remove every encrypted revision and its retry material, including newly staged values.
             boundary.ForgeProtectedRecords.RemoveAll(x => boundary.ForgeProgrammes.GetValueOrDefault((x.OwnerScope, x.ProgrammeId)) is not { DeletedAt: null });

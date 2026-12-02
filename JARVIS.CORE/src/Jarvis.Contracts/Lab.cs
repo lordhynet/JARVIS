@@ -28,3 +28,15 @@ public sealed record LabMutationResult(Guid NotebookId, Guid Incarnation, long R
 
 // A notebook's identity and state without its content, for counting and listing inside a transaction (never loads Canvas).
 public sealed record LabNotebookHeader(Guid Id, Guid Incarnation, long Revision, string Title, DateTimeOffset UpdatedAt, bool Deleted);
+
+// Engineering Lab source registry (ADR 0045), as stored and exported. State, Requested and Allowed hold the Orchestrator's
+// SourceState and SourceOperation values. Terms checks and changes are append-only and ordered by a per-source Sequence.
+public sealed record LabSourceRecord(string OwnerScope, string Key, string Name, string Root, string NormalizedRoot, int State,
+    int Requested, bool NeverFetch, long Revision, int NextSequence, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
+
+public sealed record LabSourceTermsRecord(string OwnerScope, string Key, int Sequence, DateOnly CheckedOn, string TermsUrl,
+    string Reviewer, string Licence, string Evidence, int Allowed, bool PrivateUseOnly, DateTimeOffset RecordedAt);
+
+// Content-free audit of one owner action: what was done, the state before and after, and the source revision it produced.
+public sealed record LabSourceChangeRecord(string OwnerScope, string Key, int Sequence, string Action, int FromState, int ToState,
+    long Revision, DateTimeOffset At);
