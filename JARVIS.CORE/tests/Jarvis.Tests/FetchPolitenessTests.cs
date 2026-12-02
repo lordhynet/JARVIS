@@ -104,4 +104,33 @@ public sealed class FetchPolitenessTests
         polite.RecordRetryAfter("odd.example.org", "-5");
         Assert.True(polite.TryAcquire("odd.example.org", out _));
     }
+
+    // POLITE1: a byte-order mark doesn't hide the first group, and the size limit is in UTF-8 bytes.
+    [Fact]
+    public void A_byte_order_mark_or_multibyte_padding_never_opens_a_closed_site()
+    {
+        var bom = ((char)0xFEFF).ToString();
+        Assert.False(RobotsRules.Parse(bom + "User-agent: *\r\nDisallow: /\r\n").Allows("/secret"));
+        Assert.False(RobotsRules.Parse(bom + "User-agent: jarvis-ingestion\nDisallow: /\n").Allows("/secret"));
+        var padded = "User-agent: *\nAllow: /\n#" + new string((char)0xE9, 300_000);   // fewer chars than the limit, more UTF-8 bytes
+        Assert.True(padded.Length < RobotsRules.MaxBytes);
+        Assert.False(RobotsRules.Parse(padded).Allows("/x"));
+    }
+
+    // POLITE2: a Retry-After too large for an int is clamped to the one-day cap, not ignored; leading zeros are still small.
+    [Fact]
+    public void A_huge_Retry_After_is_clamped_not_ignored()
+    {
+        var clock = new Clock(new DateTimeOffset(2026, 12, 2, 0, 0, 0, TimeSpan.Zero));
+        var polite = new HostPoliteness(clock);
+        polite.RecordRetryAfter("huge.example.org", "3000000000");
+        Assert.False(polite.TryAcquire("huge.example.org", out _));
+        clock.Now += HostPoliteness.MaximumRetryAfter - TimeSpan.FromSeconds(1);
+        Assert.False(polite.TryAcquire("huge.example.org", out _));
+        clock.Now += TimeSpan.FromSeconds(1);
+        Assert.True(polite.TryAcquire("huge.example.org", out _));
+        polite.RecordRetryAfter("zeros.example.org", "00000000000005");
+        clock.Now += TimeSpan.FromSeconds(5);
+        Assert.True(polite.TryAcquire("zeros.example.org", out _));
+    }
 }

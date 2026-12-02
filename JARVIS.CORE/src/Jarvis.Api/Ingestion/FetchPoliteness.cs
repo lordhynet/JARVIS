@@ -29,7 +29,9 @@ public sealed class RobotsRules
 
     public static RobotsRules Parse(string body)
     {
-        if (body.Length > MaxBytes) return DisallowAll;
+        // POLITE1: the limit is in UTF-8 bytes, and an optional leading byte-order mark is ignored (RFC 9309 §2.3).
+        if (System.Text.Encoding.UTF8.GetByteCount(body) > MaxBytes) return DisallowAll;
+        if (body.Length > 0 && body[0] == (char)0xFEFF) body = body[1..];
         var groups = new List<(List<string> Agents, List<(bool, string)> Rules)>();
         List<string>? agents = null; List<(bool, string)>? current = null; var lastWasAgent = false;
         foreach (var rawLine in body.Split('\n'))
@@ -128,7 +130,14 @@ public sealed class HostPoliteness(TimeProvider clock)
         if (string.IsNullOrWhiteSpace(retryAfter)) return;
         var now = clock.GetUtcNow();
         DateTimeOffset until;
-        if (int.TryParse(retryAfter.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var seconds)) until = now.AddSeconds(seconds);
+        var trimmed = retryAfter.Trim();
+        // POLITE2: a whole number of seconds of any size is honoured; anything beyond the cap is clamped below.
+        if (trimmed.Length > 0 && trimmed.All(char.IsAsciiDigit))
+        {
+            var digits = trimmed.TrimStart('0');
+            until = digits.Length > 9 ? now + MaximumRetryAfter
+                : now.AddSeconds(digits.Length == 0 ? 0 : int.Parse(digits, CultureInfo.InvariantCulture));
+        }
         else if (DateTimeOffset.TryParseExact(retryAfter.Trim(), "r", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date)) until = date;
         else return;
         if (until > now + MaximumRetryAfter) until = now + MaximumRetryAfter;
