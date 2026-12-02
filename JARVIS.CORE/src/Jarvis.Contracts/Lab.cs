@@ -32,7 +32,9 @@ public sealed record LabNotebookHeader(Guid Id, Guid Incarnation, long Revision,
 // Engineering Lab source registry (ADR 0045), as stored and exported. State, Requested and Allowed hold the Orchestrator's
 // SourceState and SourceOperation values. Terms checks and changes are append-only and ordered by a per-source Sequence.
 public sealed record LabSourceRecord(string OwnerScope, string Key, string Name, string Root, string NormalizedRoot, int State,
-    int Requested, bool NeverFetch, long Revision, int NextSequence, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
+    int Requested, bool NeverFetch, long Revision, int NextSequence, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
+    // ADR 0047: the next sequence for this source's stored versions, taken under the same revision fence.
+    int NextVersionSequence);
 
 public sealed record LabSourceTermsRecord(string OwnerScope, string Key, int Sequence, DateOnly CheckedOn, string TermsUrl,
     string Reviewer, string Licence, string Evidence, int Allowed, bool PrivateUseOnly, DateTimeOffset RecordedAt);
@@ -40,3 +42,19 @@ public sealed record LabSourceTermsRecord(string OwnerScope, string Key, int Seq
 // Content-free audit of one owner action: what was done, the state before and after, and the source revision it produced.
 public sealed record LabSourceChangeRecord(string OwnerScope, string Key, int Sequence, string Action, int FromState, int ToState,
     long Revision, DateTimeOffset At);
+
+// Engineering Lab stored source versions and fetch requests (ADR 0047).
+public enum LabStoredMode { Full, Excerpt }
+public enum LabSourceVersionStatus { Stored, Quarantined, Purged }
+public enum LabIngestionState { Started, Stored, Unchanged, Quarantined, Refused, Discarded }
+
+// One fetched version of one page. ContentHash is always the hash of the full extracted text, whatever is stored. Rows are
+// append-only except for purging text when the source is excluded (Text null, TextBytes 0, Status Purged, TextPurgedAt set).
+// TextBytes is the UTF-8 byte length of Text, so storage caps are summed without loading any text.
+public sealed record LabSourceVersionRecord(string OwnerScope, string SourceKey, int Sequence, string Url, string UrlHash, string ContentHash,
+    string Title, LabStoredMode StoredMode, string? Text, long TextBytes, DateTimeOffset RetrievedAt, int TermsSequence, string Licence,
+    bool PrivateUseOnly, LabSourceVersionStatus Status, string? QuarantineReason = null, DateTimeOffset? TextPurgedAt = null);
+
+// One owner fetch request (content-free). StorageMode, TermsSequence and Epoch are the snapshot the request started with.
+public sealed record LabIngestionRequestRecord(string OwnerScope, Guid RequestId, string SourceKey, string RequestedUrl, LabIngestionState State,
+    LabStoredMode StorageMode, int TermsSequence, long Epoch, DateTimeOffset StartedAt, string? Reason = null, DateTimeOffset? CompletedAt = null);

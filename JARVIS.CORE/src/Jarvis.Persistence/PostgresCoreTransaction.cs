@@ -117,6 +117,54 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
             await db.LabSourceChanges.CountAsync(x => x.OwnerScope == ownerScope && x.Key == key, ct) +
             db.ChangeTracker.Entries<LabSourceChangeRow>().Count(e => e.State == EntityState.Added && e.Entity.OwnerScope == ownerScope && e.Entity.Key == key);
         public Task AddLabSourceChangeAsync(LabSourceChangeRecord change) { db.LabSourceChanges.Add(LabSourceChangeRow.From(change)); return Task.CompletedTask; }
+        // ADR 0047: stored source versions and fetch requests. The newest version is projected in SQL without its Text.
+        public async Task<LabSourceVersionRecord?> ReadNewestLabSourceVersionAsync(string ownerScope, string sourceKey, string urlHash)
+        {
+            var tracked = db.LabSourceVersions.Local.Where(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey && x.UrlHash == urlHash).MaxBy(x => x.Sequence);
+            var persisted = await db.LabSourceVersions.AsNoTracking().Where(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey && x.UrlHash == urlHash)
+                .OrderByDescending(x => x.Sequence)
+                .Select(x => new LabSourceVersionRow
+                {
+                    OwnerScope = x.OwnerScope, SourceKey = x.SourceKey, Sequence = x.Sequence, Url = x.Url, UrlHash = x.UrlHash, ContentHash = x.ContentHash,
+                    Title = x.Title, StoredMode = x.StoredMode, TextBytes = x.TextBytes, RetrievedAt = x.RetrievedAt, TermsSequence = x.TermsSequence,
+                    Licence = x.Licence, PrivateUseOnly = x.PrivateUseOnly, Status = x.Status, QuarantineReason = x.QuarantineReason, TextPurgedAt = x.TextPurgedAt
+                }).FirstOrDefaultAsync(ct);
+            // A tracked row (added or purged in this transaction) wins over the persisted copy of the same or an older sequence.
+            var newest = tracked is not null && (persisted is null || tracked.Sequence >= persisted.Sequence) ? tracked : persisted;
+            return newest is null ? null : newest.Contract() with { Text = null };
+        }
+        public async Task<int> CountLabSourceVersionsAsync(string ownerScope, string sourceKey) =>
+            await db.LabSourceVersions.CountAsync(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey, ct) +
+            db.ChangeTracker.Entries<LabSourceVersionRow>().Count(e => e.State == EntityState.Added && e.Entity.OwnerScope == ownerScope && e.Entity.SourceKey == sourceKey);
+        public async Task<long> SumLabSourceTextBytesAsync(string ownerScope) =>
+            await db.LabSourceVersions.Where(x => x.OwnerScope == ownerScope).SumAsync(x => x.TextBytes, ct) +
+            db.ChangeTracker.Entries<LabSourceVersionRow>().Where(e => e.State == EntityState.Added && e.Entity.OwnerScope == ownerScope).Sum(e => e.Entity.TextBytes);
+        public Task AddLabSourceVersionAsync(LabSourceVersionRecord version) { db.LabSourceVersions.Add(LabSourceVersionRow.From(version)); return Task.CompletedTask; }
+        public async Task<int> PurgeLabSourceTextAsync(string ownerScope, string sourceKey, DateTimeOffset at)
+        {
+            const int stored = (int)LabSourceVersionStatus.Stored, purged = (int)LabSourceVersionStatus.Purged;
+            // Versions added in this transaction are purged in place; persisted ones in one SQL statement that never loads their text.
+            var added = db.ChangeTracker.Entries<LabSourceVersionRow>().Where(e => e.State == EntityState.Added && e.Entity.OwnerScope == ownerScope &&
+                e.Entity.SourceKey == sourceKey && e.Entity.Status == stored).Select(e => e.Entity).ToList();
+            foreach (var row in added) row.Purge(at);
+            var updated = await db.LabSourceVersions.Where(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey && x.Status == stored)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.Text, (string?)null).SetProperty(x => x.TextBytes, 0L).SetProperty(x => x.Status, purged)
+                    .SetProperty(x => x.TextPurgedAt, (DateTimeOffset?)at), ct);
+            return added.Count + updated;
+        }
+        public async Task<LabIngestionRequestRecord?> ReadLabIngestionRequestAsync(string ownerScope, Guid requestId) =>
+            (db.LabIngestionRequests.Local.SingleOrDefault(x => x.OwnerScope == ownerScope && x.RequestId == requestId) ??
+                await db.LabIngestionRequests.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope && x.RequestId == requestId, ct))?.Contract();
+        public async Task<int> CountLabIngestionRequestsAsync(string ownerScope) =>
+            await db.LabIngestionRequests.CountAsync(x => x.OwnerScope == ownerScope, ct) +
+            db.ChangeTracker.Entries<LabIngestionRequestRow>().Count(e => e.State == EntityState.Added && e.Entity.OwnerScope == ownerScope);
+        public async Task SaveLabIngestionRequestAsync(LabIngestionRequestRecord request)
+        {
+            var row = db.LabIngestionRequests.Local.SingleOrDefault(x => x.OwnerScope == request.OwnerScope && x.RequestId == request.RequestId) ??
+                await db.LabIngestionRequests.SingleOrDefaultAsync(x => x.OwnerScope == request.OwnerScope && x.RequestId == request.RequestId, ct);
+            if (row is null) { row = new() { OwnerScope = request.OwnerScope, RequestId = request.RequestId }; db.LabIngestionRequests.Add(row); }
+            row.Apply(request);
+        }
         public async Task SaveForgeProgrammeAsync(ForgeProgramme programme) {
             var row = db.ForgeProgrammes.Local.SingleOrDefault(x => x.OwnerScope == programme.OwnerScope && x.Id == programme.Id) ??
                 await db.ForgeProgrammes.SingleOrDefaultAsync(x => x.OwnerScope == programme.OwnerScope && x.Id == programme.Id, ct);

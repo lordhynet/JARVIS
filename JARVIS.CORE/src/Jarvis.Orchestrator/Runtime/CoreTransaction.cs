@@ -39,6 +39,20 @@ public interface ICoreTransactionWrites
     Task AddLabSourceTermsAsync(LabSourceTermsRecord terms) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task<int> CountLabSourceChangesAsync(string ownerScope, string key) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task AddLabSourceChangeAsync(LabSourceChangeRecord change) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    // Stored source versions and fetch requests (ADR 0047). No permissive default. A version (owner, key, sequence) is written
+    // once; the only later change is PurgeLabSourceTextAsync, which removes the text of that source's Stored versions.
+    // The newest version for one page (any status), with staged values applied; null when the page was never fetched. Its Text is
+    // never loaded (always null here): callers decide on Status, StoredMode, ContentHash and TextBytes.
+    Task<LabSourceVersionRecord?> ReadNewestLabSourceVersionAsync(string ownerScope, string sourceKey, string urlHash) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task<int> CountLabSourceVersionsAsync(string ownerScope, string sourceKey) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    // The owner's stored text in UTF-8 bytes, summed from TextBytes without loading any text.
+    Task<long> SumLabSourceTextBytesAsync(string ownerScope) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task AddLabSourceVersionAsync(LabSourceVersionRecord version) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    // Purges the text of every Stored version of one source (quarantined rows are left as they are). Returns how many were purged.
+    Task<int> PurgeLabSourceTextAsync(string ownerScope, string sourceKey, DateTimeOffset at) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task<LabIngestionRequestRecord?> ReadLabIngestionRequestAsync(string ownerScope, Guid requestId) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task<int> CountLabIngestionRequestsAsync(string ownerScope) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task SaveLabIngestionRequestAsync(LabIngestionRequestRecord request) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task<IReadOnlyList<ForgeProgramme>> ReadLiveForgeProgrammesAsync(string ownerScope) =>
         throw new DomainException(503, "Forge programmes cannot be read in this transaction.");
     Task SaveForgeProgrammeAsync(ForgeProgramme programme);
@@ -131,6 +145,36 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             Guard.Require(!boundary.LabSourceTerms.ContainsKey(id) && stagedSourceTerms.TryAdd(id, terms), 409, "That terms check was already recorded.");
             return Task.CompletedTask;
         }
+        // ADR 0047. Staged values (new versions and purged copies) sit over the committed ones under the same key.
+        private readonly Dictionary<(string Owner, string Key, int Sequence), LabSourceVersionRecord> stagedVersions = [];
+        private readonly Dictionary<(string Owner, Guid Id), LabIngestionRequestRecord> stagedRequests = [];
+        private IEnumerable<LabSourceVersionRecord> Versions() =>
+            boundary.LabSourceVersions.Where(p => !stagedVersions.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedVersions.Values);
+        public Task<LabSourceVersionRecord?> ReadNewestLabSourceVersionAsync(string ownerScope, string sourceKey, string urlHash) =>
+            Task.FromResult(Versions().Where(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey && x.UrlHash == urlHash).MaxBy(x => x.Sequence) is { } newest ? newest with { Text = null } : null);
+        public Task<int> CountLabSourceVersionsAsync(string ownerScope, string sourceKey) =>
+            Task.FromResult(Versions().Count(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey));
+        public Task<long> SumLabSourceTextBytesAsync(string ownerScope) =>
+            Task.FromResult(Versions().Where(x => x.OwnerScope == ownerScope).Sum(x => x.TextBytes));
+        public Task AddLabSourceVersionAsync(LabSourceVersionRecord version)
+        {
+            var id = (version.OwnerScope, version.SourceKey, version.Sequence);
+            Guard.Require(!boundary.LabSourceVersions.ContainsKey(id) && stagedVersions.TryAdd(id, version), 409, "That source version was already recorded.");
+            return Task.CompletedTask;
+        }
+        public Task<int> PurgeLabSourceTextAsync(string ownerScope, string sourceKey, DateTimeOffset at)
+        {
+            var stored = Versions().Where(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey && x.Status == LabSourceVersionStatus.Stored).ToList();
+            foreach (var version in stored)
+                stagedVersions[(version.OwnerScope, version.SourceKey, version.Sequence)] =
+                    version with { Text = null, TextBytes = 0, Status = LabSourceVersionStatus.Purged, TextPurgedAt = at };
+            return Task.FromResult(stored.Count);
+        }
+        public Task<LabIngestionRequestRecord?> ReadLabIngestionRequestAsync(string ownerScope, Guid requestId) =>
+            Task.FromResult(stagedRequests.GetValueOrDefault((ownerScope, requestId)) ?? boundary.LabIngestionRequests.GetValueOrDefault((ownerScope, requestId)));
+        public Task<int> CountLabIngestionRequestsAsync(string ownerScope) => Task.FromResult(
+            boundary.LabIngestionRequests.Where(p => !stagedRequests.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedRequests.Values).Count(x => x.OwnerScope == ownerScope));
+        public Task SaveLabIngestionRequestAsync(LabIngestionRequestRecord request) { stagedRequests[(request.OwnerScope, request.RequestId)] = request; return Task.CompletedTask; }
         public Task<int> CountLabSourceChangesAsync(string ownerScope, string key) => Task.FromResult(
             boundary.LabSourceChanges.Values.Concat(stagedSourceChanges.Values).Count(x => x.OwnerScope == ownerScope && x.Key == key));
         public Task AddLabSourceChangeAsync(LabSourceChangeRecord change)
@@ -265,6 +309,8 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             foreach (var (key, source) in stagedSources) boundary.LabSources[key] = source;
             foreach (var (key, terms) in stagedSourceTerms) boundary.LabSourceTerms[key] = terms;
             foreach (var (key, change) in stagedSourceChanges) boundary.LabSourceChanges[key] = change;
+            foreach (var (key, version) in stagedVersions) boundary.LabSourceVersions[key] = version;
+            foreach (var (key, request) in stagedRequests) boundary.LabIngestionRequests[key] = request;
             boundary.ForgeProtectedRecords.AddRange(stagedProtected);
             // Remove every encrypted revision and its retry material, including newly staged values.
             boundary.ForgeProtectedRecords.RemoveAll(x => boundary.ForgeProgrammes.GetValueOrDefault((x.OwnerScope, x.ProgrammeId)) is not { DeletedAt: null });

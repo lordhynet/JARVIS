@@ -17,13 +17,14 @@ public sealed class LabSourceRow
     public bool NeverFetch { get; set; }
     public long Revision { get; set; }
     public int NextSequence { get; set; }
+    public int NextVersionSequence { get; set; } = 1;
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
-    public LabSourceRecord Contract() => new(OwnerScope, Key, Name, Root, NormalizedRoot, State, Requested, NeverFetch, Revision, NextSequence, CreatedAt, UpdatedAt);
+    public LabSourceRecord Contract() => new(OwnerScope, Key, Name, Root, NormalizedRoot, State, Requested, NeverFetch, Revision, NextSequence, CreatedAt, UpdatedAt, NextVersionSequence);
     public void Apply(LabSourceRecord s)
     {
         Name = s.Name; Root = s.Root; NormalizedRoot = s.NormalizedRoot; State = s.State; Requested = s.Requested; NeverFetch = s.NeverFetch;
-        Revision = s.Revision; NextSequence = s.NextSequence; CreatedAt = s.CreatedAt; UpdatedAt = s.UpdatedAt;
+        Revision = s.Revision; NextSequence = s.NextSequence; CreatedAt = s.CreatedAt; UpdatedAt = s.UpdatedAt; NextVersionSequence = s.NextVersionSequence;
     }
     public static void Configure(ModelBuilder model) => model.Entity<LabSourceRow>(b =>
     {
@@ -32,6 +33,7 @@ public sealed class LabSourceRow
         b.Property(x => x.Name).HasMaxLength(200); b.Property(x => x.Root).HasMaxLength(2048); b.Property(x => x.NormalizedRoot).HasMaxLength(2048);
         b.Property(x => x.Revision).IsConcurrencyToken();
         b.HasIndex(x => new { x.OwnerScope, x.NormalizedRoot }).IsUnique();
+        b.Property(x => x.NextVersionSequence).HasDefaultValue(1);
     });
 }
 
@@ -85,5 +87,75 @@ public sealed class LabSourceChangeRow
     {
         b.ToTable("LabSourceChanges"); b.HasKey(x => new { x.OwnerScope, x.Key, x.Sequence });
         b.Property(x => x.OwnerScope).HasMaxLength(80); b.Property(x => x.Key).HasMaxLength(64); b.Property(x => x.Action).HasMaxLength(40);
+    });
+}
+
+// ADR 0047: one fetched version of one page. Append-only except for purging Text when the source is excluded. TextBytes lets
+// the storage cap be summed in SQL without loading text; the (owner, source, page, sequence) index finds a page's newest version.
+public sealed class LabSourceVersionRow
+{
+    public string OwnerScope { get; set; } = "";
+    public string SourceKey { get; set; } = "";
+    public int Sequence { get; set; }
+    public string Url { get; set; } = "";
+    public string UrlHash { get; set; } = "";
+    public string ContentHash { get; set; } = "";
+    public string Title { get; set; } = "";
+    public int StoredMode { get; set; }
+    public string? Text { get; set; }
+    public long TextBytes { get; set; }
+    public DateTimeOffset RetrievedAt { get; set; }
+    public int TermsSequence { get; set; }
+    public string Licence { get; set; } = "";
+    public bool PrivateUseOnly { get; set; }
+    public int Status { get; set; }
+    public string? QuarantineReason { get; set; }
+    public DateTimeOffset? TextPurgedAt { get; set; }
+    public LabSourceVersionRecord Contract() => new(OwnerScope, SourceKey, Sequence, Url, UrlHash, ContentHash, Title, (LabStoredMode)StoredMode, Text,
+        TextBytes, RetrievedAt, TermsSequence, Licence, PrivateUseOnly, (LabSourceVersionStatus)Status, QuarantineReason, TextPurgedAt);
+    public static LabSourceVersionRow From(LabSourceVersionRecord v) => new()
+    {
+        OwnerScope = v.OwnerScope, SourceKey = v.SourceKey, Sequence = v.Sequence, Url = v.Url, UrlHash = v.UrlHash, ContentHash = v.ContentHash,
+        Title = v.Title, StoredMode = (int)v.StoredMode, Text = v.Text, TextBytes = v.TextBytes, RetrievedAt = v.RetrievedAt,
+        TermsSequence = v.TermsSequence, Licence = v.Licence, PrivateUseOnly = v.PrivateUseOnly, Status = (int)v.Status,
+        QuarantineReason = v.QuarantineReason, TextPurgedAt = v.TextPurgedAt
+    };
+    public void Purge(DateTimeOffset at) { Text = null; TextBytes = 0; Status = (int)LabSourceVersionStatus.Purged; TextPurgedAt = at; }
+    public static void Configure(ModelBuilder model) => model.Entity<LabSourceVersionRow>(b =>
+    {
+        b.ToTable("LabSourceVersions"); b.HasKey(x => new { x.OwnerScope, x.SourceKey, x.Sequence });
+        b.Property(x => x.OwnerScope).HasMaxLength(80); b.Property(x => x.SourceKey).HasMaxLength(64);
+        b.Property(x => x.Url).HasMaxLength(2048); b.Property(x => x.UrlHash).HasMaxLength(64); b.Property(x => x.ContentHash).HasMaxLength(64);
+        b.Property(x => x.Title).HasMaxLength(1000); b.Property(x => x.Licence).HasMaxLength(200); b.Property(x => x.QuarantineReason).HasMaxLength(200);
+        b.HasIndex(x => new { x.OwnerScope, x.SourceKey, x.UrlHash, x.Sequence });
+    });
+}
+
+// ADR 0047: one owner fetch request (content-free), keyed by its request id for replay.
+public sealed class LabIngestionRequestRow
+{
+    public string OwnerScope { get; set; } = "";
+    public Guid RequestId { get; set; }
+    public string SourceKey { get; set; } = "";
+    public string RequestedUrl { get; set; } = "";
+    public int State { get; set; }
+    public int StorageMode { get; set; }
+    public int TermsSequence { get; set; }
+    public long Epoch { get; set; }
+    public DateTimeOffset StartedAt { get; set; }
+    public string? Reason { get; set; }
+    public DateTimeOffset? CompletedAt { get; set; }
+    public LabIngestionRequestRecord Contract() => new(OwnerScope, RequestId, SourceKey, RequestedUrl, (LabIngestionState)State, (LabStoredMode)StorageMode,
+        TermsSequence, Epoch, StartedAt, Reason, CompletedAt);
+    public void Apply(LabIngestionRequestRecord r)
+    {
+        SourceKey = r.SourceKey; RequestedUrl = r.RequestedUrl; State = (int)r.State; StorageMode = (int)r.StorageMode; TermsSequence = r.TermsSequence;
+        Epoch = r.Epoch; StartedAt = r.StartedAt; Reason = r.Reason; CompletedAt = r.CompletedAt;
+    }
+    public static void Configure(ModelBuilder model) => model.Entity<LabIngestionRequestRow>(b =>
+    {
+        b.ToTable("LabIngestionRequests"); b.HasKey(x => new { x.OwnerScope, x.RequestId });
+        b.Property(x => x.OwnerScope).HasMaxLength(80); b.Property(x => x.RequestId).ValueGeneratedNever();
+        b.Property(x => x.SourceKey).HasMaxLength(64); b.Property(x => x.RequestedUrl).HasMaxLength(2048); b.Property(x => x.Reason).HasMaxLength(300);
     });
 }
