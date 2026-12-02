@@ -10,4 +10,15 @@ public static class LabProtocol
     public const string Locked = "locked";
     // The Lab access check route (LabEndpoints maps it under its /api/lab/v1 prefix); shared with the Android Lab allowlist.
     public const string AccessRoute = "/api/lab/v1/access";
+    // A refused Lab request says why in its 403 body (field RefusalField): a temporary lock keeps the phone's encrypted ink
+    // hidden, while a known missing grant clears it.
+    public const string RefusalField = "labRefusal";
+    public const string RefusalLocked = "locked";
+    public const string RefusalNotGranted = "not_granted";
+    // The notebook collection route; a notebook is NotebooksRoute + "/{id}" and its canvas NotebooksRoute + "/{id}/canvas".
+    public const string NotebooksRoute = "/api/lab/v1/notebooks";
+    // SYNC4: the phone reads at most DeviceResponseBytes per response. It uploads a canvas only if the canvas, escaped as Core
+    // serialises it inside a notebook response, plus DeviceResponseHeadroom for the other fields, fits that limit.
+    public const int DeviceResponseBytes = 1_048_576;
+    public const int DeviceResponseHeadroom = 8_192;
 }

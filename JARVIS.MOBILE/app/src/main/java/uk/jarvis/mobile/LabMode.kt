@@ -10,6 +10,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -33,19 +34,27 @@ fun ModeSwitch(mode: AppMode, onChange: (AppMode) -> Unit) {
     }
 }
 
-/** Lab mode's first screen: whether Core lets this device use the Lab. No notebook content exists in the app yet. */
+/** Lab mode's screen: Core decides whether this device may use the Lab; once granted, the owner's local pen canvas. */
 @Composable
-fun LabPanel(status: LabStatus?, voiceActive: Boolean, retry: () -> Unit) {
+fun LabPanel(status: LabStatus?, voiceActive: Boolean, retry: () -> Unit, ink: InkView = InkView(), openInk: () -> Unit = {}, newNotebook: () -> Unit = {},
+             onStroke: (InkStroke) -> Unit = {}, onUndo: () -> Unit = {}, onClear: () -> Unit = {}, resolve: (InkConflictChoice) -> Unit = {}) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Engineering Lab", color = JarvisColors.Text, fontSize = 22.sp)
-        val (message, color) = when (status) {
-            null, LabStatus.Checking -> "Checking Lab access with Core…" to JarvisColors.Muted
-            LabStatus.Granted -> "Lab access is on for this phone. The drawing canvas arrives in the next update." to JarvisColors.Mint
-            LabStatus.NotGranted -> "Lab access isn't on for this phone yet. Turn it on for this device in JARVIS device permissions." to JarvisColors.Amber
-            LabStatus.Locked -> "Unlock this phone to use the Lab." to JarvisColors.Amber
-            LabStatus.Unreachable -> "Core can't be reached right now. The Lab needs a live connection for now." to JarvisColors.Amber
+        if (status == LabStatus.Granted) {
+            LaunchedEffect(Unit) { openInk() }
+            InkCanvas(ink.strokes, onStroke, onUndo, onClear, ink.notice, ink.readOnly, newNotebook, ink.sync, ink.conflict, resolve)
+        } else {
+            val (message, color) = when (status) {
+                null, LabStatus.Checking -> "Checking Lab access with Core…" to JarvisColors.Muted
+                LabStatus.Granted -> "" to JarvisColors.Mint
+                LabStatus.NotGranted -> "Lab access isn't on for this phone yet. Turn it on for this device in JARVIS device permissions." to JarvisColors.Amber
+                LabStatus.Locked -> "Unlock this phone to use the Lab." to JarvisColors.Amber
+                LabStatus.Unreachable -> "Core can't be reached right now. The Lab needs a live connection for now." to JarvisColors.Amber
+            }
+            Text(message, color = color, fontSize = 15.sp)
+            // INK1: a cleanup that hasn't finished is reported even while the canvas is hidden.
+            ink.notice?.let { Text(it, color = JarvisColors.Amber, fontSize = 13.sp) }
         }
-        Text(message, color = color, fontSize = 15.sp)
         if (voiceActive) Text("Voice keeps running. Switch back to Audio-only to control it.", color = JarvisColors.Muted, fontSize = 13.sp)
         if (status != null && status != LabStatus.Checking && status != LabStatus.Granted)
             OutlinedButton(onClick = retry, Modifier.heightIn(min = 48.dp)) { Text("Check again", color = JarvisColors.Text) }

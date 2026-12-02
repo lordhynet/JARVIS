@@ -55,7 +55,15 @@ class LabRoutesTest {
     fun aLossOfAuthorityIsHandedToRevocationNotShownAsAStatus() {
         assertEquals(null, LabModePolicy.statusFor(CorePrivacyException(eraseLegacy = true), revoked = true))
         assertEquals(null, LabModePolicy.statusFor(CoreHttpException(401, "revoked"), revoked = true))
-        assertEquals(LabStatus.NotGranted, LabModePolicy.statusFor(CoreHttpException(403, "not granted"), revoked = false))
+        assertEquals(LabStatus.NotGranted, LabModePolicy.statusFor(CoreHttpException(403, "not granted", CoreLabProtocol.REFUSAL_NOT_GRANTED), revoked = false))
+        assertEquals(LabStatus.Locked, LabModePolicy.statusFor(CoreHttpException(403, "locked", CoreLabProtocol.REFUSAL_LOCKED), revoked = false))
+        // INK1: a 403 without Core's reason is uncertain: never treated as a lost grant.
+        assertEquals(LabStatus.Unreachable, LabModePolicy.statusFor(CoreHttpException(403, "forbidden"), revoked = false))
+        assertTrue(LabModePolicy.knownGrantLoss(CoreHttpException(403, "x", CoreLabProtocol.REFUSAL_NOT_GRANTED)))
+        assertFalse(LabModePolicy.knownGrantLoss(CoreHttpException(403, "x", CoreLabProtocol.REFUSAL_LOCKED)))
+        assertFalse(LabModePolicy.knownGrantLoss(CoreHttpException(403, "x")))
+        assertFalse(LabModePolicy.knownGrantLoss(CoreHttpException(503, "x", CoreLabProtocol.REFUSAL_NOT_GRANTED)))
+        assertFalse(LabModePolicy.knownGrantLoss(java.io.IOException("offline")))
         assertEquals(LabStatus.Unreachable, LabModePolicy.statusFor(java.io.IOException("offline"), revoked = false))
         assertEquals(LabStatus.Unreachable, LabModePolicy.statusFor(CoreHttpException(503, "unavailable"), revoked = false))
     }
