@@ -77,16 +77,18 @@ public sealed class LabSourceChangeRow
     public int ToState { get; set; }
     public long Revision { get; set; }
     public DateTimeOffset At { get; set; }
-    public LabSourceChangeRecord Contract() => new(OwnerScope, Key, Sequence, Action, FromState, ToState, Revision, At);
+    public string? Origin { get; set; }
+    public LabSourceChangeRecord Contract() => new(OwnerScope, Key, Sequence, Action, FromState, ToState, Revision, At, Origin);
     public static LabSourceChangeRow From(LabSourceChangeRecord c) => new()
     {
         OwnerScope = c.OwnerScope, Key = c.Key, Sequence = c.Sequence, Action = c.Action, FromState = c.FromState, ToState = c.ToState,
-        Revision = c.Revision, At = c.At
+        Revision = c.Revision, At = c.At, Origin = c.Origin
     };
     public static void Configure(ModelBuilder model) => model.Entity<LabSourceChangeRow>(b =>
     {
         b.ToTable("LabSourceChanges"); b.HasKey(x => new { x.OwnerScope, x.Key, x.Sequence });
         b.Property(x => x.OwnerScope).HasMaxLength(80); b.Property(x => x.Key).HasMaxLength(64); b.Property(x => x.Action).HasMaxLength(40);
+        b.Property(x => x.Origin).HasMaxLength(128);
     });
 }
 
@@ -157,5 +159,32 @@ public sealed class LabIngestionRequestRow
         b.ToTable("LabIngestionRequests"); b.HasKey(x => new { x.OwnerScope, x.RequestId });
         b.Property(x => x.OwnerScope).HasMaxLength(80); b.Property(x => x.RequestId).ValueGeneratedNever();
         b.Property(x => x.SourceKey).HasMaxLength(64); b.Property(x => x.RequestedUrl).HasMaxLength(2048); b.Property(x => x.Reason).HasMaxLength(300);
+    });
+}
+
+// ADR 0046: the Lab-sources PIN, one row per owner. Only the slow salted hash and the guessing state; Revision guards writers so a
+// counted wrong PIN can never be lost to a concurrent write.
+public sealed class LabSourcePinRow
+{
+    public string OwnerScope { get; set; } = "";
+    public byte[] Hash { get; set; } = [];
+    public byte[] Salt { get; set; } = [];
+    public int Iterations { get; set; }
+    public int Failures { get; set; }
+    public DateTimeOffset? LockedUntil { get; set; }
+    public bool Enabled { get; set; }
+    public DateTimeOffset SetAt { get; set; }
+    public long Revision { get; set; }
+    public LabSourcePinRecord Contract() => new(OwnerScope, Hash, Salt, Iterations, Failures, LockedUntil, Enabled, SetAt, Revision);
+    public void Apply(LabSourcePinRecord p)
+    {
+        Hash = p.Hash; Salt = p.Salt; Iterations = p.Iterations; Failures = p.Failures; LockedUntil = p.LockedUntil; Enabled = p.Enabled;
+        SetAt = p.SetAt; Revision = p.Revision;
+    }
+    public static void Configure(ModelBuilder model) => model.Entity<LabSourcePinRow>(b =>
+    {
+        b.ToTable("LabSourcePins"); b.HasKey(x => x.OwnerScope);
+        b.Property(x => x.OwnerScope).HasMaxLength(80); b.Property(x => x.Hash).HasMaxLength(64); b.Property(x => x.Salt).HasMaxLength(64);
+        b.Property(x => x.Revision).IsConcurrencyToken();
     });
 }

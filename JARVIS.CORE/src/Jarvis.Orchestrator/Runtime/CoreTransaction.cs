@@ -53,6 +53,11 @@ public interface ICoreTransactionWrites
     Task<LabIngestionRequestRecord?> ReadLabIngestionRequestAsync(string ownerScope, Guid requestId) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task<int> CountLabIngestionRequestsAsync(string ownerScope) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task SaveLabIngestionRequestAsync(LabIngestionRequestRecord request) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    // The Lab-sources PIN (ADR 0046): one record per owner, or none. No permissive default. Each save must advance Revision by
+    // exactly one; a stale save fails the transaction, so a counted wrong PIN is never overwritten.
+    Task<LabSourcePinRecord?> ReadLabSourcePinAsync(string ownerScope) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task SaveLabSourcePinAsync(LabSourcePinRecord pin) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task DeleteLabSourcePinAsync(string ownerScope) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task<IReadOnlyList<ForgeProgramme>> ReadLiveForgeProgrammesAsync(string ownerScope) =>
         throw new DomainException(503, "Forge programmes cannot be read in this transaction.");
     Task SaveForgeProgrammeAsync(ForgeProgramme programme);
@@ -175,6 +180,19 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
         public Task<int> CountLabIngestionRequestsAsync(string ownerScope) => Task.FromResult(
             boundary.LabIngestionRequests.Where(p => !stagedRequests.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedRequests.Values).Count(x => x.OwnerScope == ownerScope));
         public Task SaveLabIngestionRequestAsync(LabIngestionRequestRecord request) { stagedRequests[(request.OwnerScope, request.RequestId)] = request; return Task.CompletedTask; }
+        // ADR 0046. A staged null means the PIN was deleted in this transaction.
+        private readonly Dictionary<string, LabSourcePinRecord?> stagedPins = [];
+        public Task<LabSourcePinRecord?> ReadLabSourcePinAsync(string ownerScope) =>
+            Task.FromResult(stagedPins.TryGetValue(ownerScope, out var staged) ? staged : boundary.LabSourcePins.GetValueOrDefault(ownerScope));
+        public async Task SaveLabSourcePinAsync(LabSourcePinRecord pin)
+        {
+            // The same guard the database gives through its concurrency token: each save advances the revision by exactly one.
+            Guard.Require(!(stagedPins.TryGetValue(pin.OwnerScope, out var removed) && removed is null), 409, "The Lab-sources PIN changed at the same time. Try again.");
+            var current = await ReadLabSourcePinAsync(pin.OwnerScope);
+            Guard.Require(pin.Revision == (current?.Revision ?? 0) + 1, 409, "The Lab-sources PIN changed at the same time. Try again.");
+            stagedPins[pin.OwnerScope] = pin;
+        }
+        public Task DeleteLabSourcePinAsync(string ownerScope) { stagedPins[ownerScope] = null; return Task.CompletedTask; }
         public Task<int> CountLabSourceChangesAsync(string ownerScope, string key) => Task.FromResult(
             boundary.LabSourceChanges.Values.Concat(stagedSourceChanges.Values).Count(x => x.OwnerScope == ownerScope && x.Key == key));
         public Task AddLabSourceChangeAsync(LabSourceChangeRecord change)
@@ -311,6 +329,7 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             foreach (var (key, change) in stagedSourceChanges) boundary.LabSourceChanges[key] = change;
             foreach (var (key, version) in stagedVersions) boundary.LabSourceVersions[key] = version;
             foreach (var (key, request) in stagedRequests) boundary.LabIngestionRequests[key] = request;
+            foreach (var (owner, pin) in stagedPins) { if (pin is null) boundary.LabSourcePins.Remove(owner); else boundary.LabSourcePins[owner] = pin; }
             boundary.ForgeProtectedRecords.AddRange(stagedProtected);
             // Remove every encrypted revision and its retry material, including newly staged values.
             boundary.ForgeProtectedRecords.RemoveAll(x => boundary.ForgeProgrammes.GetValueOrDefault((x.OwnerScope, x.ProgrammeId)) is not { DeletedAt: null });
