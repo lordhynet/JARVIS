@@ -89,6 +89,7 @@ public static class IngestionText
             i = close + 1;
             if (tag == "title") { inTitle = !closing; continue; }
             if (tag == "head") { inHead = !closing; inTitle = false; continue; }
+            if (tag == "body") inHead = false;   // HTML5 lets a page omit </head>; <body> always ends the head
             if (!closing && Skipped.Contains(tag) && !(SelfClosable.Contains(tag) && html[close - 1] == '/'))
             {
                 // Everything up to this element's own closing tag is skipped, whatever it contains ("a<b" in a script, say).

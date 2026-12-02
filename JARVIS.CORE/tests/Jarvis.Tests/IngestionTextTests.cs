@@ -139,6 +139,15 @@ public sealed class IngestionTextTests
         Assert.DoesNotContain("LATE", cut.Text);
     }
 
+    // HTML5 lets a page omit </head>: <body> still ends the head, so the body's text is kept.
+    [Fact]
+    public void A_page_without_a_closing_head_still_keeps_its_body()
+    {
+        var text = IngestionText.FromHtml("<html><head><title>T</title><meta charset=utf-8><body><p>Visible</p></body></html>");
+        Assert.Equal("T", text.Title);
+        Assert.Equal("Visible", text.Text);
+    }
+
     // TEXT3: the title is bounded.
     [Fact]
     public void A_runaway_title_is_bounded()
