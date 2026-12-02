@@ -33,6 +33,7 @@ class InkEditor(val log: InkLog, loaded: InkLog.Loaded) {
         data class Add(val stroke: InkStroke) : Command
         data object Undo : Command
         data object Clear : Command
+        data class Erase(val ids: Set<String>) : Command
         data class Apply(val ops: List<InkOp>) : Command
     }
 
@@ -43,6 +44,7 @@ class InkEditor(val log: InkLog, loaded: InkLog.Loaded) {
             is Command.Add -> listOf(InkOp.Add(command.stroke))
             Command.Undo -> listOfNotNull(document.undo())
             Command.Clear -> document.clear()
+            is Command.Erase -> document.erase(command.ids)
             is Command.Apply -> command.ops
         }
         for (op in ops) {

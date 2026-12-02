@@ -53,7 +53,8 @@ class StrokeBuilder(private val widthDp: Float, private val argb: Int) {
 @Composable
 fun InkCanvas(strokes: List<InkStroke>, onStroke: (InkStroke) -> Unit, onUndo: () -> Unit, onClear: () -> Unit, notice: String?,
              readOnly: Boolean = false, onNewNotebook: () -> Unit = {}, sync: String? = null, conflict: Boolean = false,
-             onResolve: (InkConflictChoice) -> Unit = {}) {
+             onResolve: (InkConflictChoice) -> Unit = {}, onErase: (Set<String>) -> Unit = {}) {
+    val currentStrokes = androidx.compose.runtime.rememberUpdatedState(strokes)
     val density = LocalDensity.current.density
     val live = remember { mutableStateListOf<InkPoint>() }
     val screen = androidx.compose.ui.platform.LocalConfiguration.current
@@ -84,6 +85,11 @@ fun InkCanvas(strokes: List<InkStroke>, onStroke: (InkStroke) -> Unit, onUndo: (
                             event.changes.forEach { it.consume() }
                             live.clear(); live.addAll(session.live)
                             finished?.let(onStroke)
+                            // The pen's eraser end removes the owner's strokes it touches.
+                            if (session.erasing.isNotEmpty()) {
+                                val hit = InkEraser.hits(currentStrokes.value, session.erasing)
+                                if (hit.isNotEmpty()) onErase(hit)
+                            }
                         }
                     }
                 }
@@ -158,12 +164,34 @@ class InkGestureSession(private val widthDp: Float, private val argb: Int) {
     private var activeInput: InkInput? = null
     private var builder: StrokeBuilder? = null
     val live: List<InkPoint> get() = builder?.current.orEmpty()
+    /** Where the eraser end touched during the last event, in dp (empty unless erasing). */
+    var erasing: List<Pair<Float, Float>> = emptyList()
+        private set
 
     /** Forgets any stroke in progress (the canvas restarted its input handling); the palm window is kept. */
-    fun reset() { activeId = null; activeInput = null; builder = null }
+    fun reset() { activeId = null; activeInput = null; builder = null; erasing = emptyList() }
 
     /** Feeds one pointer event and returns a finished stroke, if this event ended one. */
     fun onEvent(pointers: List<Pointer>): InkStroke? {
+        erasing = emptyList()
+        // The eraser end: tracked like a stroke, but it reports where it touched instead of drawing. It counts as pen use.
+        if (activeInput == InkInput.Eraser) {
+            val eraser = pointers.firstOrNull { it.id == activeId }
+            if (eraser == null || !eraser.pressed) { reset(); return null }
+            lastPenAt = eraser.uptimeMillis
+            erasing = listOf(eraser.xDp to eraser.yDp)
+            return null
+        }
+        // ERASER1: the eraser end landing while a finger (likely a palm) is drawing drops that finger stroke, like the pen tip does.
+        val newEraser = pointers.firstOrNull { it.pressed && !it.wasPressed && it.input == InkInput.Eraser }
+        if (activeId != null && activeInput == InkInput.Finger && newEraser != null) reset()
+        if (activeId == null) {
+            pointers.firstOrNull { it.pressed && !it.wasPressed && it.input == InkInput.Eraser }?.let {
+                activeId = it.id; activeInput = InkInput.Eraser; lastPenAt = it.uptimeMillis
+                erasing = listOf(it.xDp to it.yDp)
+                return null
+            }
+        }
         var finished: InkStroke? = null
         // A new pen-down while a finger is drawing: that finger stroke was a palm, so it's dropped and the pen takes over.
         val newPen = pointers.firstOrNull { it.pressed && !it.wasPressed && it.input == InkInput.Pen }
@@ -189,4 +217,31 @@ class InkGestureSession(private val widthDp: Float, private val argb: Int) {
     }
 
     private fun end(): InkStroke? { val stroke = builder?.finish(); reset(); return stroke }
+}
+
+/** The eraser end's hit test: owner strokes passing within [RADIUS_DP] (plus half their width) of a touched point. Pure. */
+object InkEraser {
+    const val RADIUS_DP = 12f
+
+    fun hits(strokes: List<InkStroke>, touches: List<Pair<Float, Float>>, radiusDp: Float = RADIUS_DP): Set<String> =
+        strokes.filter { stroke ->
+            stroke.layer == InkLayer.Owner && touches.any { (x, y) -> near(stroke, x, y, radiusDp + stroke.widthDp / 2) }
+        }.map { it.id }.toSet()
+
+    private fun near(stroke: InkStroke, x: Float, y: Float, reach: Float): Boolean {
+        val points = stroke.points
+        if (points.size == 1) return distance(x, y, points[0].x, points[0].y, points[0].x, points[0].y) <= reach
+        for (i in 1 until points.size)
+            if (distance(x, y, points[i - 1].x, points[i - 1].y, points[i].x, points[i].y) <= reach) return true
+        return false
+    }
+
+    /** Distance from (x, y) to the segment (ax, ay)–(bx, by). */
+    private fun distance(x: Float, y: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
+        val dx = bx - ax; val dy = by - ay
+        val lengthSquared = dx * dx + dy * dy
+        val t = if (lengthSquared == 0f) 0f else (((x - ax) * dx + (y - ay) * dy) / lengthSquared).coerceIn(0f, 1f)
+        val px = ax + t * dx - x; val py = ay + t * dy - y
+        return kotlin.math.sqrt(px * px + py * py)
+    }
 }

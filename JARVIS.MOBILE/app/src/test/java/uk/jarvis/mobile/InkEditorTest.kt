@@ -37,6 +37,20 @@ class InkEditorTest {
         assertNull(queued.execute(InkEditor.Command.Undo))                          // nothing left: no-op, no write
     }
 
+    // The pen's eraser end: erased strokes are saved as tombstones and replay from the log like Undo and Clear.
+    @Test
+    fun erasingIsSavedAndReplays() {
+        val log = log()
+        val notebook = editor(log)
+        for (id in listOf("a", "b", "c")) assertNull(notebook.execute(InkEditor.Command.Add(stroke(id))))
+        assertNull(notebook.execute(InkEditor.Command.Erase(setOf("a", "c"))))
+        assertEquals(listOf("b"), notebook.document.visible.map { it.id })
+        assertEquals(listOf("b"), editor(log).document.visible.map { it.id })
+        val before = notebook.operations
+        assertNull(notebook.execute(InkEditor.Command.Erase(setOf("a"))))                 // already erased: nothing written
+        assertEquals(before, notebook.operations)
+    }
+
     // INK3: a complete frame that won't open makes the notebook read-only; nothing is acknowledged after it.
     @Test
     fun aDamagedNotebookIsReadOnlyAndKeepsItsCiphertext() {
