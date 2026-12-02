@@ -10,7 +10,7 @@ Required by addendum v1.2 §24. Each stage is tracked separately: implemented, t
 | 1c Android mode switch (V12-01 part) | `JARVIS.MOBILE/.../LabMode.kt`, `LabRoutes.kt` | yes | Android CI (unit, lint, debug build) | approved | #86 | no | Owner S24 Ultra check pending |
 | Phase 0 v1.2 supplement | `docs/engineering-lab/PHASE0_V1_2_SUPPLEMENT.md`, this file | yes (docs) | n/a | approved | #88 | n/a | Owner: fetcher approved for Phase 2; SRE books checked first (CC BY-NC-ND 4.0) |
 | 4a pen canvas and encrypted local ink log | `JARVIS.MOBILE/.../InkModel.kt`, `InkLog.kt`, `InkStore.kt`, `InkCanvas.kt` | yes | Android unit tests (JVM); no device test yet | pending | no (#90) | no | Owner ink layer, immutable stroke IDs; local only. Owner S24 Ultra check pending. |
-| 4b sync with Core and offline drawing | — | no | — | — | — | — | Next |
+| 4b sync with Core | `JARVIS.MOBILE/.../InkSync.kt`, `LabRoutes.kt`, `CoreApi.kt`, `JarvisViewModel.kt`; `Contracts/LabProtocol.cs` | yes | Android unit tests (JVM) and Core route tests; no device test yet | pending | no | no | Snapshot upload with revision guard, merge by stroke ID, no resurrection after Core delete. Offline drawing before a grant check is still to do. |
 
 **Blocked gates**, from supplement §5 and §9:
 - executable grading: no approved sandbox. The reviewer recommends a controlled VM or microVM worker outside Core (supplement section 5); this awaits owner confirmation, then an ADR and infrastructure decision;
