@@ -23,6 +23,8 @@ public enum FetchRefusal
 public sealed class FetchRefusedException(FetchRefusal reason, string detail) : Exception(detail)
 {
     public FetchRefusal Reason { get; } = reason;
+    /// <summary>The HTTP status, for an HttpError refusal only (robots.txt rules depend on it).</summary>
+    public int? Status { get; init; }
 }
 
 /// <summary>The response the transport read from one validated address (body already bounded).</summary>
@@ -159,7 +161,7 @@ public sealed class SafeFetcher(IIngestionResolver resolver, IIngestionTransport
                         throw IngestionDestination.Refuse(FetchRefusal.InvalidUrl, "The redirect location isn't a valid URL.");
                     continue;
                 }
-                if (response.Status is < 200 or > 299) throw IngestionDestination.Refuse(FetchRefusal.HttpError, $"The source answered {response.Status}.");
+                if (response.Status is < 200 or > 299) throw new FetchRefusedException(FetchRefusal.HttpError, $"The source answered {response.Status}.") { Status = response.Status };
                 if (response.Truncated || response.Body.LongLength > MaxBytes) throw IngestionDestination.Refuse(FetchRefusal.TooLarge, "The document is larger than 5 MB.");
                 var type = MediaTypeHeaderValue.TryParse(response.ContentType, out var parsed) ? parsed.MediaType?.ToLowerInvariant() : null;
                 if (type is null || !AllowedTypes.Contains(type)) throw IngestionDestination.Refuse(FetchRefusal.UnsupportedContentType, "Only HTML and plain text are fetched.");
