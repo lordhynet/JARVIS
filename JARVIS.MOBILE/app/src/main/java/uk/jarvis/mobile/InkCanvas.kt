@@ -169,7 +169,7 @@ class InkGestureSession(private val widthDp: Float, private val argb: Int) {
         private set
 
     /** Forgets any stroke in progress (the canvas restarted its input handling); the palm window is kept. */
-    fun reset() { activeId = null; activeInput = null; builder = null }
+    fun reset() { activeId = null; activeInput = null; builder = null; erasing = emptyList() }
 
     /** Feeds one pointer event and returns a finished stroke, if this event ended one. */
     fun onEvent(pointers: List<Pointer>): InkStroke? {
@@ -182,6 +182,9 @@ class InkGestureSession(private val widthDp: Float, private val argb: Int) {
             erasing = listOf(eraser.xDp to eraser.yDp)
             return null
         }
+        // ERASER1: the eraser end landing while a finger (likely a palm) is drawing drops that finger stroke, like the pen tip does.
+        val newEraser = pointers.firstOrNull { it.pressed && !it.wasPressed && it.input == InkInput.Eraser }
+        if (activeId != null && activeInput == InkInput.Finger && newEraser != null) reset()
         if (activeId == null) {
             pointers.firstOrNull { it.pressed && !it.wasPressed && it.input == InkInput.Eraser }?.let {
                 activeId = it.id; activeInput = InkInput.Eraser; lastPenAt = it.uptimeMillis

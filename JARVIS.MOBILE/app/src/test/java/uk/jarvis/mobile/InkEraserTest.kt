@@ -59,4 +59,23 @@ class InkEraserTest {
         assertEquals(listOf("b"), document.visible.map { it.id })
         assertTrue(document.erase(emptySet()).isEmpty())
     }
+
+    // ERASER1: a palm that started a finger stroke before any pen use is dropped when the eraser end lands; nothing stray is saved.
+    @Test
+    fun theEraserEndTakesOverFromARestingPalm() {
+        val s = InkGestureSession(3f, 0)
+        fun palm(pressed: Boolean, was: Boolean, t: Long) = InkGestureSession.Pointer(1L, InkInput.Finger, pressed, was, 5f, 5f, 0.5f, t)
+        fun eraser(pressed: Boolean, was: Boolean, x: Float, t: Long) = InkGestureSession.Pointer(7L, InkInput.Eraser, pressed, was, x, 0f, 0.5f, t)
+        assertEquals(null, s.onEvent(listOf(palm(true, false, 100))))
+        assertEquals(1, s.live.size)                                                           // no pen yet: the palm started a stroke
+        assertEquals(null, s.onEvent(listOf(palm(true, true, 110), eraser(true, false, 20f, 110))))
+        assertTrue(s.live.isEmpty())                                                           // the palm's stroke is dropped
+        assertEquals(listOf(20f to 0f), s.erasing)
+        assertEquals(110L, s.lastPenAt)
+        assertEquals(null, s.onEvent(listOf(palm(true, true, 120), eraser(true, true, 30f, 120))))
+        assertEquals(listOf(30f to 0f), s.erasing)
+        assertEquals(null, s.onEvent(listOf(palm(false, true, 130), eraser(false, true, 30f, 130))))   // both lift: nothing saved
+        assertTrue(s.live.isEmpty())
+        assertTrue(s.erasing.isEmpty())
+    }
 }
