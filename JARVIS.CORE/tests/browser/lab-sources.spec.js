@@ -4,6 +4,17 @@ const { test, expect } = require('@playwright/test');
 // reaches Core with the current data epoch and the revision the panel showed.
 test('the owner approves a checked source and the unchecked workbook offers no approval', async ({ page }) => {
   const headers = { 'X-Jarvis-Key': 'browser-test-only-key' };
+  const actions = '/api/lab/v1/sources/google-sre-book/actions';
+  const readBook = async () => (await (await page.request.get('/api/lab/v1/sources', { headers })).json()).find(s => s.key === 'google-sre-book');
+  // The desktop and mobile projects share one Core, so start from a known state: the book proposed.
+  const epoch = String((await (await page.request.get('/api/privacy/status', { headers })).json()).epoch);
+  let start = await readBook();
+  if (start.state !== 'Proposed') {
+    const reset = await page.request.post(actions, { headers: { ...headers, 'X-Jarvis-Data-Epoch': epoch }, data: { action: 'RestoreToProposed', baseRevision: start.revision } });
+    expect(reset.ok()).toBe(true); start = await readBook();
+  }
+  expect(start.state).toBe('Proposed');
+
   await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill(headers['X-Jarvis-Key']);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
   await page.getByRole('button', { name: 'Lab sources', exact: true }).click();
@@ -18,12 +29,11 @@ test('the owner approves a checked source and the unchecked workbook offers no a
   await book.getByRole('button', { name: 'Approve', exact: true }).click();
   await expect(book.getByText('Site Reliability Engineering (2017) · Approved')).toBeVisible();
   await expect(book.getByText(/may be fetched/)).toBeVisible();
-  const sources = await (await page.request.get('/api/lab/v1/sources', { headers })).json();
-  const approved = sources.find(s => s.key === 'google-sre-book');
-  expect(approved.state).toBe('Approved'); expect(approved.revision).toBe(2);
+  const approved = await readBook();
+  expect(approved.state).toBe('Approved'); expect(approved.revision).toBe(start.revision + 1);
 
   // A change without the data epoch is refused by Core, so the panel's epoch header is what made the approval possible.
-  const bare = await page.request.post('/api/lab/v1/sources/google-sre-book/actions', { headers, data: { action: 'Pause', baseRevision: 2 } });
+  const bare = await page.request.post(actions, { headers, data: { action: 'Pause', baseRevision: approved.revision } });
   expect(bare.status()).toBe(428);
 
   await book.getByRole('button', { name: 'Pause', exact: true }).click();
