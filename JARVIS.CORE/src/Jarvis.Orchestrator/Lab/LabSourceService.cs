@@ -32,7 +32,7 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
     public async Task<IReadOnlyList<LabSourceView>> ListAsync(LabActor actor, CancellationToken ct = default)
     {
         RequireOwner(actor);
-        if ((await privacy.StatusAsync(ct)).Erased) return [];
+        if (Erased(await privacy.StatusAsync(ct))) return [];
         return await transaction.ExecuteAsync(async writes =>
         {
             await SeedAsync(writes);
@@ -48,7 +48,7 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
     /// </summary>
     public async Task<IReadOnlyList<SourceEntry>> SnapshotAsync(CancellationToken ct = default)
     {
-        if ((await privacy.StatusAsync(ct)).Erased) return [];
+        if (Erased(await privacy.StatusAsync(ct))) return [];
         return await transaction.ExecuteAsync(async writes =>
         {
             var entries = new List<SourceEntry>();
@@ -60,6 +60,7 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
     public Task<LabSourceView> AddAsync(LabActor actor, SourceEntry candidate, CancellationToken ct = default)
     {
         RequireOwner(actor);
+        RequireStorable(candidate);
         return transaction.ExecuteAsync(async writes =>
         {
             await SeedAsync(writes);
@@ -81,6 +82,18 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
     {
         RequireOwner(actor);
         Guard.Require(command.BaseRevision > 0, 400, "The base revision is required.");
+        // SVC3: malformed input is a bad request (400), never a conflict; conflicts (409) are revision, cap and state refusals.
+        Guard.Require(Enum.IsDefined(command.Action), 400, "Unknown action.");
+        if (command.Action == LabSourceAction.RecordTerms)
+        {
+            Guard.Require(command.Terms is not null, 400, "A terms check is required.");
+            RequireStorable(command.Terms!);
+        }
+        if (command.Action == LabSourceAction.SetRequested)
+        {
+            Guard.Require(command.Requested is not null, 400, "The requested operations are required.");
+            Guard.Require((command.Requested!.Value & ~SourceRegistryActions.KnownOperations) == SourceOperation.None, 400, "That isn't a known operation.");
+        }
         return transaction.ExecuteAsync(async writes =>
         {
             await SeedAsync(writes);
@@ -92,6 +105,9 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
                 || SourceRegistryActions.AllowedAtChangeCap(command.Action.ToString()), 409,
                 "This source's change history is full. It can still be paused or excluded.");
             var entry = await Entry(writes, record);
+            // SVC3: an incomplete terms check is malformed input (400, nothing written), as ADR 0045 says.
+            if (command.Action == LabSourceAction.RecordTerms && SourceRegistryPolicy.Problems(entry with { Terms = command.Terms }) is { Count: > 0 } problems)
+                throw new DomainException(400, problems[0]);
             var decision = command.Action switch
             {
                 LabSourceAction.RecordTerms => command.Terms is { } terms
@@ -123,10 +139,18 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
     // transaction, which an erased Core refuses, so nothing is seeded while erased.
     private async Task SeedAsync(ICoreTransactionWrites writes)
     {
-        var present = (await writes.ListLabSourcesAsync(OwnerScope)).Select(x => x.Key).ToHashSet(StringComparer.Ordinal);
+        var existing = await writes.ListLabSourcesAsync(OwnerScope);
+        var keys = existing.Select(x => x.Key).ToHashSet(StringComparer.Ordinal);
+        var roots = existing.Select(x => x.NormalizedRoot).ToHashSet(StringComparer.Ordinal);
+        var count = existing.Count;
         var now = clock.GetUtcNow();
-        foreach (var seed in SourceRegistrySeed.Entries.Where(e => !present.Contains(e.Key)))
+        // SVC2: a seed whose key OR root is already present is skipped (an owner may have added that site under another key), and
+        // seeding stops at the registry cap, so a seed can never make the registry unusable.
+        foreach (var seed in SourceRegistrySeed.Entries)
         {
+            if (count >= SourceRegistryActions.MaximumSources) break;
+            if (keys.Contains(seed.Key) || roots.Contains(SourceRegistryActions.NormalizedRoot(seed.Root))) continue;
+            count++;
             var entry = seed with { State = SourceState.Proposed };
             var sequence = 1;
             if (entry.Terms is { } terms) await writes.AddLabSourceTermsAsync(TermsRecord(entry.Key, sequence++, terms, now));
@@ -137,6 +161,34 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
 
     private static void RequireOwner(LabActor actor) =>
         Guard.Require(actor.Owner, 403, "Only the owner can manage the source registry.");
+
+    // SVC3: while Core is erased there's nothing to list, but a request from before the erasure is told to reconnect (409),
+    // exactly as a write would be.
+    private static bool Erased(PrivacyStatus status)
+    {
+        if (!status.Erased) return false;
+        Guard.Require(PrivacyContext.Epoch is null || PrivacyContext.Epoch == status.Epoch, 409,
+            "This request predates data erasure. Reconnect before continuing.");
+        return true;
+    }
+
+    // SVC1: the stored column sizes, checked before any write so an oversized value is a clear 400, never a database error.
+    public const int MaximumName = 200, MaximumAddress = 2048, MaximumReviewer = 200, MaximumLicence = 200, MaximumEvidence = 4000;
+
+    private static void RequireStorable(SourceEntry entry)
+    {
+        Guard.Require(entry.Name.Length <= MaximumName, 400, $"The name is longer than {MaximumName} characters.");
+        Guard.Require(!entry.Root.IsAbsoluteUri || entry.Root.AbsoluteUri.Length <= MaximumAddress, 400, $"The root is longer than {MaximumAddress} characters.");
+        if (entry.Terms is { } terms) RequireStorable(terms);
+    }
+
+    private static void RequireStorable(TermsCheck terms)
+    {
+        Guard.Require(!terms.TermsUrl.IsAbsoluteUri || terms.TermsUrl.AbsoluteUri.Length <= MaximumAddress, 400, $"The terms address is longer than {MaximumAddress} characters.");
+        Guard.Require(terms.Reviewer.Length <= MaximumReviewer, 400, $"The reviewer is longer than {MaximumReviewer} characters.");
+        Guard.Require(terms.Licence.Length <= MaximumLicence, 400, $"The licence is longer than {MaximumLicence} characters.");
+        Guard.Require(terms.Evidence.Length <= MaximumEvidence, 400, $"The evidence is longer than {MaximumEvidence} characters.");
+    }
 
     private static async Task<SourceEntry> Entry(ICoreTransactionWrites writes, LabSourceRecord record)
     {
