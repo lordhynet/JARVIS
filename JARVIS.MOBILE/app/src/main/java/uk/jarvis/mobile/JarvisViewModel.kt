@@ -354,12 +354,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         closeInk()   // hidden while checking; reopened only after a fresh "granted"
         viewModelScope.launch {
             var grantLost = false
+            var networkFailure = false
             val status = try { if (client.labAccess(keyguardLocked = locked()).granted) LabStatus.Granted else LabStatus.NotGranted }
                 catch (error: Exception) {
                     if (error is CancellationException) throw error
                     // A loss of authority (revoked credential, erased or changed Core data) goes through the existing
                     // revocation: stop voice, clear the connection, mark privacy revoked.
                     grantLost = LabModePolicy.knownGrantLoss(error)
+                    networkFailure = LabModePolicy.networkFailure(error)
                     LabModePolicy.statusFor(error, revoked(error)) ?: run { revoke(client, CompanionAccessPolicy.eraseLegacyFor(error)); return@launch }
                 }
             // A superseded check (a newer one started, or the connection changed) never applies its result.
@@ -371,9 +373,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             // always needs a real check); a later network-only failure within the window keeps the notebook usable, unsynced.
             val now = android.os.SystemClock.elapsedRealtime()
             if (status == LabStatus.Granted) labConfirmed = client to now
+            // OFFLINE2: Core's own "not granted" ends any earlier confirmation, so a later network drop can't reopen the notebook.
+            if (status == LabStatus.NotGranted) labConfirmed = null
             val confirmedAt = labConfirmed?.takeIf { it.first === client }?.second
             // INK5: a "granted" (or offline) answer is never published for a phone that is locked now.
-            mutable.update { it.copy(lab = LabModePolicy.published(LabModePolicy.offline(status, confirmedAt, now), locked())) }
+            mutable.update { it.copy(lab = LabModePolicy.published(LabModePolicy.offline(status, networkFailure, confirmedAt, now), locked())) }
         }
     }
     fun sendHandoff(target: CompanionHandoffTarget) = work { client ->

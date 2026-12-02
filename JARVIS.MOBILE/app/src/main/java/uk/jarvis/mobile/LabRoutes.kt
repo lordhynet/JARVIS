@@ -63,11 +63,20 @@ internal object LabModePolicy {
     const val OFFLINE_WINDOW_MS = 24L * 60 * 60 * 1000
 
     /**
-     * Offline drawing: only when the access check failed for a network reason (Unreachable), on the same connection that confirmed
-     * access within the window. Never at a cold start (nothing confirmed yet), never for a lock, a refusal or a lost grant.
+     * OFFLINE1: only a pure transport failure (no answer from Core at all) can allow offline drawing. Any HTTP answer, including a
+     * 403 without a reason or a server error, and any TLS failure (a certificate or pin mismatch) never does.
      */
-    fun offline(result: LabStatus, confirmedAt: Long?, now: Long): LabStatus =
-        if (result == LabStatus.Unreachable && confirmedAt != null && now - confirmedAt in 0..OFFLINE_WINDOW_MS) LabStatus.Offline else result
+    fun networkFailure(error: Exception): Boolean =
+        error is java.io.IOException && error !is CoreHttpException && error !is javax.net.ssl.SSLException
+
+    /**
+     * Offline drawing: only when the access check failed for a network reason (Unreachable after a pure transport failure), on the
+     * same connection that confirmed access within the window. Never at a cold start (nothing confirmed yet), never for a lock, a
+     * refusal, an HTTP answer or a lost grant.
+     */
+    fun offline(result: LabStatus, networkFailure: Boolean, confirmedAt: Long?, now: Long): LabStatus =
+        if (result == LabStatus.Unreachable && networkFailure && confirmedAt != null && now - confirmedAt in 0..OFFLINE_WINDOW_MS)
+            LabStatus.Offline else result
 
     /** INK1: only Core's explicit "not granted" is a known loss of the Lab grant, which clears local ink. */
     fun knownGrantLoss(error: Exception): Boolean =
