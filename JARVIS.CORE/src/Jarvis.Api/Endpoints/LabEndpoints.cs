@@ -48,13 +48,33 @@ public static class LabEndpoints
         {
             RequireEpoch(context);
             Guard.Require(Uri.TryCreate(request.Root, UriKind.Absolute, out var root), 400, "The root must be an absolute address.");
+            Guard.Require(!string.IsNullOrWhiteSpace(request.Key) && !string.IsNullOrWhiteSpace(request.Name), 400, "A key and a name are required.");
             return sources.AddAsync(Actor(context),
-                new SourceEntry(request.Key, request.Name, root!, SourceState.Proposed, request.Requested, request.Terms), ct);
+                new SourceEntry(request.Key!, request.Name!, root!, SourceState.Proposed, request.Requested, request.Terms?.ToTerms()), ct);
         });
-        owner.MapPost("/{key}/actions", (string key, LabSourceCommand command, HttpContext context, LabSourceService sources, CancellationToken ct) =>
-        { RequireEpoch(context); return sources.ApplyAsync(Actor(context), key, command, ct); });
+        owner.MapPost("/{key}/actions", (string key, LabSourceActionRequest request, HttpContext context, LabSourceService sources, CancellationToken ct) =>
+        {
+            RequireEpoch(context);
+            return sources.ApplyAsync(Actor(context), key, new LabSourceCommand(request.Action, request.BaseRevision, request.Terms?.ToTerms(), request.Requested), ct);
+        });
     }
 
+    // ENDPT1: wire shapes with nullable text, so an omitted or null field becomes a clear 400 here rather than a crash deeper in.
+
     /// <summary>A source the owner adds. It always starts proposed; the requested operations and an optional terms check come with it.</summary>
-    public sealed record AddLabSourceRequest(string Key, string Name, string Root, SourceOperation Requested, TermsCheck? Terms = null);
+    public sealed record AddLabSourceRequest(string? Key, string? Name, string? Root, SourceOperation Requested, TermsCheckRequest? Terms = null);
+
+    /// <summary>One owner action on a source, against the revision the owner last saw.</summary>
+    public sealed record LabSourceActionRequest(LabSourceAction Action, long BaseRevision, TermsCheckRequest? Terms = null, SourceOperation? Requested = null);
+
+    /// <summary>A terms check as sent. Missing text is treated as empty (and then refused by the registry rules); the address must parse.</summary>
+    public sealed record TermsCheckRequest(string? TermsUrl, DateOnly CheckedOn, string? Reviewer, string? Licence, string? Evidence,
+        SourceOperation Allowed, bool PrivateUseOnly)
+    {
+        public TermsCheck ToTerms()
+        {
+            Guard.Require(Uri.TryCreate(TermsUrl, UriKind.Absolute, out var url), 400, "The terms address must be an absolute address.");
+            return new(url!, CheckedOn, Reviewer ?? "", Licence ?? "", Evidence ?? "", Allowed, PrivateUseOnly);
+        }
+    }
 }

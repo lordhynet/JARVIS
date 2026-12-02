@@ -61,4 +61,25 @@ public sealed class LabSourceEndpointTests
         var book = (await owner.GetFromJsonAsync<LabSourceView[]>(Sources, LifeScenarioTests.Json))!.Single(x => x.Key == "google-sre-book");
         Assert.Equal(SourceState.Proposed, book.State);
     }
+
+    // ENDPT1: omitted or null fields are a clear 400, never a server error, and change nothing.
+    [Theory]
+    [InlineData("", """{"key":"a","root":"https://docs.example.org/","requested":"Link"}""")]
+    [InlineData("", """{"name":"A","root":"https://docs.example.org/","requested":"Link"}""")]
+    [InlineData("", """{"key":null,"name":null,"root":"https://docs.example.org/","requested":"Link"}""")]
+    [InlineData("", """{"key":"a","name":"A","root":"https://docs.example.org/","requested":"Link","terms":{"checkedOn":"2026-12-02","allowed":"Link","privateUseOnly":false}}""")]
+    [InlineData("/google-sre-book/actions", """{"action":"RecordTerms","baseRevision":1,"terms":{"checkedOn":"2026-12-02","allowed":"Link","privateUseOnly":false}}""")]
+    [InlineData("/google-sre-book/actions", """{"action":"RecordTerms","baseRevision":1,"terms":{"termsUrl":"https://example.org/terms","checkedOn":"2026-12-02","allowed":"Link","privateUseOnly":false}}""")]
+    [InlineData("/google-sre-book/actions", """{"action":"RecordTerms","baseRevision":1}""")]
+    public async Task Missing_fields_are_bad_requests_not_server_errors(string path, string json)
+    {
+        using var host = new JarvisApiFactory(); using var owner = await Owner(host);
+        await owner.GetAsync(Sources);                                                               // seed first
+        using var content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
+        using var response = await owner.PostAsync(Sources + path, content);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var listed = (await owner.GetFromJsonAsync<LabSourceView[]>(Sources, LifeScenarioTests.Json))!;
+        Assert.Equal(SourceRegistrySeed.Entries.Count, listed.Length);                               // nothing was added
+        Assert.Equal(1L, listed.Single(x => x.Key == "google-sre-book").Revision);                    // nothing was changed
+    }
 }
