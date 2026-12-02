@@ -6,11 +6,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -57,6 +60,9 @@ fun InkCanvas(strokes: List<InkStroke>, onStroke: (InkStroke) -> Unit, onUndo: (
              onResolve: (InkConflictChoice) -> Unit = {}) {
     val density = LocalDensity.current.density
     val live = remember { mutableStateListOf<InkPoint>() }
+    val screen = androidx.compose.ui.platform.LocalConfiguration.current
+    val canvasHeight = InkInputPolicy.canvasHeightDp(screen.screenWidthDp, screen.screenHeightDp).dp
+    var lastPenAt by remember { androidx.compose.runtime.mutableLongStateOf(-1L) }
     val ink = JarvisColors.Mint
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -65,12 +71,24 @@ fun InkCanvas(strokes: List<InkStroke>, onStroke: (InkStroke) -> Unit, onUndo: (
             if (readOnly) OutlinedButton(onClick = onNewNotebook, Modifier.heightIn(min = 48.dp)) { Text("Start a new notebook", color = JarvisColors.Text) }
         }
         Canvas(
-            Modifier.fillMaxWidth().heightIn(min = 420.dp).clip(RoundedCornerShape(12.dp)).background(JarvisColors.MintDeep)
+            Modifier.fillMaxWidth().height(canvasHeight).clip(RoundedCornerShape(12.dp)).background(JarvisColors.MintDeep)
                 .semantics { contentDescription = "Drawing canvas with ${strokes.size} strokes" }
                 .pointerInput(density, readOnly) {
                     if (readOnly) return@pointerInput   // INK3: a damaged notebook accepts no new strokes
                     awaitEachGesture {
-                        val down = awaitFirstDown()
+                        var down = awaitFirstDown()
+                        if (!InkInputPolicy.accepts(inputOf(down.type), lastPenAt, down.uptimeMillis)) {
+                            // Palm rejection: ignore this touch, but if a pen starts while it rests, draw with the pen.
+                            var pen: androidx.compose.ui.input.pointer.PointerInputChange? = null
+                            while (pen == null) {
+                                val event = awaitPointerEvent()
+                                pen = event.changes.firstOrNull { it.pressed && !it.previousPressed && inputOf(it.type) == InkInput.Pen }
+                                event.changes.forEach { it.consume() }
+                                if (pen == null && event.changes.none { it.pressed }) return@awaitEachGesture
+                            }
+                            down = pen
+                        }
+                        if (inputOf(down.type) == InkInput.Pen) lastPenAt = down.uptimeMillis
                         val builder = StrokeBuilder(widthDp = 3f, argb = ink.toArgb())
                         live.clear()
                         builder.add(down.position.x / density, down.position.y / density, down.pressure, down.uptimeMillis)
@@ -80,6 +98,7 @@ fun InkCanvas(strokes: List<InkStroke>, onStroke: (InkStroke) -> Unit, onUndo: (
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             builder.add(change.position.x / density, change.position.y / density, change.pressure, change.uptimeMillis)
                             change.consume()
+                            if (inputOf(change.type) == InkInput.Pen) lastPenAt = change.uptimeMillis
                             live.clear(); live.addAll(builder.current)
                             if (!change.pressed) break
                         }
@@ -110,4 +129,34 @@ private fun DrawScope.drawInk(points: List<InkPoint>, color: Color, widthDp: Flo
         for (i in 1 until points.size) lineTo(points[i].x * density, points[i].y * density)
     }
     drawPath(path, color, style = Stroke(width = widthDp * density, cap = StrokeCap.Round, join = StrokeJoin.Round))
+}
+
+/** What touched the canvas. */
+enum class InkInput { Pen, Finger, Eraser, Other }
+
+/**
+ * Tablet readiness (v1.2 §16): works with a finger or whatever pen the device ships with, nothing extra to buy. A pen always draws;
+ * once a pen has been used, finger touches are ignored for two minutes so a resting palm leaves no marks (palm rejection); an eraser
+ * tip never draws. Larger screens get a canvas sized to the screen instead of a fixed phone height.
+ */
+object InkInputPolicy {
+    const val PALM_WINDOW_MS = 120_000L
+    const val PHONE_CANVAS_DP = 420
+
+    fun accepts(input: InkInput, lastPenAt: Long, now: Long): Boolean = when (input) {
+        InkInput.Pen, InkInput.Other -> true
+        InkInput.Eraser -> false
+        InkInput.Finger -> lastPenAt < 0 || now - lastPenAt > PALM_WINDOW_MS
+    }
+
+    /** Canvas height in dp: a fixed phone height, or about three quarters of the screen on a tablet (smallest side 600 dp or more). */
+    fun canvasHeightDp(screenWidthDp: Int, screenHeightDp: Int): Int =
+        if (minOf(screenWidthDp, screenHeightDp) >= 600) maxOf(PHONE_CANVAS_DP, (screenHeightDp * 0.72).toInt()) else PHONE_CANVAS_DP
+}
+
+private fun inputOf(type: androidx.compose.ui.input.pointer.PointerType): InkInput = when (type) {
+    androidx.compose.ui.input.pointer.PointerType.Stylus -> InkInput.Pen
+    androidx.compose.ui.input.pointer.PointerType.Eraser -> InkInput.Eraser
+    androidx.compose.ui.input.pointer.PointerType.Touch -> InkInput.Finger
+    else -> InkInput.Other
 }
