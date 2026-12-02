@@ -39,5 +39,22 @@ public static class LabEndpoints
         { RequireEpoch(context); return notebooks.SaveCanvasAsync(Actor(context), id, request, ct); });
         group.MapPost("/notebooks/{id:guid}/delete", (Guid id, DeleteLabNotebookRequest request, HttpContext context, LabNotebookService notebooks, CancellationToken ct) =>
         { RequireEpoch(context); return notebooks.DeleteAsync(Actor(context), id, request, ct); });
+
+        // The source registry's owner controls (ADR 0045): the owner's authenticated session only. A Lab device grant is not owner
+        // authority, and phone controls wait for their own step-up design. Changes carry the data epoch like notebook changes.
+        var owner = app.MapGroup(Prefix + "/sources").WithTags("Engineering Lab sources").RequireAuthorization(CorePolicies.Owner);
+        owner.MapGet("", (HttpContext context, LabSourceService sources, CancellationToken ct) => sources.ListAsync(Actor(context), ct));
+        owner.MapPost("", (AddLabSourceRequest request, HttpContext context, LabSourceService sources, CancellationToken ct) =>
+        {
+            RequireEpoch(context);
+            Guard.Require(Uri.TryCreate(request.Root, UriKind.Absolute, out var root), 400, "The root must be an absolute address.");
+            return sources.AddAsync(Actor(context),
+                new SourceEntry(request.Key, request.Name, root!, SourceState.Proposed, request.Requested, request.Terms), ct);
+        });
+        owner.MapPost("/{key}/actions", (string key, LabSourceCommand command, HttpContext context, LabSourceService sources, CancellationToken ct) =>
+        { RequireEpoch(context); return sources.ApplyAsync(Actor(context), key, command, ct); });
     }
+
+    /// <summary>A source the owner adds. It always starts proposed; the requested operations and an optional terms check come with it.</summary>
+    public sealed record AddLabSourceRequest(string Key, string Name, string Root, SourceOperation Requested, TermsCheck? Terms = null);
 }
