@@ -39,6 +39,23 @@ public sealed class SourceRegistryActionsTests
         Assert.False(SourceRegistryActions.Approve(Entry(terms: Terms with { Evidence = "" })).Allowed);      // incomplete terms
         Assert.False(SourceRegistryActions.Approve(Entry(SourceState.Approved, Terms)).Allowed);              // already approved
         Assert.Equal(SourceState.Approved, SourceRegistryActions.Approve(Entry(SourceState.Paused, Terms)).Result!.State);
+        // ACT1: an excluded source is restored to proposed before it can be approved.
+        var excluded = Entry(SourceState.Excluded, Terms);
+        Assert.Equal("Restore an excluded source to proposed before approving.", SourceRegistryActions.Approve(excluded).Refusal);
+        var restored = SourceRegistryActions.RestoreToProposed(excluded).Result!;
+        Assert.Equal(SourceState.Approved, SourceRegistryActions.Approve(restored).Result!.State);
+    }
+
+    // ACT2: unknown operation bits are refused, and an unchanged request writes nothing.
+    [Fact]
+    public void Unknown_operations_and_no_op_requests_are_refused()
+    {
+        var unknown = SourceOperation.Link | (SourceOperation)16;
+        Assert.False(SourceRegistryActions.Add(Entry() with { Requested = unknown }, []).Allowed);
+        Assert.False(SourceRegistryActions.SetRequested(Entry(SourceState.Approved, Terms), unknown).Allowed);
+        Assert.Equal("Nothing would change.", SourceRegistryActions.SetRequested(Entry(SourceState.Approved, Terms), All).Refusal);
+        Assert.Equal("Nothing would change.",                                                        // Link is implied, so this is the same request
+            SourceRegistryActions.SetRequested(Entry(requested: SourceOperation.Link | SourceOperation.Excerpt), SourceOperation.Excerpt).Refusal);
     }
 
     [Fact]

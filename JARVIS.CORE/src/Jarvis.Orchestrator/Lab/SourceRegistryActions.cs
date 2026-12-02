@@ -27,6 +27,10 @@ public static class SourceRegistryActions
     public const int MaximumTermsChecks = 200;
     public const int MaximumChanges = 2_000;
 
+    /// <summary>ACT2: every defined operation; any other bit is refused rather than stored.</summary>
+    public const SourceOperation KnownOperations =
+        SourceOperation.Link | SourceOperation.Excerpt | SourceOperation.StoreFull | SourceOperation.DeriveExercise;
+
     /// <summary>The root as compared for uniqueness: the same case-insensitive comparison as <see cref="SourceRegistryPolicy.Problems(IReadOnlyCollection{SourceEntry})"/>.</summary>
     public static string NormalizedRoot(Uri root) => root.IsAbsoluteUri ? root.AbsoluteUri.ToLowerInvariant() : root.OriginalString.ToLowerInvariant();
 
@@ -34,6 +38,7 @@ public static class SourceRegistryActions
     {
         var entry = candidate with { State = SourceState.Proposed };
         if (SourceRegistryPolicy.Problems(entry) is { Count: > 0 } problems) return SourceDecision.Refuse(problems[0]);
+        if ((entry.Requested & ~KnownOperations) != SourceOperation.None) return SourceDecision.Refuse("That isn't a known operation.");
         if (existing.Count >= MaximumSources) return SourceDecision.Refuse("The registry is full.");
         if (existing.Any(e => string.Equals(e.Key, entry.Key, StringComparison.Ordinal))) return SourceDecision.Refuse("That key is already used.");
         if (existing.Any(e => NormalizedRoot(e.Root) == NormalizedRoot(entry.Root))) return SourceDecision.Refuse("Another source already has that root.");
@@ -60,6 +65,8 @@ public static class SourceRegistryActions
     public static SourceDecision Approve(SourceEntry entry)
     {
         if (entry.State == SourceState.Approved) return SourceDecision.Refuse("It's already approved.");
+        // ACT1: an exclusion is undone only by restoring to proposed, never by approving straight away.
+        if (entry.State == SourceState.Excluded) return SourceDecision.Refuse("Restore an excluded source to proposed before approving.");
         if (SourceRegistryPolicy.Problems(entry) is { Count: > 0 } problems) return SourceDecision.Refuse(problems[0]);
         if (entry.Terms is null) return SourceDecision.Refuse("Record a terms check before approving.");
         if (entry.NeverFetch) return SourceDecision.Refuse("This source is link-only and can't be approved for more.");
@@ -72,7 +79,10 @@ public static class SourceRegistryActions
     public static SourceDecision SetRequested(SourceEntry entry, SourceOperation requested)
     {
         if (entry.State == SourceState.Excluded) return SourceDecision.Refuse("An excluded source can't be changed.");
+        if ((requested & ~KnownOperations) != SourceOperation.None) return SourceDecision.Refuse("That isn't a known operation.");
         requested |= SourceOperation.Link;
+        // ACT2: an unchanged request writes nothing (no new revision or audit row).
+        if (requested == entry.Requested) return SourceDecision.Refuse("Nothing would change.");
         var widened = (requested & ~entry.Requested) != SourceOperation.None;
         var state = widened && entry.State == SourceState.Approved ? SourceState.Proposed : entry.State;
         return SourceDecision.To(entry with { Requested = requested, State = state });
