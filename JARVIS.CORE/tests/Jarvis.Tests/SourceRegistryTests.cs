@@ -1,4 +1,5 @@
 using Jarvis.Api.Ingestion;
+using Jarvis.Orchestrator.Lab;
 
 namespace Jarvis.Tests;
 

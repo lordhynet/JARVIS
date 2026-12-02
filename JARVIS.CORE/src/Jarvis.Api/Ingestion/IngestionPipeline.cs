@@ -1,3 +1,5 @@
+using Jarvis.Orchestrator.Lab;
+
 namespace Jarvis.Api.Ingestion;
 
 /// <summary>What happened to one ingestion request.</summary>
