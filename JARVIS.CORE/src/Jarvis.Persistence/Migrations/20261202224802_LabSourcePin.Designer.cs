@@ -91,7 +91,7 @@ namespace Jarvis.Persistence.Migrations
 
                     b.ToTable("ForgeCapacity", null, t =>
                         {
-                            t.HasCheckConstraint("CK_ForgeCapacity_Envelope", "\"Revision\">0 AND \"ExpectedRevision\">=0 AND \"ExpectedRevision\"::bigint+1=\"Revision\" AND \"Epoch\">=0\r\nAND \"Version\"=1 AND \"RetryVersion\"=1 AND octet_length(\"Nonce\")=12 AND octet_length(\"Tag\")=16\r\nAND octet_length(\"Ciphertext\")<=65536 AND octet_length(\"RetryMac\")=32");
+                            t.HasCheckConstraint("CK_ForgeCapacity_Envelope", "\"Revision\">0 AND \"ExpectedRevision\">=0 AND \"ExpectedRevision\"::bigint+1=\"Revision\" AND \"Epoch\">=0\nAND \"Version\"=1 AND \"RetryVersion\"=1 AND octet_length(\"Nonce\")=12 AND octet_length(\"Tag\")=16\nAND octet_length(\"Ciphertext\")<=65536 AND octet_length(\"RetryMac\")=32");
                         });
                 });
 
@@ -161,7 +161,7 @@ namespace Jarvis.Persistence.Migrations
 
                     b.ToTable("ForgeCheckIns", null, t =>
                         {
-                            t.HasCheckConstraint("CK_ForgeCheckIns_Envelope", "\"Revision\">0 AND \"ExpectedRevision\">=0 AND \"ExpectedRevision\"::bigint+1=\"Revision\" AND \"Epoch\">=0\r\nAND \"Version\"=1 AND \"RetryVersion\"=1 AND octet_length(\"Nonce\")=12 AND octet_length(\"Tag\")=16\r\nAND octet_length(\"Ciphertext\")<=65536 AND octet_length(\"RetryMac\")=32");
+                            t.HasCheckConstraint("CK_ForgeCheckIns_Envelope", "\"Revision\">0 AND \"ExpectedRevision\">=0 AND \"ExpectedRevision\"::bigint+1=\"Revision\" AND \"Epoch\">=0\nAND \"Version\"=1 AND \"RetryVersion\"=1 AND octet_length(\"Nonce\")=12 AND octet_length(\"Tag\")=16\nAND octet_length(\"Ciphertext\")<=65536 AND octet_length(\"RetryMac\")=32");
                         });
                 });
 

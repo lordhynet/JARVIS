@@ -60,6 +60,16 @@ public sealed class LabSourcePinStorageTests
             throw new InvalidOperationException("rolled back");
         }));
         await store.ExecuteAsync(async w => { Assert.Equal(3, (await w.ReadLabSourcePinAsync(Owner))!.Revision); return 0; });
+        // A stored PIN deleted in a transaction can't be set again in that transaction, whatever the revision; nothing changes.
+        foreach (var again in new[] { Pin(1), Pin(4) })
+            Assert.Equal(409, (await Assert.ThrowsAsync<DomainException>(() => store.ExecuteAsync(async w =>
+            {
+                await w.DeleteLabSourcePinAsync(Owner);
+                Assert.Null(await w.ReadLabSourcePinAsync(Owner));
+                await w.SaveLabSourcePinAsync(again);
+                return 0;
+            }))).StatusCode);
+        await store.ExecuteAsync(async w => { AssertSame(Pin(3, failures: 5, lockedUntil: At.AddMinutes(15)), await w.ReadLabSourcePinAsync(Owner)); return 0; });
         // Removing the PIN: gone inside the transaction, can't be set again in the same one, and can be set afresh afterwards.
         await store.ExecuteAsync(async w =>
         {
@@ -71,6 +81,12 @@ public sealed class LabSourcePinStorageTests
         Assert.Equal(409, (await Assert.ThrowsAsync<DomainException>(() => store.ExecuteAsync(async w =>
         {
             await w.SaveLabSourcePinAsync(Pin(1)); await w.DeleteLabSourcePinAsync(Owner); await w.SaveLabSourcePinAsync(Pin(1));
+            return 0;
+        }))).StatusCode);
+        // The same holds when there was no PIN to delete.
+        Assert.Equal(409, (await Assert.ThrowsAsync<DomainException>(() => store.ExecuteAsync(async w =>
+        {
+            await w.DeleteLabSourcePinAsync(Owner); await w.SaveLabSourcePinAsync(Pin(1));
             return 0;
         }))).StatusCode);
         await store.ExecuteAsync(async w =>

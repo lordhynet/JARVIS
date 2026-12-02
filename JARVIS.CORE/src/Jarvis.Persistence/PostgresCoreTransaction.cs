@@ -166,23 +166,26 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
             row.Apply(request);
         }
         // ADR 0046: the Lab-sources PIN. Revision is the concurrency token of the row, so a stale save fails the transaction.
+        // Deletions are remembered here, not read from the change tracker: removing a row added in this transaction detaches it,
+        // and removing an absent row tracks nothing, so the tracker alone can't say a PIN was deleted in this transaction.
+        private readonly HashSet<string> deletedLabSourcePins = new(StringComparer.Ordinal);
         public async Task<LabSourcePinRecord?> ReadLabSourcePinAsync(string ownerScope)
         {
-            var tracked = db.ChangeTracker.Entries<LabSourcePinRow>().SingleOrDefault(e => e.Entity.OwnerScope == ownerScope);
-            if (tracked is not null) return tracked.State == EntityState.Deleted ? null : tracked.Entity.Contract();
-            return (await db.LabSourcePins.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope, ct))?.Contract();
+            if (deletedLabSourcePins.Contains(ownerScope)) return null;
+            var row = db.LabSourcePins.Local.SingleOrDefault(x => x.OwnerScope == ownerScope) ?? await db.LabSourcePins.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope, ct);
+            return row?.Contract();
         }
         public async Task SaveLabSourcePinAsync(LabSourcePinRecord pin)
         {
-            var entry = db.ChangeTracker.Entries<LabSourcePinRow>().SingleOrDefault(e => e.Entity.OwnerScope == pin.OwnerScope);
-            Guard.Require(entry is null || entry.State != EntityState.Deleted, 409, "The Lab-sources PIN changed at the same time. Try again.");
-            var row = entry?.Entity ?? await db.LabSourcePins.SingleOrDefaultAsync(x => x.OwnerScope == pin.OwnerScope, ct);
+            Guard.Require(!deletedLabSourcePins.Contains(pin.OwnerScope), 409, "The Lab-sources PIN changed at the same time. Try again.");
+            var row = db.LabSourcePins.Local.SingleOrDefault(x => x.OwnerScope == pin.OwnerScope) ?? await db.LabSourcePins.SingleOrDefaultAsync(x => x.OwnerScope == pin.OwnerScope, ct);
             Guard.Require(pin.Revision == (row?.Revision ?? 0) + 1, 409, "The Lab-sources PIN changed at the same time. Try again.");
             if (row is null) { row = new() { OwnerScope = pin.OwnerScope }; db.LabSourcePins.Add(row); }
             row.Apply(pin);
         }
         public async Task DeleteLabSourcePinAsync(string ownerScope)
         {
+            if (!deletedLabSourcePins.Add(ownerScope)) return;
             var row = db.LabSourcePins.Local.SingleOrDefault(x => x.OwnerScope == ownerScope) ?? await db.LabSourcePins.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope, ct);
             if (row is not null) db.LabSourcePins.Remove(row);
         }
