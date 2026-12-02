@@ -62,6 +62,7 @@ async function api(path, body, method, binary = false, extraHeaders = {}) {
     verb === 'POST' && /^\/agents\/actions\/[^/]+\/approve$/.test(path) ||
     verb === 'DELETE' && /^\/agents\/tool-grants\/[^/]+$/.test(path) ||
     verb === 'POST' && /^\/domains\/[^/]+\/(activate|disable|rollback)$/.test(path) ||
+    verb === 'POST' && /^\/lab\/v1\/sources\/[^/]+\/fetch$/.test(path) ||
     verb === 'POST' && /^\/tools\/[^/]+\/confirm$/.test(path) ||
     verb === 'POST' && /^\/budget\/(approvals(?:\/[^/]+\/revoke)?|legacy\/[^/]+\/classify)$/.test(path) ||
     verb === 'GET' && /^\/budget\/legacy\/[^/]+\/preview$/.test(path) ||
@@ -78,7 +79,8 @@ async function api(path, body, method, binary = false, extraHeaders = {}) {
   if (!response.ok) {
     if (browserAccess?.enrolled && response.status === 401) $('disconnect').click();
     if (browserAccess?.enrolled && ownerCall && response.status === 403) { ownerElevation = null; renderBrowserAccess(); }
-    throw new Error(data.error || data.detail || Object.values(data.errors || {}).flat().join(' ') || `Request failed (${response.status}).`);
+    const failure = new Error(data.error || data.detail || Object.values(data.errors || {}).flat().join(' ') || `Request failed (${response.status}).`);
+    failure.status = response.status; throw failure;
   }
   return data;
 }

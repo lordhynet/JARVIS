@@ -79,3 +79,71 @@ test('a source change carries the epoch the panel loaded and a stale view is ref
   await book.getByRole('button', { name: 'Approve', exact: true }).click();
   await expect(book.getByText('Site Reliability Engineering (2017) · Approved')).toBeVisible();
 });
+
+// ADR 0047: the fetch form appears only for an approved, fetchable source; the request carries owner step-up, the loaded data
+// epoch and a request id that is reused on retry; Core refuses while fetching is switched off (the test server's default).
+test('the fetch form sends an owner step-up request and shows the refusal while fetching is off', async ({ page }) => {
+  const headers = { 'X-Jarvis-Key': 'browser-test-only-key' };
+  const actions = '/api/lab/v1/sources/google-sre-book/actions';
+  const fetchPath = '/api/lab/v1/sources/google-sre-book/fetch';
+  const readBook = async () => (await (await page.request.get('/api/lab/v1/sources', { headers })).json()).find(s => s.key === 'google-sre-book');
+  const epoch = String((await (await page.request.get('/api/privacy/status', { headers })).json()).epoch);
+  let book = await readBook();
+  if (book.state !== 'Proposed') {
+    await page.request.post(actions, { headers: { ...headers, 'X-Jarvis-Data-Epoch': epoch }, data: { action: 'RestoreToProposed', baseRevision: book.revision } });
+    book = await readBook();
+  }
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill(headers['X-Jarvis-Key']);
+  await page.getByLabel('Owner key (optional)', { exact: true }).fill('browser-test-only-owner-management-123456789');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Lab sources', exact: true }).click();
+  const row = page.locator('[data-panel=sources] [data-source="google-sre-book"]');
+  await expect(row.getByText('Site Reliability Engineering (2017) · Proposed')).toBeVisible();
+  await expect(row.getByRole('button', { name: 'Fetch this page', exact: true })).toHaveCount(0);       // not approved: no fetch form
+  await row.getByRole('button', { name: 'Approve', exact: true }).click();
+  await expect(row.getByText('Site Reliability Engineering (2017) · Approved')).toBeVisible();
+
+  const sent = [];
+  page.on('request', request => { if (new URL(request.url()).pathname === fetchPath) sent.push({ headers: request.headers(), body: request.postDataJSON() }); });
+  await row.getByLabel('Page address for google-sre-book').fill('https://sre.google/sre-book/postmortem-culture/');
+  await row.getByRole('button', { name: 'Fetch this page', exact: true }).click();
+  await expect(row.getByText('Fetching Lab sources is switched off on this Core.')).toBeVisible();
+  await row.getByRole('button', { name: 'Fetch this page', exact: true }).click();
+  await expect.poll(() => sent.length).toBe(2);
+  expect(sent[0].headers['x-jarvis-owner-key']).toBeTruthy();
+  expect(sent[0].headers['x-jarvis-data-epoch']).toBe(epoch);
+  expect(sent[0].body.url).toBe('https://sre.google/sre-book/postmortem-culture/');
+  expect(sent[0].body.requestId).toMatch(/^[0-9a-f-]{36}$/);
+  expect(sent[1].body.requestId).toBe(sent[0].body.requestId);                                        // an unanswered request keeps its id
+  expect((await (await page.request.get('/api/privacy/export', { headers: { ...headers, 'X-Jarvis-Owner-Key': 'browser-test-only-owner-management-123456789' } })).json()).labIngestionRequests).toBeUndefined();
+});
+
+// FORM1: after a conflict (409) Core will never answer that request id, so the next click takes a new one; a 503 keeps it.
+test('a conflict makes the fetch form take a new request id', async ({ page }) => {
+  const headers = { 'X-Jarvis-Key': 'browser-test-only-key' };
+  const actions = '/api/lab/v1/sources/google-sre-book/actions';
+  const readBook = async () => (await (await page.request.get('/api/lab/v1/sources', { headers })).json()).find(s => s.key === 'google-sre-book');
+  const epoch = String((await (await page.request.get('/api/privacy/status', { headers })).json()).epoch);
+  let book = await readBook();
+  if (book.state !== 'Approved') {
+    if (book.state !== 'Proposed') { await page.request.post(actions, { headers: { ...headers, 'X-Jarvis-Data-Epoch': epoch }, data: { action: 'RestoreToProposed', baseRevision: book.revision } }); book = await readBook(); }
+    await page.request.post(actions, { headers: { ...headers, 'X-Jarvis-Data-Epoch': epoch }, data: { action: 'Approve', baseRevision: book.revision } });
+  }
+  const ids = []; let answer = 409;
+  await page.route('**/api/lab/v1/sources/google-sre-book/fetch', async route => {
+    ids.push(route.request().postDataJSON().requestId);
+    await route.fulfill({ status: answer, contentType: 'application/json', body: JSON.stringify({ error: answer === 409 ? 'That request is still in progress or was interrupted.' : 'Fetching Lab sources is switched off on this Core.' }) });
+  });
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill(headers['X-Jarvis-Key']);
+  await page.getByLabel('Owner key (optional)', { exact: true }).fill('browser-test-only-owner-management-123456789');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Lab sources', exact: true }).click();
+  const row = page.locator('[data-panel=sources] [data-source="google-sre-book"]');
+  const fetchButton = row.getByRole('button', { name: 'Fetch this page', exact: true });
+  await fetchButton.click(); await expect(row.getByText('That request is still in progress or was interrupted.')).toBeVisible();
+  answer = 503;
+  await fetchButton.click(); await expect(row.getByText('Fetching Lab sources is switched off on this Core.')).toBeVisible();
+  await fetchButton.click(); await expect.poll(() => ids.length).toBe(3);
+  expect(ids[1]).not.toBe(ids[0]);          // after the 409: a new id
+  expect(ids[2]).toBe(ids[1]);              // after the 503: the same id, so a retry replays
+});
