@@ -23,6 +23,8 @@ public sealed class MemoryPrivacyBoundary
     internal Dictionary<(string Owner, string Key), LabSourceRecord> LabSources { get; } = [];
     internal Dictionary<(string Owner, string Key, int Sequence), LabSourceTermsRecord> LabSourceTerms { get; } = [];
     internal Dictionary<(string Owner, string Key, int Sequence), LabSourceChangeRecord> LabSourceChanges { get; } = [];
+    internal Dictionary<(string Owner, string Key, int Sequence), LabSourceVersionRecord> LabSourceVersions { get; } = [];
+    internal Dictionary<(string Owner, Guid Id), LabIngestionRequestRecord> LabIngestionRequests { get; } = [];
     internal List<Jarvis.Orchestrator.Forge.ForgeProtectedRecord> ForgeProtectedRecords { get; } = [];
     public Jarvis.Orchestrator.Travel.TravelState Travel { get; internal set; } = new();
     public Jarvis.Orchestrator.Recordings.RecordingState Recordings { get; internal set; } = new();
@@ -154,6 +156,9 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
                 LabSources = boundary.LabSources.Count == 0 ? null : boundary.LabSources.Values.OrderBy(x => x.OwnerScope, StringComparer.Ordinal).ThenBy(x => x.Key, StringComparer.Ordinal).ToArray(),
                 LabSourceTerms = boundary.LabSourceTerms.Count == 0 ? null : boundary.LabSourceTerms.Values.OrderBy(x => x.OwnerScope, StringComparer.Ordinal).ThenBy(x => x.Key, StringComparer.Ordinal).ThenBy(x => x.Sequence).ToArray(),
                 LabSourceChanges = boundary.LabSourceChanges.Count == 0 ? null : boundary.LabSourceChanges.Values.OrderBy(x => x.OwnerScope, StringComparer.Ordinal).ThenBy(x => x.Key, StringComparer.Ordinal).ThenBy(x => x.Sequence).ToArray(),
+                // ADR 0047: manifests only; stored text is never exported.
+                LabSourceVersions = boundary.LabSourceVersions.Count == 0 ? null : boundary.LabSourceVersions.Values.OrderBy(x => x.OwnerScope, StringComparer.Ordinal).ThenBy(x => x.SourceKey, StringComparer.Ordinal).ThenBy(x => x.Sequence).Select(x => x with { Text = null }).ToArray(),
+                LabIngestionRequests = boundary.LabIngestionRequests.Count == 0 ? null : boundary.LabIngestionRequests.Values.OrderBy(x => x.StartedAt).ThenBy(x => x.RequestId).ToArray(),
                 ForgeProtectedRecords = protectedExport,
                 ExportSensitivity = protectedExport is null ? null : ForgeProtectedRevisionExport.Sensitivity,
                 ExportStorageAdvice = protectedExport is null ? null : ForgeProtectedRevisionExport.StorageAdvice });
@@ -200,7 +205,7 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
                 DeviceGrants = boundary.DeviceGrants.Count, DeviceCommands = boundary.DeviceCommands.Count,
                 DeviceReceipts = boundary.DeviceReceipts.Values.Sum(x => x.Count), ContextMemories = state.ContextMemories.Count,
                 ForgeProgrammes = boundary.ForgeProgrammes.Count, CreationReceipts = state.CreationReceipts.Count, LabNotebooks = boundary.LabNotebooks.Count,
-                LabSources = boundary.LabSources.Count
+                LabSources = boundary.LabSources.Count, LabSourceVersions = boundary.LabSourceVersions.Count
             };
             removed = RecordingRetention.Counts(boundary.Recordings, removed);
             recordingFiles?.EraseAsync(ct).GetAwaiter().GetResult();
@@ -215,6 +220,8 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
             boundary.LabSources.Clear();
             boundary.LabSourceTerms.Clear();
             boundary.LabSourceChanges.Clear();
+            boundary.LabSourceVersions.Clear();
+            boundary.LabIngestionRequests.Clear();
             boundary.ForgeProtectedRecords.Clear();
             boundary.Status = new(boundary.Status.Epoch + 1, boundary.Status.Revision + 1, true, now, request.RequestId); boundary.ErasureKeyFingerprint = fingerprint;
             boundary.Jobs[request.RequestId] = new(request.RequestId, "erasure", PrivacyData.Hash("erasure:" + boundary.Status.Epoch), now, removed);

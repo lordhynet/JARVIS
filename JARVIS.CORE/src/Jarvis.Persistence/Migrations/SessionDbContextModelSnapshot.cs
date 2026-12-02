@@ -718,6 +718,52 @@ namespace Jarvis.Persistence.Migrations
                     b.ToTable("InterviewRecordings", (string)null);
                 });
 
+            modelBuilder.Entity("Jarvis.Persistence.LabIngestionRequestRow", b =>
+                {
+                    b.Property<string>("OwnerScope")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("Epoch")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<string>("RequestedUrl")
+                        .IsRequired()
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<string>("SourceKey")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("State")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("StorageMode")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("TermsSequence")
+                        .HasColumnType("integer");
+
+                    b.HasKey("OwnerScope", "RequestId");
+
+                    b.ToTable("LabIngestionRequests", (string)null);
+                });
+
             modelBuilder.Entity("Jarvis.Persistence.LabMutationReceiptRow", b =>
                 {
                     b.Property<string>("OwnerScope")
@@ -861,6 +907,11 @@ namespace Jarvis.Persistence.Migrations
                     b.Property<int>("NextSequence")
                         .HasColumnType("integer");
 
+                    b.Property<int>("NextVersionSequence")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1);
+
                     b.Property<string>("NormalizedRoot")
                         .IsRequired()
                         .HasMaxLength(2048)
@@ -940,6 +991,79 @@ namespace Jarvis.Persistence.Migrations
                     b.HasKey("OwnerScope", "Key", "Sequence");
 
                     b.ToTable("LabSourceTerms", (string)null);
+                });
+
+            modelBuilder.Entity("Jarvis.Persistence.LabSourceVersionRow", b =>
+                {
+                    b.Property<string>("OwnerScope")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<string>("SourceKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<int>("Sequence")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ContentHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Licence")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<bool>("PrivateUseOnly")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("QuarantineReason")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTimeOffset>("RetrievedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("StoredMode")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("TermsSequence")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Text")
+                        .HasColumnType("text");
+
+                    b.Property<long>("TextBytes")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset?>("TextPurgedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<string>("Url")
+                        .IsRequired()
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<string>("UrlHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.HasKey("OwnerScope", "SourceKey", "Sequence");
+
+                    b.HasIndex("OwnerScope", "SourceKey", "UrlHash", "Sequence");
+
+                    b.ToTable("LabSourceVersions", (string)null);
                 });
 
             modelBuilder.Entity("Jarvis.Persistence.PrivacyControlRow", b =>
