@@ -37,12 +37,12 @@ fun ModeSwitch(mode: AppMode, onChange: (AppMode) -> Unit) {
 /** Lab mode's screen: Core decides whether this device may use the Lab; once granted, the owner's local pen canvas. */
 @Composable
 fun LabPanel(status: LabStatus?, voiceActive: Boolean, retry: () -> Unit, ink: InkView = InkView(), openInk: () -> Unit = {}, newNotebook: () -> Unit = {},
-             onStroke: (InkStroke) -> Unit = {}, onUndo: () -> Unit = {}, onClear: () -> Unit = {}) {
+             onStroke: (InkStroke) -> Unit = {}, onUndo: () -> Unit = {}, onClear: () -> Unit = {}, resolve: (InkConflictChoice) -> Unit = {}) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Engineering Lab", color = JarvisColors.Text, fontSize = 22.sp)
         if (status == LabStatus.Granted) {
             LaunchedEffect(Unit) { openInk() }
-            InkCanvas(ink.strokes, onStroke, onUndo, onClear, ink.notice, ink.readOnly, newNotebook)
+            InkCanvas(ink.strokes, onStroke, onUndo, onClear, ink.notice, ink.readOnly, newNotebook, ink.sync, ink.conflict, resolve)
         } else {
             val (message, color) = when (status) {
                 null, LabStatus.Checking -> "Checking Lab access with Core…" to JarvisColors.Muted

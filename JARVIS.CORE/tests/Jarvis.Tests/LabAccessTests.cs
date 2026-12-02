@@ -162,6 +162,32 @@ public sealed class LabAccessTests
         var routes = host.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>().Select(e => "/" + e.RoutePattern.RawText!.TrimStart('/'));
         Assert.Contains(LabProtocol.AccessRoute, routes);
         Assert.Equal(LabEndpoints.Prefix + "/access", LabProtocol.AccessRoute);
+        // The notebook routes the phone syncs with are exactly the ones Core serves.
+        Assert.Contains(LabProtocol.NotebooksRoute, routes);
+        Assert.Contains(LabProtocol.NotebooksRoute + "/{id:guid}", routes);
+        Assert.Contains(LabProtocol.NotebooksRoute + "/{id:guid}/canvas", routes);
+        Assert.Equal(LabEndpoints.Prefix + "/notebooks", LabProtocol.NotebooksRoute);
+    }
+
+    // SYNC4: the phone's upload rule (InkSync.wireBound: 1 byte per plain ASCII character, 6 for anything an encoder might escape,
+    // plus headroom) guarantees the notebook response fits its read limit, however Core escapes the canvas. Worst cases: a
+    // canvas made entirely of escaped characters, and one of plain characters, both at the bound, with a maximal non-ASCII title.
+    [Theory]
+    [InlineData("\"")]
+    [InlineData("é")]
+    [InlineData("<")]
+    [InlineData("a")]
+    public void A_canvas_the_phone_admits_always_fits_the_phones_notebook_read_limit(string unit)
+    {
+        using var host = new JarvisApiFactory();
+        var json = host.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions>>().Value.SerializerOptions;
+        var cost = unit == "a" ? 1 : 6;   // the phone's per-character bound for this unit
+        var canvas = string.Concat(Enumerable.Repeat(unit, (LabProtocol.DeviceResponseBytes - LabProtocol.DeviceResponseHeadroom) / cost));
+        var view = new LabNotebookView(Guid.NewGuid(), Guid.NewGuid(), long.MaxValue, new string('é', Jarvis.Orchestrator.Lab.LabNotebookService.MaximumTitle),
+            canvas, new string('f', 64), DateTimeOffset.MaxValue);
+        var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(view, json).Length;
+        Assert.True(bytes <= LabProtocol.DeviceResponseBytes, $"{bytes} bytes for '{unit}'");
+        Assert.True(LabProtocol.DeviceResponseBytes - LabProtocol.DeviceResponseHeadroom <= Jarvis.Orchestrator.Lab.LabNotebookService.MaximumCanvasChars);
     }
     // LAB-15 and ADR 0042: every Lab route requires LabDevice, and no pilot, student or research route exists.
     [Fact]
