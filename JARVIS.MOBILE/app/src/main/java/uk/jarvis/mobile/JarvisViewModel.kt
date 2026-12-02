@@ -106,6 +106,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun addStroke(stroke: InkStroke) = runInk(InkEditor.Command.Add(stroke))
     fun undoInk() = runInk(InkEditor.Command.Undo)
     fun clearInk() = runInk(InkEditor.Command.Clear)
+    fun eraseInk(ids: Set<String>) { if (ids.isNotEmpty()) runInk(InkEditor.Command.Erase(ids)) }
 
     /** INK4: every edit is a command run in order on the writer, against the latest document. */
     private fun runInk(command: InkEditor.Command) {
