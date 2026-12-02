@@ -76,20 +76,73 @@ public sealed class IngestionPipelineTests
         Assert.Empty(transport.Requests);
     }
 
+    // PIPE3: every address problem is found before any request and without taking the host's slot.
     [Theory]
-    [InlineData("https://sre.google/workbook/chapter/")]           // another book on the same host
-    [InlineData("https://sre.google/sre-bookish/")]                 // a prefix that isn't the root folder
-    [InlineData("http://sre.google/sre-book/x/")]                    // not https
-    [InlineData("https://evil.example.com/sre-book/x/")]
-    [InlineData("https://sre.google:8443/sre-book/x/")]
-    [InlineData("https://sre.google/sre-book/..%2fworkbook/")]      // encoded traversal
-    [InlineData("https://user@sre.google/sre-book/x/")]
-    [InlineData("/sre-book/x/")]
-    public async Task An_address_outside_the_registered_root_is_refused_before_any_request(string url)
+    [InlineData("https://sre.google/workbook/chapter/", IngestionOutcome.OutsideSource)]       // another book on the same host
+    [InlineData("https://sre.google/sre-bookish/", IngestionOutcome.OutsideSource)]             // a prefix that isn't the root folder
+    [InlineData("https://evil.example.com/sre-book/x/", IngestionOutcome.OutsideSource)]
+    [InlineData("https://sre.google:8443/sre-book/x/", IngestionOutcome.OutsideSource)]
+    [InlineData("https://sre.google/sre-book/..%2fworkbook/", IngestionOutcome.OutsideSource)]  // encoded traversal
+    [InlineData("http://sre.google/sre-book/x/", IngestionOutcome.Refused)]                     // not https
+    [InlineData("https://user@sre.google/sre-book/x/", IngestionOutcome.Refused)]
+    [InlineData("https://@sre.google/sre-book/postmortem-culture/", IngestionOutcome.Refused)]  // empty user info
+    [InlineData("https://sre.google/sre-book/postmortem-culture/#section", IngestionOutcome.Refused)]
+    [InlineData("/sre-book/x/", IngestionOutcome.Refused)]
+    public async Task A_bad_address_is_refused_before_any_request_or_slot(string url, IngestionOutcome expected)
     {
-        var (pipeline, transport, _) = Make(new());
-        Assert.Equal(IngestionOutcome.OutsideSource, (await pipeline.IngestAsync(Book, Registry, url)).Outcome);
+        var (pipeline, transport, _) = Make(new() { [Chapter] = Html("<p>a</p>") });
+        Assert.Equal(expected, (await pipeline.IngestAsync(Book, Registry, url)).Outcome);
         Assert.Empty(transport.Requests);
+        Assert.Equal(IngestionOutcome.Ingested, (await pipeline.IngestAsync(Book, Registry, Chapter)).Outcome);   // the slot was left free
+    }
+
+    // PIPE1: the current registry decides, never the caller's copy of an entry.
+    [Fact]
+    public async Task A_stale_approval_is_refused_without_any_request_or_slot()
+    {
+        var sibling = Book with { Key = "google-sre-workbook", Root = new Uri("https://sre.google/workbook/") };
+        foreach (var registry in new SourceEntry[][]
+                 {
+                     [Book with { State = SourceState.Paused }, sibling],
+                     [Book with { State = SourceState.Excluded }, sibling],
+                     [Book with { State = SourceState.Excluded }],
+                     [sibling],                                                    // the key is gone
+                     [Book, Book with { Name = "duplicate" }],                     // ambiguous
+                 })
+        {
+            var (pipeline, transport, _) = Make(new() { ["https://sre.google/workbook/ch/"] = Html("<p>w</p>") });
+            Assert.Equal(IngestionOutcome.NotPermitted, (await pipeline.IngestAsync(Book, registry, Chapter)).Outcome);
+            Assert.Empty(transport.Requests);
+            if (registry.Contains(sibling))                                      // the host's slot is still free for a cleared source
+                Assert.Equal(IngestionOutcome.Ingested, (await pipeline.IngestAsync(sibling, registry, "https://sre.google/workbook/ch/")).Outcome);
+        }
+        // A caller holding an outdated "proposed" copy still gets the registry's current approval.
+        var (current, _, _) = Make(new() { [Chapter] = Html("<p>a</p>") });
+        Assert.Equal(IngestionOutcome.Ingested, (await current.IngestAsync(Book with { State = SourceState.Proposed }, Registry, Chapter)).Outcome);
+    }
+
+    // PIPE1: a redirect to another approved site never reaches it.
+    [Fact]
+    public async Task A_redirect_to_another_approved_site_is_never_requested()
+    {
+        var other = Book with { Key = "other-docs", Root = new Uri("https://other.example.org/docs/") };
+        var (pipeline, transport, _) = Make(new()
+        {
+            [Chapter] = new IngestionResponse(302, null, "https://other.example.org/docs/secret", [], false),
+            ["https://other.example.org/docs/secret"] = Html("<p>secret</p>"),
+        });
+        var result = await pipeline.IngestAsync(Book, [Book, other], Chapter);
+        Assert.Equal(IngestionOutcome.OutsideSource, result.Outcome);
+        Assert.Equal([Robots, Chapter], transport.Requests);
+    }
+
+    // PIPE4: the page is decoded in the charset it declares.
+    [Fact]
+    public async Task A_page_is_decoded_in_its_declared_charset()
+    {
+        var latin1 = new IngestionResponse(200, "text/html; charset=iso-8859-1", null, System.Text.Encoding.Latin1.GetBytes("<p>café</p>"), false);
+        var (pipeline, _, _) = Make(new() { [Chapter] = latin1 });
+        Assert.Equal("café", (await pipeline.IngestAsync(Book, Registry, Chapter)).Text!.Text);
     }
 
     [Fact]
@@ -153,7 +206,7 @@ public sealed class IngestionPipelineTests
     [Fact]
     public async Task A_redirect_out_of_the_root_or_into_a_disallowed_path_is_discarded()
     {
-        var (outside, _, _) = Make(new()
+        var (outside, outsideTransport, _) = Make(new()
         {
             [Chapter] = new IngestionResponse(302, null, "/workbook/chapter/", [], false),
             ["https://sre.google/workbook/chapter/"] = Html("<p>other book</p>"),
@@ -162,14 +215,16 @@ public sealed class IngestionPipelineTests
         Assert.Equal(IngestionOutcome.OutsideSource, result.Outcome);
         Assert.Equal("/workbook/chapter/", result.FinalUri!.AbsolutePath);
         Assert.Null(result.Framed);
+        Assert.Equal([Robots, Chapter], outsideTransport.Requests);                     // PIPE2: the other book is never requested
 
-        var (disallowed, _, _) = Make(new()
+        var (disallowed, disallowedTransport, _) = Make(new()
         {
             [Robots] = Text("User-agent: *\nDisallow: /sre-book/private\n"),
             [Chapter] = new IngestionResponse(302, null, "/sre-book/private/x", [], false),
             ["https://sre.google/sre-book/private/x"] = Html("<p>private</p>"),
         });
         Assert.Equal(IngestionOutcome.DisallowedByRobots, (await disallowed.IngestAsync(Book, Registry, Chapter)).Outcome);
+        Assert.Equal([Robots, Chapter], disallowedTransport.Requests);                  // PIPE2: the disallowed page is never requested
     }
 
     [Fact]

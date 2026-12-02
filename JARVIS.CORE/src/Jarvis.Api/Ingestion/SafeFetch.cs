@@ -30,7 +30,8 @@ public sealed class FetchRefusedException(FetchRefusal reason, string detail) : 
 /// <summary>The response the transport read from one validated address (body already bounded).</summary>
 public sealed record IngestionResponse(int Status, string? ContentType, string? Location, byte[] Body, bool Truncated);
 
-public sealed record FetchedDocument(Uri FinalUri, string ContentType, byte[] Body, string Sha256);
+/// <summary>A fetched document. <paramref name="ContentType"/> is the bare media type; <paramref name="CharSet"/> is the declared charset, if any.</summary>
+public sealed record FetchedDocument(Uri FinalUri, string ContentType, byte[] Body, string Sha256, string? CharSet = null);
 
 public interface IIngestionResolver
 {
@@ -134,7 +135,8 @@ public sealed class SafeFetcher(IIngestionResolver resolver, IIngestionTransport
     /// Fetches one approved document. Every hop (the first request and each redirect) is checked from the start: approved origin,
     /// fresh DNS, every answer public, then a connection to exactly the validated address. Refusals happen before any connection.
     /// </summary>
-    public async Task<FetchedDocument> FetchAsync(string url, IReadOnlyCollection<ApprovedOrigin> registry, CancellationToken ct = default)
+    public async Task<FetchedDocument> FetchAsync(string url, IReadOnlyCollection<ApprovedOrigin> registry, CancellationToken ct = default,
+        Action<Uri>? beforeHop = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(Timeout);
@@ -144,6 +146,8 @@ public sealed class SafeFetcher(IIngestionResolver resolver, IIngestionTransport
             for (var hop = 0; ; hop++)
             {
                 var uri = IngestionDestination.RequireApproved(current, registry);
+                // PIPE2: the caller's own check for every hop (root, robots.txt), before any DNS lookup or connection; it throws to stop.
+                beforeHop?.Invoke(uri);
                 var pinned = await ValidatedAddressAsync(uri, deadline.Token);
                 var response = await transport.GetAsync(pinned, uri, MaxBytes, deadline.Token);
                 if (response.Status is 301 or 302 or 303 or 307 or 308)
@@ -165,7 +169,8 @@ public sealed class SafeFetcher(IIngestionResolver resolver, IIngestionTransport
                 if (response.Truncated || response.Body.LongLength > MaxBytes) throw IngestionDestination.Refuse(FetchRefusal.TooLarge, "The document is larger than 5 MB.");
                 var type = MediaTypeHeaderValue.TryParse(response.ContentType, out var parsed) ? parsed.MediaType?.ToLowerInvariant() : null;
                 if (type is null || !AllowedTypes.Contains(type)) throw IngestionDestination.Refuse(FetchRefusal.UnsupportedContentType, "Only HTML and plain text are fetched.");
-                return new FetchedDocument(uri, type, response.Body, Convert.ToHexString(SHA256.HashData(response.Body)).ToLowerInvariant());
+                return new FetchedDocument(uri, type, response.Body, Convert.ToHexString(SHA256.HashData(response.Body)).ToLowerInvariant(),
+                    string.IsNullOrWhiteSpace(parsed?.CharSet) ? null : parsed.CharSet.Trim().Trim((char)34).ToLowerInvariant());
             }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
