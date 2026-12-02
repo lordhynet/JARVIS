@@ -106,6 +106,40 @@ public sealed class LabIngestionRouteTests
         Assert.Null((await on.Services.GetRequiredService<IPrivacyStore>().ExportAsync(DateTimeOffset.UtcNow)).LabIngestionRequests);
     }
 
+    // ROUTE1: the web app elevates with every installed scope at once, so that must keep working however many scopes exist,
+    // and the fetch route must accept exactly an elevation that includes its scope.
+    [Fact]
+    public async Task An_enrolled_browser_elevates_with_every_scope_and_fetches_only_with_the_fetch_scope()
+    {
+        using var root = new JarvisApiFactory(); var transport = new Transport(); using var host = Host(root, transport, enabled: true);
+        using (var owner = await Owner(host)) await Approve(owner);
+        var credential = await BrowserEnrollmentTests.Enrol(host);
+        var epoch = (await host.Services.GetRequiredService<IPrivacyReader>().StatusAsync()).Epoch.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        using var browser = BrowserEnrollmentTests.Browser(host, credential); browser.DefaultRequestHeaders.Add("X-Jarvis-Data-Epoch", epoch);
+        var all = await BrowserEnrollmentTests.Elevate(browser, [.. Jarvis.Api.Security.BrowserOwnerAccess.AllowedScopes]);
+        Assert.Equal(Jarvis.Api.Security.BrowserOwnerAccess.AllowedScopes.Count, all.Scopes.Count);
+        Assert.True(all.Scopes.Count > 10);                                                              // the case that used to be refused
+        browser.DefaultRequestHeaders.Add(Jarvis.Api.Security.BrowserOwnerAccess.ElevationHeader, all.Token);
+        using var fetched = await browser.PostAsJsonAsync(Fetch, new LabEndpoints.FetchLabSourceRequest(Guid.NewGuid(), Chapter), LifeScenarioTests.Json);
+        fetched.EnsureSuccessStatusCode();
+        Assert.Equal(LabIngestionState.Stored, (await fetched.Content.ReadFromJsonAsync<LabIngestionRequestRecord>(LifeScenarioTests.Json))!.State);
+
+        // An elevation without the fetch scope is refused for this route.
+        var other = await BrowserEnrollmentTests.Enrol(host);
+        using var narrow = BrowserEnrollmentTests.Browser(host, other); narrow.DefaultRequestHeaders.Add("X-Jarvis-Data-Epoch", epoch);
+        var without = await BrowserEnrollmentTests.Elevate(narrow, [.. Jarvis.Api.Security.BrowserOwnerAccess.AllowedScopes.Where(s => s != LabIngestionService.FetchScope)]);
+        narrow.DefaultRequestHeaders.Add(Jarvis.Api.Security.BrowserOwnerAccess.ElevationHeader, without.Token);
+        using var refused = await narrow.PostAsJsonAsync(Fetch, new LabEndpoints.FetchLabSourceRequest(Guid.NewGuid(), Chapter), LifeScenarioTests.Json);
+        Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+        // One more than the installed scopes is still refused.
+        using var tooMany = new HttpRequestMessage(HttpMethod.Post, Jarvis.Api.Security.BrowserOwnerAccess.ElevationRoute)
+            { Content = JsonContent.Create(new Jarvis.Api.Security.OwnerElevationRequest([.. Jarvis.Api.Security.BrowserOwnerAccess.AllowedScopes, "privacy.manage"])) };
+        tooMany.Headers.Add("X-Jarvis-Owner-Key", TestOwnerManagement.Key);
+        using var tooManyResponse = await narrow.SendAsync(tooMany);
+        Assert.Equal(HttpStatusCode.BadRequest, tooManyResponse.StatusCode);
+    }
+
     [Fact]
     public void The_fetch_scope_can_be_elevated_in_the_browser_and_real_fetching_is_wired_but_off()
     {
