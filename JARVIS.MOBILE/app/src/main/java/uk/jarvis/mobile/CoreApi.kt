@@ -96,4 +96,10 @@ class CoreApi(rawUrl: String, private val token: String, certificateSha256: Stri
     suspend fun <T> send(path: String, body: Any, type: Class<T>, method: String = "POST"): T = gson.fromJson(exchange(path, body, method), type)
     suspend fun labAccess(keyguardLocked: Boolean): LabAccessView =
         gson.fromJson(exchange(uk.jarvis.mobile.contracts.CoreLabProtocol.ACCESS, null, "GET", LabRoutes.lockReport(keyguardLocked)), LabAccessView::class.java)
+    suspend fun labCreateNotebook(keyguardLocked: Boolean, body: LabCreateBody): LabMutationDto =
+        gson.fromJson(exchange(uk.jarvis.mobile.contracts.CoreLabProtocol.NOTEBOOKS, body, "POST", LabRoutes.lockReport(keyguardLocked)), LabMutationDto::class.java)
+    suspend fun labNotebook(keyguardLocked: Boolean, id: String): LabNotebookDto =
+        gson.fromJson(exchange(LabRoutes.notebook(id), null, "GET", LabRoutes.lockReport(keyguardLocked)), LabNotebookDto::class.java)
+    suspend fun labSaveCanvas(keyguardLocked: Boolean, id: String, body: LabSaveBody): LabMutationDto =
+        gson.fromJson(exchange(LabRoutes.canvas(id), body, "PUT", LabRoutes.lockReport(keyguardLocked)), LabMutationDto::class.java)
 }
