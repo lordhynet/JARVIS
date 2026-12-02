@@ -79,7 +79,8 @@ async function api(path, body, method, binary = false, extraHeaders = {}) {
   if (!response.ok) {
     if (browserAccess?.enrolled && response.status === 401) $('disconnect').click();
     if (browserAccess?.enrolled && ownerCall && response.status === 403) { ownerElevation = null; renderBrowserAccess(); }
-    throw new Error(data.error || data.detail || Object.values(data.errors || {}).flat().join(' ') || `Request failed (${response.status}).`);
+    const failure = new Error(data.error || data.detail || Object.values(data.errors || {}).flat().join(' ') || `Request failed (${response.status}).`);
+    failure.status = response.status; throw failure;
   }
   return data;
 }

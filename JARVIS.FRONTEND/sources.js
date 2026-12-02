@@ -7,7 +7,7 @@ export function initSources({ api, node, button, notice }) {
   const panel = document.createElement('section'); panel.dataset.panel = 'sources'; panel.hidden = true; document.getElementById('workspace').append(panel);
   const card = node('div', '', 'card'); panel.append(card);
   card.append(node('h2', 'Lab sources'));
-  card.append(node('p', 'Sites JARVIS may use for Engineering Lab material. Every site can only be linked until you approve it, and approval needs a recorded terms check. Nothing is fetched from here.'));
+  card.append(node('p', 'Sites JARVIS may use for Engineering Lab material. Every site can only be linked until you approve it, and approval needs a recorded terms check. A page is fetched only when you ask for it below, and only while fetching is switched on for this Core.'));
   const list = node('div', '', 'list'); card.append(list, button('Refresh sources', load));
   let generation = 0, loadedEpoch = null;
 
@@ -44,7 +44,12 @@ export function initSources({ api, node, button, notice }) {
         if (token !== generation) return;
         result.textContent = `${outcome.state}${outcome.reason ? `: ${outcome.reason}` : ''}`;
         notice(`${source.name}: fetch ${String(outcome.state).toLowerCase()}.`);
-      } catch (error) { if (token === generation) { result.textContent = error.message; notice(error.message, true); } } finally { submit.disabled = false; }
+      } catch (error) {
+        // FORM1: a conflict (409) means Core will never answer this request id (interrupted, or used for another page), so the
+        // next click takes a new one. A dropped connection or a 503 keeps the id, so the retry replays instead of fetching twice.
+        if (error.status === 409) pending = null;
+        if (token === generation) { result.textContent = error.message; notice(error.message, true); }
+      } finally { submit.disabled = false; }
     });
     return form;
   }
@@ -98,7 +103,8 @@ export function initSources({ api, node, button, notice }) {
       if (source.state !== 'Proposed') action('Restore to proposed', 'RestoreToProposed');
       if (!source.neverFetch && source.state !== 'Excluded') action('Make link-only for good', 'SetNeverFetch');
       row.append(actions);
-      if (source.state === 'Approved' && source.mayFetch) row.append(fetchForm(source));
+      // Only a source that may store pages gets the form: Core refuses a fetch for one cleared only to derive exercises.
+      if (source.state === 'Approved' && /(StoreFull|Excerpt)/.test(source.permitted || '')) row.append(fetchForm(source));
       if (source.state !== 'Excluded') row.append(termsForm(source));
       list.append(row);
     }
