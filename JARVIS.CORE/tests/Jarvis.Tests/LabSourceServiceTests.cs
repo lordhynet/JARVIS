@@ -84,7 +84,7 @@ public sealed class LabSourceServiceTests
         Assert.Equal([1, 4, 6], export.LabSourceTerms!.Where(x => x.Key == Book).Select(x => x.Sequence));
         Assert.Equal([2, 3, 5, 7], export.LabSourceChanges!.Where(x => x.Key == Book).Select(x => x.Sequence));
         // An incomplete terms check writes nothing.
-        Assert.Equal(409, await Status(() => service.ApplyAsync(Owner, Book, new(LabSourceAction.RecordTerms, changed.Revision, Terms: same with { Evidence = "" }))));
+        Assert.Equal(400, await Status(() => service.ApplyAsync(Owner, Book, new(LabSourceAction.RecordTerms, changed.Revision, Terms: same with { Evidence = "" }))));
     }
 
     [Fact]
@@ -116,5 +116,70 @@ public sealed class LabSourceServiceTests
         var after = await service.ListAsync(Owner);
         Assert.Equal(SourceRegistrySeed.Entries.Count, after.Count);
         Assert.All(after, x => Assert.Equal(SourceState.Proposed, x.State));                       // the earlier approval is gone
+    }
+
+    // SVC1: values longer than their stored columns are refused (400) before any write.
+    [Fact]
+    public async Task Oversized_values_are_refused_before_storage()
+    {
+        using var host = new JarvisApiFactory(); var service = Service(host);
+        var book = (await service.ListAsync(Owner)).Single(x => x.Key == Book);
+        var docs = new SourceEntry("example-docs", "Example docs", new Uri("https://docs.example.org/"), SourceState.Proposed, SourceOperation.Link, null);
+        Assert.Equal(400, await Status(() => service.AddAsync(Owner, docs with { Name = new string('n', LabSourceService.MaximumName + 1) })));
+        Assert.Equal(400, await Status(() => service.AddAsync(Owner, docs with { Root = new Uri("https://docs.example.org/" + new string('p', LabSourceService.MaximumAddress)) })));
+        Assert.Equal(400, await Status(() => service.AddAsync(Owner, docs with { Terms = book.Terms! with { Evidence = new string('e', LabSourceService.MaximumEvidence + 1) } })));
+        foreach (var terms in new[]
+                 {
+                     book.Terms! with { Evidence = new string('e', LabSourceService.MaximumEvidence + 1) },
+                     book.Terms! with { Reviewer = new string('r', LabSourceService.MaximumReviewer + 1) },
+                     book.Terms! with { Licence = new string('l', LabSourceService.MaximumLicence + 1) },
+                     book.Terms! with { TermsUrl = new Uri("https://sre.google/" + new string('t', LabSourceService.MaximumAddress)) },
+                 })
+            Assert.Equal(400, await Status(() => service.ApplyAsync(Owner, Book, new(LabSourceAction.RecordTerms, book.Revision, Terms: terms))));
+        Assert.Equal(400, await Status(() => service.AddAsync(Owner, docs with { Name = new string('n', LabSourceService.MaximumName) + "x" })));
+        Assert.Equal(1L, (await service.ListAsync(Owner)).Single(x => x.Key == Book).Revision);            // nothing was written
+        Assert.DoesNotContain(await service.ListAsync(Owner), x => x.Key == "example-docs");
+    }
+
+    // SVC2: a seed entry whose root the owner already added under another key is skipped, so the registry keeps working.
+    [Fact]
+    public async Task A_seed_root_already_added_by_the_owner_never_breaks_the_registry()
+    {
+        using var host = new JarvisApiFactory(); var service = Service(host);
+        var transaction = host.Services.GetRequiredService<ICoreTransaction>();
+        await transaction.ExecuteAsync(async w =>
+        {
+            await w.SaveLabSourceAsync(LabSourceStorageTests.Source("my-sre-book", "https://SRE.google/sre-book/") with { Name = "Mine" });
+            return 0;
+        });
+        var listed = await service.ListAsync(Owner);
+        Assert.Contains(listed, x => x.Key == "my-sre-book");
+        Assert.DoesNotContain(listed, x => x.Key == Book);                                          // the colliding seed was skipped
+        Assert.Equal(SourceRegistrySeed.Entries.Count, listed.Count);                               // every other seed is present
+        var paused = await service.ApplyAsync(Owner, "leetcode", new(LabSourceAction.Pause, 1));
+        Assert.Equal(SourceState.Paused, paused.State);
+    }
+
+    // SVC3: malformed commands are bad requests, not conflicts; a request from before an erasure is told to reconnect.
+    [Fact]
+    public async Task Malformed_commands_are_bad_requests_and_stale_requests_after_erasure_must_reconnect()
+    {
+        using var host = new JarvisApiFactory(); var service = Service(host);
+        await service.ListAsync(Owner);
+        Assert.Equal(400, await Status(() => service.ApplyAsync(Owner, Book, new(LabSourceAction.RecordTerms, 1))));
+        Assert.Equal(400, await Status(() => service.ApplyAsync(Owner, Book, new(LabSourceAction.SetRequested, 1))));
+        Assert.Equal(400, await Status(() => service.ApplyAsync(Owner, Book, new(LabSourceAction.SetRequested, 1, Requested: (SourceOperation)16))));
+        Assert.Equal(400, await Status(() => service.ApplyAsync(Owner, Book, new((LabSourceAction)99, 1))));
+        Assert.Equal(409, await Status(() => service.ApplyAsync(Owner, "google-sre-workbook", new(LabSourceAction.Approve, 1))));   // a state refusal stays 409
+
+        var privacy = host.Services.GetRequiredService<IPrivacyStore>();
+        var before = await privacy.StatusAsync();
+        await privacy.EraseAsync(new(Guid.NewGuid(), before.Revision, PrivacyData.ErasePhrase), new string('a', 64), DateTimeOffset.UtcNow);
+        using (PrivacyContext.Enter(before.Epoch))
+        {
+            Assert.Equal(409, await Status(() => service.ListAsync(Owner)));
+            Assert.Equal(409, await Status(() => service.SnapshotAsync()));
+        }
+        Assert.Empty(await service.ListAsync(Owner));                                               // no epoch given: just empty
     }
 }
