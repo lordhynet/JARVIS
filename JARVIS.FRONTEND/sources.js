@@ -9,16 +9,18 @@ export function initSources({ api, node, button, notice }) {
   card.append(node('h2', 'Lab sources'));
   card.append(node('p', 'Sites JARVIS may use for Engineering Lab material. Every site can only be linked until you approve it, and approval needs a recorded terms check. Nothing is fetched from here.'));
   const list = node('div', '', 'list'); card.append(list, button('Refresh sources', load));
-  let generation = 0;
+  let generation = 0, loadedEpoch = null;
 
-  // Changes carry the current data epoch, so an erasure fences them like any other Core change.
+  // SRC1: a change carries the data epoch of the list the owner was LOOKING AT (captured in load), never a fresh one, so a
+  // click from a tab that predates an erasure is refused by Core instead of landing on re-seeded data. Returns true only when
+  // the change was made and this panel is still current, so callers announce success only then.
   async function act(key, body) {
     const token = generation;
-    const status = await api('/privacy/status');
-    if (token !== generation) return;
-    await api(`/lab/v1/sources/${encodeURIComponent(key)}/actions`, body, 'POST', false, { 'X-Jarvis-Data-Epoch': String(status.epoch) });
-    if (token !== generation) return;
+    if (loadedEpoch === null) throw Error('Refresh the sources before changing them.');
+    await api(`/lab/v1/sources/${encodeURIComponent(key)}/actions`, body, 'POST', false, { 'X-Jarvis-Data-Epoch': String(loadedEpoch) });
+    if (token !== generation) return false;
     await load();
+    return token === generation;
   }
 
   function termsForm(source) {
@@ -44,10 +46,10 @@ export function initSources({ api, node, button, notice }) {
     form.addEventListener('submit', async event => {
       event.preventDefault(); submit.disabled = true;
       try {
-        await act(source.key, { action: 'RecordTerms', baseRevision: source.revision, terms: {
+        const recorded = await act(source.key, { action: 'RecordTerms', baseRevision: source.revision, terms: {
           termsUrl: url.value, checkedOn: checked.value, reviewer: reviewer.value, licence: licence.value, evidence: evidence.value,
           allowed: allowed.filter(([, box]) => box.checked).map(([op]) => op).join(', '), privateUseOnly: privateBox.checked } });
-        notice('Terms check recorded.');
+        if (recorded) notice('Terms check recorded.');
       } catch (error) { notice(error.message, true); } finally { submit.disabled = false; }
     });
     return form;
@@ -63,7 +65,7 @@ export function initSources({ api, node, button, notice }) {
         : 'No terms check recorded: link only.'));
       row.append(node('p', `Allowed now: ${source.permitted || 'nothing'}${source.mayFetch ? ' · may be fetched' : ''}${source.neverFetch ? ' · never fetched' : ''}`));
       const actions = node('div', '', 'actions');
-      const action = (label, name) => actions.append(button(label, async () => { await act(source.key, { action: name, baseRevision: source.revision }); notice(`${source.name}: ${label.toLowerCase()} done.`); }));
+      const action = (label, name) => actions.append(button(label, async () => { if (await act(source.key, { action: name, baseRevision: source.revision })) notice(`${source.name}: ${label.toLowerCase()} done.`); }));
       if ((source.state === 'Proposed' || source.state === 'Paused') && source.terms && !source.neverFetch) action('Approve', 'Approve');
       if (source.state === 'Proposed' || source.state === 'Approved') action('Pause', 'Pause');
       if (source.state !== 'Excluded') action('Exclude', 'Exclude');
@@ -77,10 +79,11 @@ export function initSources({ api, node, button, notice }) {
 
   async function load() {
     const token = generation;
-    const sources = await api('/lab/v1/sources');
+    // The epoch is read with the list, and is the one every later change from this view carries.
+    const [status, sources] = await Promise.all([api('/privacy/status'), api('/lab/v1/sources')]);
     if (token !== generation) return;
-    render(sources);
+    loadedEpoch = status.epoch; render(sources);
   }
 
-  return { load, clear() { generation++; list.replaceChildren(); } };
+  return { load, clear() { generation++; loadedEpoch = null; list.replaceChildren(); } };
 }

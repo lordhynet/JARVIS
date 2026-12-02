@@ -39,3 +39,43 @@ test('the owner approves a checked source and the unchecked workbook offers no a
   await book.getByRole('button', { name: 'Pause', exact: true }).click();
   await expect(book.getByText('Site Reliability Engineering (2017) · Paused')).toBeVisible();
 });
+
+// SRC1: a change carries the data epoch the panel loaded with, never a fresh one, so a view from before an erasure is refused.
+test('a source change carries the epoch the panel loaded and a stale view is refused', async ({ page }) => {
+  const headers = { 'X-Jarvis-Key': 'browser-test-only-key' };
+  const actions = '/api/lab/v1/sources/google-sre-book/actions';
+  const readBook = async () => (await (await page.request.get('/api/lab/v1/sources', { headers })).json()).find(s => s.key === 'google-sre-book');
+  const epoch = (await (await page.request.get('/api/privacy/status', { headers })).json()).epoch;
+  let start = await readBook();
+  if (start.state !== 'Proposed') {
+    await page.request.post(actions, { headers: { ...headers, 'X-Jarvis-Data-Epoch': String(epoch) }, data: { action: 'RestoreToProposed', baseRevision: start.revision } });
+    start = await readBook();
+  }
+  // While "stale" is on, the page is told a data epoch that isn't Core's current one, as a tab from before an erasure would hold.
+  let stale = true;
+  await page.route('**/api/privacy/status', async route => {
+    const response = await route.fetch(); const body = await response.json();
+    await route.fulfill({ response, json: stale ? { ...body, epoch: body.epoch + 7 } : body });
+  });
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill(headers['X-Jarvis-Key']);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Lab sources', exact: true }).click();
+  const book = page.locator('[data-panel=sources] [data-source="google-sre-book"]');
+  await expect(book.getByText('Site Reliability Engineering (2017) · Proposed')).toBeVisible();
+
+  const sent = [];
+  page.on('request', request => { if (request.url().includes('/api/')) sent.push({ url: new URL(request.url()).pathname, epoch: request.headers()['x-jarvis-data-epoch'] }); });
+  await book.getByRole('button', { name: 'Approve', exact: true }).click();
+  await expect.poll(() => sent.some(r => r.url === actions)).toBe(true);
+  const action = sent.find(r => r.url === actions);
+  expect(action.epoch).toBe(String(epoch + 7));                                   // the loaded epoch, not a fresh one
+  expect(sent.slice(0, sent.indexOf(action)).some(r => r.url === '/api/privacy/status')).toBe(false);   // not re-read on the click
+  await expect(book.getByText('Site Reliability Engineering (2017) · Proposed')).toBeVisible();          // Core refused it
+  expect((await readBook()).revision).toBe(start.revision);
+
+  // After a refresh with the real epoch, the same click works.
+  stale = false;
+  await page.locator('[data-panel=sources]').getByRole('button', { name: 'Refresh sources', exact: true }).click();
+  await book.getByRole('button', { name: 'Approve', exact: true }).click();
+  await expect(book.getByText('Site Reliability Engineering (2017) · Approved')).toBeVisible();
+});
