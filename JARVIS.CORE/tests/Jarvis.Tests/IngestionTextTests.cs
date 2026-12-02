@@ -15,7 +15,7 @@ public sealed class IngestionTextTests
                    "<h1>Blameless   postmortems</h1><p>Write them <b>early</b>,<br>share them&nbsp;widely.</p>" +
                    "<ul><li>Owner&#39;s view</li><li>5 &lt; 7</li></ul></body></html>";
         var text = IngestionText.FromHtml(page);
-        Assert.Equal("", text.Title);   // the title sits in <head>, which is skipped
+        Assert.Equal("Postmortem & Culture", text.Title);   // TEXT3: the title is kept from <head>; nothing else in <head> is text
         // Blocks are separated by one blank line; <br> is a single line break.
         Assert.Equal("Blameless postmortems\n\nWrite them early ,\nshare them widely.\n\nOwner's view\n\n5 < 7", text.Text);
         Assert.False(text.Truncated);
@@ -35,7 +35,7 @@ public sealed class IngestionTextTests
         foreach (var leaked in new[] { "steal", "color", "alert", "enable js", "vector", "frame", "obj", "hidden" })
             Assert.DoesNotContain(leaked, text);
         Assert.Equal("Visible", IngestionText.FromHtml("<p>Visible</p><script>never closed").Text);   // unterminated: the rest is dropped
-        Assert.Equal("a\n\nb", IngestionText.FromHtml("<p>a</p><iframe src=x/><p>b</p>").Text);          // self-closing embed
+        Assert.Equal("a", IngestionText.FromHtml("<p>a</p><iframe src=x/><p>b</p>").Text);   // TEXT1: HTML has no self-closing iframe; the rest is its content
     }
 
     [Fact]
@@ -101,5 +101,49 @@ public sealed class IngestionTextTests
                  })
             IngestionText.FromHtml(hostile);
         Assert.True(timer.Elapsed < TimeSpan.FromSeconds(5), timer.Elapsed.ToString());
+    }
+
+    // TEXT1: a longer tag name never ends a skipped element, and HTML's raw-text elements can't close themselves with "/>".
+    [Theory]
+    [InlineData("<p>Safe</p><script>const s = '</scripture>'; alert('LEAKED');</script><p>End</p>")]
+    [InlineData("<p>Safe</p><svg><svg-icon>x</svg-icon><text>LEAKED</text></svg><p>End</p>")]
+    [InlineData("<p>Safe</p><style>a{}</stylesheet> LEAKED {}</style><p>End</p>")]
+    [InlineData("<p>Safe</p><script src=https://example.com/>alert('LEAKED');</script><p>End</p>")]
+    [InlineData("<p>Safe</p><script>LEAKED</script\n><p>End</p>")]
+    public void Skipped_content_never_leaks(string page)
+    {
+        var text = IngestionText.FromHtml(page).Text;
+        Assert.DoesNotContain("LEAKED", text);
+        Assert.Equal("Safe\n\nEnd", text);
+    }
+
+    [Fact]
+    public void Svg_may_close_itself_and_embed_has_no_content()
+    {
+        Assert.Equal("Before\n\nAfter", IngestionText.FromHtml("<p>Before</p><svg viewBox=\"0 0 1 1\"/><p>After</p>").Text);
+        Assert.Equal("Before\n\nAfter", IngestionText.FromHtml("<p>Before</p><embed src=\"a.swf\"><p>After</p>").Text);
+    }
+
+    // TEXT2: markup alone can't fill the scan limit, and stopping early is always reported.
+    [Fact]
+    public void Heavy_markup_keeps_the_real_content_and_an_early_stop_is_reported()
+    {
+        var page = string.Concat(Enumerable.Repeat("<div></div>", 500_005)) + "<p>IMPORTANT_END_CONTENT</p>";
+        var text = IngestionText.FromHtml(page);
+        Assert.Equal("IMPORTANT_END_CONTENT", text.Text);
+        Assert.False(text.Truncated);
+        // A page whose raw text exceeds the scan limit before its end is always truncated, even if entities shrink when decoded.
+        var entities = "<p>" + string.Concat(Enumerable.Repeat("&amp;", 250_000)) + "</p><p>LATE</p>";
+        var cut = IngestionText.FromHtml(entities);
+        Assert.True(cut.Truncated);
+        Assert.DoesNotContain("LATE", cut.Text);
+    }
+
+    // TEXT3: the title is bounded.
+    [Fact]
+    public void A_runaway_title_is_bounded()
+    {
+        var text = IngestionText.FromHtml("<title>" + new string('t', 1_200_000));
+        Assert.Equal(IngestionText.MaxTitleChars, text.Title.Length);
     }
 }

@@ -17,8 +17,13 @@ public static class IngestionText
     public const int MaxChars = 1_000_000;
 
     // Content inside these elements is never text: scripts, styles and embedded or templated content.
+    // <head> is handled separately: its <title> is kept and everything else in it dropped. <embed> is a void element, so it has
+    // no content to skip.
     private static readonly HashSet<string> Skipped = new(StringComparer.Ordinal)
-        { "script", "style", "noscript", "template", "iframe", "object", "embed", "svg", "math", "canvas", "head" };
+        { "script", "style", "noscript", "template", "iframe", "object", "svg", "math", "canvas" };
+    // TEXT1: only these (foreign) elements may close themselves with "/>"; HTML's raw-text elements never do.
+    private static readonly HashSet<string> SelfClosable = new(StringComparer.Ordinal) { "svg", "math" };
+    public const int MaxTitleChars = 1_000;
     // These elements start a new line so paragraphs, list items and headings stay apart.
     private static readonly HashSet<string> Breaks = new(StringComparer.Ordinal)
     {
@@ -48,6 +53,7 @@ public static class IngestionText
         var output = new StringBuilder(Math.Min(html.Length, MaxChars));
         var title = new StringBuilder();
         var inTitle = false;
+        var inHead = false;
         var i = 0;
         while (i < html.Length && output.Length <= MaxChars)
         {
@@ -56,7 +62,9 @@ public static class IngestionText
                 var end = html.IndexOf('<', i);
                 if (end < 0) end = html.Length;
                 var chunk = html.AsSpan(i, end - i);
-                if (inTitle) title.Append(chunk); else output.Append(chunk);
+                // TEXT3: the title is bounded; other text inside <head> is dropped.
+                if (inTitle) title.Append(chunk[..Math.Min(chunk.Length, Math.Max(0, MaxTitleChars * 8 - title.Length))]);
+                else if (!inHead) output.Append(chunk);
                 i = end;
                 continue;
             }
@@ -80,19 +88,49 @@ public static class IngestionText
             }
             i = close + 1;
             if (tag == "title") { inTitle = !closing; continue; }
-            if (!closing && Skipped.Contains(tag) && html[close - 1] != '/')
+            if (tag == "head") { inHead = !closing; inTitle = false; continue; }
+            if (!closing && Skipped.Contains(tag) && !(SelfClosable.Contains(tag) && html[close - 1] == '/'))
             {
                 // Everything up to this element's own closing tag is skipped, whatever it contains ("a<b" in a script, say).
-                var end = html.IndexOf("</" + tag, i, StringComparison.OrdinalIgnoreCase);
+                var end = ClosingTag(html, i, tag);
                 if (end < 0) break;
                 var after = TagEnd(html, end + 2);
                 i = after < 0 ? html.Length : after + 1;
-                output.Append(' ');
+                Separate(output, ' ');
                 continue;
             }
-            output.Append(Breaks.Contains(tag) ? '\n' : ' ');
+            Separate(output, Breaks.Contains(tag) ? '\n' : ' ');
         }
-        return Finish(Normalise(WebUtility.HtmlDecode(title.ToString())), WebUtility.HtmlDecode(output.ToString()));
+        // TEXT2: stopping before the end of the input is always reported as truncation, whatever normalising does later.
+        var stoppedEarly = i < html.Length && output.Length > MaxChars;
+        var titleText = Normalise(WebUtility.HtmlDecode(title.ToString()));
+        if (titleText.Length > MaxTitleChars) titleText = titleText[..MaxTitleChars];
+        return Finish(titleText, WebUtility.HtmlDecode(output.ToString()), stoppedEarly);
+    }
+
+    // TEXT2: a tag adds at most one separator, so markup alone can't fill the scan limit.
+    private static void Separate(StringBuilder output, char separator)
+    {
+        if (output.Length == 0) return;
+        var last = output[^1];
+        if (separator == ' ') { if (!char.IsWhiteSpace(last)) output.Append(' '); return; }
+        // Line breaks: at most two in a row (one blank line between blocks), and a trailing space becomes the break.
+        if (last == ' ') { output[^1] = '\n'; return; }
+        if (last == '\n' && output.Length >= 2 && output[^2] == '\n') return;
+        output.Append('\n');
+    }
+
+    // TEXT1: this element's own closing tag: "</tag" followed by '>', '/', whitespace or the end, never a longer name like </scripture>.
+    private static int ClosingTag(string html, int from, string tag)
+    {
+        var marker = "</" + tag;
+        for (var at = html.IndexOf(marker, from, StringComparison.OrdinalIgnoreCase); at >= 0;
+             at = html.IndexOf(marker, at + marker.Length, StringComparison.OrdinalIgnoreCase))
+        {
+            var next = at + marker.Length;
+            if (next >= html.Length || html[next] is '>' or '/' || char.IsWhiteSpace(html[next])) return at;
+        }
+        return -1;
     }
 
     /// <summary>The '>' that ends a tag starting at <paramref name="from"/>, ignoring any '>' inside quoted attribute values.</summary>
@@ -126,11 +164,11 @@ public static class IngestionText
         return j > from && char.IsAsciiLetter(html[from]) ? html[from..j].ToLowerInvariant() : "";
     }
 
-    private static ExtractedText Finish(string title, string raw)
+    private static ExtractedText Finish(string title, string raw, bool stoppedEarly = false)
     {
         var text = Normalise(raw);
-        var truncated = text.Length > MaxChars;
-        if (truncated) text = text[..MaxChars];
+        var truncated = stoppedEarly || text.Length > MaxChars;
+        if (text.Length > MaxChars) text = text[..MaxChars];
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
         return new ExtractedText(title, text, hash, truncated);
     }
