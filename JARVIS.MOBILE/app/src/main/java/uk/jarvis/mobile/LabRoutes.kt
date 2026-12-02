@@ -54,7 +54,29 @@ internal object LabModePolicy {
     }
 
     /** INK5: what to show for an access answer: "granted" is never published for a phone that is locked now. */
-    fun published(status: LabStatus, lockedNow: Boolean): LabStatus = if (status == LabStatus.Granted && lockedNow) LabStatus.Locked else status
+    fun published(status: LabStatus, lockedNow: Boolean): LabStatus = if (usable(status) && lockedNow) LabStatus.Locked else status
+
+    /** Whether the local notebook may be open: confirmed access, or offline after a recent confirmation. */
+    fun usable(status: LabStatus?): Boolean = status == LabStatus.Granted || status == LabStatus.Offline
+
+    /** How long after a confirmed grant this connection may keep drawing offline. */
+    const val OFFLINE_WINDOW_MS = 24L * 60 * 60 * 1000
+
+    /**
+     * OFFLINE1: only a pure transport failure (no answer from Core at all) can allow offline drawing. Any HTTP answer, including a
+     * 403 without a reason or a server error, and any TLS failure (a certificate or pin mismatch) never does.
+     */
+    fun networkFailure(error: Exception): Boolean =
+        error is java.io.IOException && error !is CoreHttpException && error !is javax.net.ssl.SSLException
+
+    /**
+     * Offline drawing: only when the access check failed for a network reason (Unreachable after a pure transport failure), on the
+     * same connection that confirmed access within the window. Never at a cold start (nothing confirmed yet), never for a lock, a
+     * refusal, an HTTP answer or a lost grant.
+     */
+    fun offline(result: LabStatus, networkFailure: Boolean, confirmedAt: Long?, now: Long): LabStatus =
+        if (result == LabStatus.Unreachable && networkFailure && confirmedAt != null && now - confirmedAt in 0..OFFLINE_WINDOW_MS)
+            LabStatus.Offline else result
 
     /** INK1: only Core's explicit "not granted" is a known loss of the Lab grant, which clears local ink. */
     fun knownGrantLoss(error: Exception): Boolean =
