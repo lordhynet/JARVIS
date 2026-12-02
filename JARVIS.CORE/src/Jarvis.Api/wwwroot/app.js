@@ -7,6 +7,7 @@ import { initImports } from './imports.js';
 import { initNotifications } from './notifications.js';
 import { initTravel } from './travel.js';
 import { initRecordings } from './recordings.js';
+import { initSources } from './sources.js';
 import { qrSvg } from './qr.js';
 let liveVoice;
 let connectionGeneration = 0;
@@ -43,7 +44,7 @@ async function elevateOwner() {
   })();
   try { return await elevationPending; } finally { if (generation === connectionGeneration) elevationPending = null; }
 }
-async function api(path, body, method, binary = false) {
+async function api(path, body, method, binary = false, extraHeaders = {}) {
   const generation = connectionGeneration;
   const multipart = body instanceof FormData;
   const verb = method || (body === undefined ? 'GET' : 'POST');
@@ -71,7 +72,7 @@ async function api(path, body, method, binary = false) {
     else { const key = $('browser-owner-key')?.value || $('owner-key').value; if (key) ownerHeaders = { 'X-Jarvis-Owner-Key': key }; }
   }
   if (generation !== connectionGeneration) throw new Error('The Core connection changed before this request.');
-  const response = await fetch(`/api${path}`, { method: verb, headers: { 'X-Jarvis-Key': state.key, ...ownerHeaders, ...(!multipart && body !== undefined ? { 'Content-Type': 'application/json' } : {}) }, body: body === undefined ? undefined : multipart ? body : JSON.stringify(body) });
+  const response = await fetch(`/api${path}`, { method: verb, headers: { ...extraHeaders, 'X-Jarvis-Key': state.key, ...ownerHeaders, ...(!multipart && body !== undefined ? { 'Content-Type': 'application/json' } : {}) }, body: body === undefined ? undefined : multipart ? body : JSON.stringify(body) });
   const data = binary && response.ok ? await response.blob() : await response.json().catch(() => ({}));
   if (generation !== connectionGeneration) throw new Error('This response belongs to a previous Core connection.');
   if (!response.ok) {
@@ -122,6 +123,7 @@ const notifications = initNotifications({ api, node, button, notice });
 const imports = initImports({ api, node, button, notice });
 const planning = initPlanning({ api, node, button, notice });
 const travel = initTravel({ api, node, button, notice });
+const sources = initSources({ api, node, button, notice });
 const recordings = initRecordings({ api, node, button, notice, openPractice: async id => {
   await openSession(id); document.querySelector('[data-tab="sessions"]').click();
   notice('Private interview activity selected. Start Everyday voice with cloud consent, then ask JARVIS to resume coaching.');
@@ -129,7 +131,7 @@ const recordings = initRecordings({ api, node, button, notice, openPractice: asy
 const privacy = initPrivacy({ api, node, button, notice, onErased: () => {
   connectionGeneration++;
   clearBrowserAccess(true);
-  stopAudio(); liveVoice.clear(); intelligence.clear(); extraModules.clear(); planning.clear(); travel.clear(); recordings.clear(); imports.clear(); notifications.clear(); state.session = null; state.devices = []; state.registered = false;
+  stopAudio(); liveVoice.clear(); intelligence.clear(); extraModules.clear(); planning.clear(); travel.clear(); sources.clear(); recordings.clear(); imports.clear(); notifications.clear(); state.session = null; state.devices = []; state.registered = false;
   for (const id of ['session-list', 'device-list', 'learning-list', 'tool-list', 'device-command-list', 'messages', 'checkpoints', 'briefing-content', 'integration-list']) $(id)?.replaceChildren();
   for (const field of document.querySelectorAll('[data-panel] input,[data-panel] textarea')) { if (field.type === 'checkbox' || field.type === 'radio') field.checked = false; else field.value = ''; }
   for (const id of ['selected-title', 'owner', 'handoff-state']) $(id).textContent = '';
@@ -142,7 +144,7 @@ document.querySelectorAll('[data-tab]').forEach(tab => tab.addEventListener('cli
   document.querySelectorAll('[data-panel]').forEach(p => p.hidden = p.dataset.panel !== tab.dataset.tab);
   $('page-title').textContent = tab.textContent;
   if (!state.key) return;
-  try { if (tab.dataset.tab === 'sessions') { await loadSessions(); await loadDevices(); } if (tab.dataset.tab === 'devices') await loadDevices(); if (tab.dataset.tab === 'learning') await loadLearning(); if (tab.dataset.tab === 'tools') await loadTools(); if (tab.dataset.tab === 'agents') await intelligence.load(); if (tab.dataset.tab === 'privacy') await privacy.load(); if (tab.dataset.tab === 'planning') await planning.load(); if (tab.dataset.tab === 'imports') await imports.load(); if (tab.dataset.tab === 'briefing') await travel.load(); if (tab.dataset.tab === 'recordings') await recordings.load(); await extraModules.load(tab.dataset.tab); } catch (e) { notice(e.message, true); }
+  try { if (tab.dataset.tab === 'sessions') { await loadSessions(); await loadDevices(); } if (tab.dataset.tab === 'devices') await loadDevices(); if (tab.dataset.tab === 'learning') await loadLearning(); if (tab.dataset.tab === 'tools') await loadTools(); if (tab.dataset.tab === 'agents') await intelligence.load(); if (tab.dataset.tab === 'privacy') await privacy.load(); if (tab.dataset.tab === 'planning') await planning.load(); if (tab.dataset.tab === 'imports') await imports.load(); if (tab.dataset.tab === 'briefing') await travel.load(); if (tab.dataset.tab === 'recordings') await recordings.load(); if (tab.dataset.tab === 'sources') await sources.load(); await extraModules.load(tab.dataset.tab); } catch (e) { notice(e.message, true); }
 }));
 on('connect-form', 'submit', async () => {
   connectionGeneration++;
@@ -160,7 +162,7 @@ on('connect-form', 'submit', async () => {
   $('api-key').value = ''; $('login').hidden = true; $('workspace').hidden = false; $('connection').textContent = 'Connected'; notice('Connected. Your saved sessions are ready.');
   await liveVoice.refresh();
 });
-on('disconnect', 'click', () => { connectionGeneration++; stopAudio(); clearBrowserAccess(true); document.getElementById('verify-device')?.remove(); liveVoice.clear(); intelligence.clear(); extraModules.clear(); planning.clear(); travel.clear(); recordings.clear(); imports.clear(); notifications.clear(); privacy.clear(); state.key = ''; $('owner-key').value = ''; state.session = null; state.registered = false; $('workspace').hidden = true; $('login').hidden = false; $('connection').textContent = 'Disconnected'; $('notice').hidden = true; });
+on('disconnect', 'click', () => { connectionGeneration++; stopAudio(); clearBrowserAccess(true); document.getElementById('verify-device')?.remove(); liveVoice.clear(); intelligence.clear(); extraModules.clear(); planning.clear(); travel.clear(); sources.clear(); recordings.clear(); imports.clear(); notifications.clear(); privacy.clear(); state.key = ''; $('owner-key').value = ''; state.session = null; state.registered = false; $('workspace').hidden = true; $('login').hidden = false; $('connection').textContent = 'Disconnected'; $('notice').hidden = true; });
 function renderBrowserAccess() {
   if (!$('browser-access-status')) return;
   $('browser-access-status').textContent = browserAccess?.enrolled
