@@ -89,6 +89,8 @@ class InkDocument {
 
     fun undo(): InkOp? = visible.lastOrNull { it.layer == InkLayer.Owner }?.let { InkOp.Tombstone(it.id, it.layer) }
     fun clear(): List<InkOp> = visible.filter { it.layer == InkLayer.Owner }.map { InkOp.Tombstone(it.id, it.layer) }
+    /** The pen's eraser end: tombstones for those of [ids] that are visible owner strokes (other layers are never erased). */
+    fun erase(ids: Set<String>): List<InkOp> = visible.filter { it.layer == InkLayer.Owner && it.id in ids }.map { InkOp.Tombstone(it.id, it.layer) }
 
     companion object {
         fun newStrokeId(): String = UUID.randomUUID().toString()
