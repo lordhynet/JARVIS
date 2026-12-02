@@ -42,9 +42,11 @@ public sealed class BrowserOwnerAccess(IRuntimeStore store, IPrivacyReader priva
     {
         Guard.Require(actor.IsOwnerBrowser && actor.DeviceId is not null && actor.CredentialHash is not null && CoreInvocationContext.Origin == InvocationOrigin.ManualClient,
             403, "Use this browser's enrolled credential to request owner access.");
-        Guard.Require(request.Scopes is { Count: > 0 and <= 10 }, 400, "Choose up to ten installed owner access scopes.");
+        // ROUTE1: the limit is the number of installed scopes, never a fixed number, so adding a scope can't break elevation.
+        Guard.Require(request.Scopes is { Count: > 0 } && request.Scopes.Count <= AllowedScopes.Count, 400,
+            $"Choose up to {AllowedScopes.Count} installed owner access scopes.");
         var scopes = request.Scopes.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-        Guard.Require(scopes is { Length: > 0 and <= 10 } && scopes.All(AllowedScopes.Contains), 400, "Choose installed owner access scopes.");
+        Guard.Require(scopes.Length > 0 && scopes.Length <= AllowedScopes.Count && scopes.All(AllowedScopes.Contains), 400, "Choose installed owner access scopes.");
         var status = await privacy.StatusAsync(ct); using var epoch = PrivacyContext.Enter(status.Epoch);
         var secret = Prefix + Convert.ToHexString(RandomNumberGenerator.GetBytes(32)); var hash = PrivacyData.Hash(secret);
         var expires = clock.GetUtcNow().AddMinutes(5);
@@ -63,7 +65,7 @@ public sealed class BrowserOwnerAccess(IRuntimeStore store, IPrivacyReader priva
         return await store.ReadAsync(state => actor.DeviceId is not null && state.DeviceCredentials.TryGetValue(actor.DeviceId, out var credential) &&
             !credential.Revoked && credential.Purpose == DeviceCredentials.OwnerBrowserPurpose && credential.SecretHash == actor.CredentialHash &&
             credential.Elevation is { } elevation && elevation.TokenHash == hash && elevation.Epoch == status.Epoch && elevation.ExpiresAt > clock.GetUtcNow() &&
-            elevation.Scopes is { Count: > 0 and <= 10 } && elevation.Scopes.All(AllowedScopes.Contains) &&
+            elevation.Scopes is { Count: > 0 } && elevation.Scopes.Count <= AllowedScopes.Count && elevation.Scopes.All(AllowedScopes.Contains) &&
             elevation.OwnerCredentialHash == PrivacyData.Hash(config[ConfigKeys.OwnerKey] ?? "")
             ? elevation : null, ct);
     }
