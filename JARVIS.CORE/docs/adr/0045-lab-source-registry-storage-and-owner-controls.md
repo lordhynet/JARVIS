@@ -22,20 +22,25 @@ Today the registry types live in `Jarvis.Api/Ingestion`. `Jarvis.Persistence` de
   - `Revision` (a concurrency token), `CreatedAt` and `UpdatedAt`;
   - a unique index on `(OwnerScope, Root)`.
 - **`LabSourceTermsCheck`:** append-only rows of `(OwnerScope, Key, CheckedOn, TermsUrl, Reviewer, Licence, Evidence, Allowed, PrivateUseOnly, RecordedAt)`. The newest row is the entry's current `TermsCheck`, and older rows are history.
-  - **A source moves to `Proposed` whenever a new terms check is recorded.** A changed licence therefore always needs a fresh owner approval.
+  - **Owner decision, 2 December 2026: re-approval only on a material change.** A new terms check sends an `Approved` source back to `Proposed` only when it changes something that matters: the `Licence` (compared trimmed and case-insensitively), the `Allowed` operations, or `PrivateUseOnly`. A recheck that confirms the same terms keeps the approval, and still records the new row as evidence.
+  - A recheck that **widens** `Allowed` is a material change, so the new operations always need the owner's approval.
 - **`LabSourceChange`:** an append-only, content-free audit row for each state change: who, from-state, to-state, revision and time.
 
 **Who may change what:**
 | Action | Allowed by | Effect |
 |---|---|---|
 | Import the seed | Core start-up, idempotent by key | Adds missing seed entries as `Proposed`. It never changes an existing entry, and **never approves**. |
-| Record a terms check | Owner only | Appends a terms row and moves the source to `Proposed`. |
+| Record a terms check | Owner only | Appends a terms row. It moves the source to `Proposed` only on a material change (licence, allowed operations or private-use flag). |
 | Approve | Owner only, and only when `SourceRegistryPolicy.Problems(entry)` is empty | `Approved` |
 | Pause, exclude, restore to proposed | Owner only | That state |
 | Change the root or the key | Nobody | A different root is a different source: exclude the old one and add a new one. |
 
 - Every change takes the entry's `Revision` as its base. A stale base is refused with a conflict and nothing is written.
-- **No path is offered to AI tools, agents, natural-language commands or Lab devices.** A Lab device grant (ADR 0042) is not owner authority. Owner actions use the owner's existing authenticated session.
+- **No path is offered to AI tools, agents or natural-language commands.** A Lab device grant (ADR 0042) is not owner authority on its own.
+- **Owner decision, 2 December 2026: the owner controls are available on the phone (Lab mode) as well as in the browser.**
+  - On the phone, every owner action needs the owner's own authentication on that action, in addition to the device's credential and Lab grant. The phone must be unlocked, and Core checks the owner session.
+  - A Lab grant alone, a locked phone, or a request from another device can never approve.
+  - The phone sends the action and the base revision; **the decision and every check stay in Core.**
 
 **Reads at decision time:**
 - The pipeline loads the registry inside the same `ICoreTransaction` as the ingestion request, and evaluates `SourceRegistryPolicy` on that snapshot.
@@ -55,9 +60,10 @@ Today the registry types live in `Jarvis.Api/Ingestion`. `Jarvis.Persistence` de
 
 ## Consequences
 - The first real fetch (V12-06) needs only an owner approval of `google-sre-book` through these controls, and no code change.
-- A Lab or AI path can never approve a source, because the only writer of `Approved` is the owner action.
+- An AI path, or a Lab grant without owner authentication, can never approve a source, because the only writer of `Approved` is the owner-authenticated action.
 - The migration is additive, so rollback means dropping three new tables. No existing table changes.
 
-## Questions for the owner
-1. **Approval surface:** should approving a source be available on the phone (Lab mode, owner-authenticated) or only in the browser at first? The default proposed is browser first.
-2. **Re-approval:** should a new terms check always send a source back to `Proposed`, even when the licence is unchanged? The default proposed is yes, which is the conservative choice.
+## Owner decisions (2 December 2026)
+The owner answered "1 yes 2 no" to the two questions this record first asked.
+1. **Approval surface: yes, on the phone.** Owner controls are offered in Lab mode on the phone as well as in the browser, with owner authentication on each action, as described above.
+2. **Always re-approve after a new terms check: no.** Re-approval is needed only when the licence, the allowed operations or the private-use flag changes.
