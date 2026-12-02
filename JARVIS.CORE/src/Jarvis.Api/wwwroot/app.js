@@ -62,6 +62,7 @@ async function api(path, body, method, binary = false, extraHeaders = {}) {
     verb === 'POST' && /^\/agents\/actions\/[^/]+\/approve$/.test(path) ||
     verb === 'DELETE' && /^\/agents\/tool-grants\/[^/]+$/.test(path) ||
     verb === 'POST' && /^\/domains\/[^/]+\/(activate|disable|rollback)$/.test(path) ||
+    verb === 'POST' && /^\/lab\/v1\/sources\/[^/]+\/fetch$/.test(path) ||
     verb === 'POST' && /^\/tools\/[^/]+\/confirm$/.test(path) ||
     verb === 'POST' && /^\/budget\/(approvals(?:\/[^/]+\/revoke)?|legacy\/[^/]+\/classify)$/.test(path) ||
     verb === 'GET' && /^\/budget\/legacy\/[^/]+\/preview$/.test(path) ||

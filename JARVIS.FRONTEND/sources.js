@@ -23,6 +23,32 @@ export function initSources({ api, node, button, notice }) {
     return token === generation;
   }
 
+  // ADR 0047: fetch one page of an approved source. The shell adds owner step-up for this route; Core decides everything,
+  // including refusing while fetching is switched off. The request id is kept until an answer arrives, so a retry after a
+  // dropped connection returns the first outcome instead of fetching twice; a new address or a completed answer takes a new id.
+  function fetchForm(source) {
+    const form = document.createElement('form'); form.className = 'stack';
+    form.append(node('h4', 'Fetch a page'));
+    const wrap = node('label', 'Page address'); const input = document.createElement('input'); input.type = 'url'; input.required = true;
+    input.value = source.root; input.maxLength = 2048; input.setAttribute('aria-label', `Page address for ${source.key}`); wrap.append(input); form.append(wrap);
+    const submit = node('button', 'Fetch this page'); const result = node('p', ''); form.append(submit, result);
+    let pending = null;
+    form.addEventListener('submit', async event => {
+      event.preventDefault(); submit.disabled = true;
+      const token = generation;
+      try {
+        if (loadedEpoch === null) throw Error('Refresh the sources before fetching.');
+        if (!pending || pending.url !== input.value) pending = { requestId: crypto.randomUUID(), url: input.value };
+        const outcome = await api(`/lab/v1/sources/${encodeURIComponent(source.key)}/fetch`, pending, 'POST', false, { 'X-Jarvis-Data-Epoch': String(loadedEpoch) });
+        pending = null;
+        if (token !== generation) return;
+        result.textContent = `${outcome.state}${outcome.reason ? `: ${outcome.reason}` : ''}`;
+        notice(`${source.name}: fetch ${String(outcome.state).toLowerCase()}.`);
+      } catch (error) { if (token === generation) { result.textContent = error.message; notice(error.message, true); } } finally { submit.disabled = false; }
+    });
+    return form;
+  }
+
   function termsForm(source) {
     const form = document.createElement('form'); form.className = 'stack';
     form.append(node('h4', source.terms ? 'Record a new terms check' : 'Record a terms check'));
@@ -72,6 +98,7 @@ export function initSources({ api, node, button, notice }) {
       if (source.state !== 'Proposed') action('Restore to proposed', 'RestoreToProposed');
       if (!source.neverFetch && source.state !== 'Excluded') action('Make link-only for good', 'SetNeverFetch');
       row.append(actions);
+      if (source.state === 'Approved' && source.mayFetch) row.append(fetchForm(source));
       if (source.state !== 'Excluded') row.append(termsForm(source));
       list.append(row);
     }
