@@ -130,6 +130,8 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
             var revision = record.Revision + 1;
             if (command.Action == LabSourceAction.RecordTerms) await writes.AddLabSourceTermsAsync(TermsRecord(key, sequence++, result.Terms!, now));
             await writes.AddLabSourceChangeAsync(new(OwnerScope, key, sequence++, command.Action.ToString(), (int)entry.State, (int)result.State, revision, now));
+            // ADR 0047: excluding a source deletes its stored page text (hashes and metadata stay as tombstones).
+            if (command.Action == LabSourceAction.Exclude) await writes.PurgeLabSourceTextAsync(OwnerScope, key, now);
             await writes.SaveLabSourceAsync(Record(result, revision, sequence, record.CreatedAt, now, record.NextVersionSequence));   // VERSTORE1: owner actions keep the version sequence
             return View(result, revision);
         }, ct);
@@ -190,9 +192,12 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
         Guard.Require(terms.Evidence.Length <= MaximumEvidence, 400, $"The evidence is longer than {MaximumEvidence} characters.");
     }
 
-    private static async Task<SourceEntry> Entry(ICoreTransactionWrites writes, LabSourceRecord record)
+    private static async Task<SourceEntry> Entry(ICoreTransactionWrites writes, LabSourceRecord record) =>
+        EntryOf(record, await writes.ReadCurrentLabSourceTermsAsync(OwnerScope, record.Key));
+
+    /// <summary>The registry entry for a stored source and its current terms check (null when none is recorded).</summary>
+    public static SourceEntry EntryOf(LabSourceRecord record, LabSourceTermsRecord? terms)
     {
-        var terms = await writes.ReadCurrentLabSourceTermsAsync(OwnerScope, record.Key);
         return new SourceEntry(record.Key, record.Name, new Uri(record.Root), (SourceState)record.State, (SourceOperation)record.Requested,
             terms is null ? null : new TermsCheck(new Uri(terms.TermsUrl), terms.CheckedOn, terms.Reviewer, terms.Licence, terms.Evidence,
                 (SourceOperation)terms.Allowed, terms.PrivateUseOnly),
