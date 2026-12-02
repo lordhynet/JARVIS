@@ -197,7 +197,15 @@ public sealed class LabAccessTests
         var endpoints = host.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>().ToArray();
         var lab = endpoints.Where(e => e.RoutePattern.RawText?.StartsWith(LabEndpoints.Prefix, StringComparison.OrdinalIgnoreCase) == true).ToArray();
         Assert.NotEmpty(lab);
-        Assert.All(lab, e => Assert.Contains(e.Metadata.GetOrderedMetadata<IAuthorizeData>(), a => a.Policy == CorePolicies.LabDevice));
+        // Every Lab route needs the LabDevice policy, or the stricter owner-only policy (ADR 0045's source registry controls: the
+        // owner satisfies LabDevice too, while a Lab device grant never satisfies CoreOwner).
+        Assert.All(lab, e => Assert.Contains(e.Metadata.GetOrderedMetadata<IAuthorizeData>(),
+            a => a.Policy == CorePolicies.LabDevice || a.Policy == CorePolicies.Owner));
+        var sources = lab.Where(e => e.RoutePattern.RawText!.StartsWith(LabEndpoints.Prefix + "/sources", StringComparison.OrdinalIgnoreCase)).ToArray();
+        Assert.Equal(3, sources.Length);
+        Assert.All(sources, e => Assert.Equal([CorePolicies.Owner], e.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy)));
+        // Outside the source registry, nothing in the Lab is owner-only by this exception.
+        Assert.All(lab.Except(sources), e => Assert.Contains(e.Metadata.GetOrderedMetadata<IAuthorizeData>(), a => a.Policy == CorePolicies.LabDevice));
         Assert.DoesNotContain(endpoints, e => e.RoutePattern.RawText is { } raw &&
             (raw.Contains("pilot", StringComparison.OrdinalIgnoreCase) || raw.Contains("student", StringComparison.OrdinalIgnoreCase) ||
              raw.Contains("cohort", StringComparison.OrdinalIgnoreCase)));
