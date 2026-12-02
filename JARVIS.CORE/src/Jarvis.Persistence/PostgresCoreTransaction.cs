@@ -88,6 +88,35 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
             (db.LabMutationReceipts.Local.SingleOrDefault(x => x.OwnerScope == ownerScope && x.OperationId == operationId) ??
                 await db.LabMutationReceipts.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope && x.OperationId == operationId, ct))?.Contract();
         public Task AddLabReceiptAsync(LabMutationReceipt receipt) { db.LabMutationReceipts.Add(LabMutationReceiptRow.From(receipt)); return Task.CompletedTask; }
+        // The Lab source registry (ADR 0045): persisted rows with this transaction's tracked values applied over them.
+        public async Task<IReadOnlyList<LabSourceRecord>> ListLabSourcesAsync(string ownerScope)
+        {
+            var persisted = await db.LabSources.Where(x => x.OwnerScope == ownerScope).ToListAsync(ct);
+            return persisted.Concat(db.LabSources.Local).Distinct().Where(x => x.OwnerScope == ownerScope)
+                .Select(x => x.Contract()).OrderBy(x => x.Key, StringComparer.Ordinal).ToList();
+        }
+        public async Task SaveLabSourceAsync(LabSourceRecord source)
+        {
+            var row = db.LabSources.Local.SingleOrDefault(x => x.OwnerScope == source.OwnerScope && x.Key == source.Key) ??
+                await db.LabSources.SingleOrDefaultAsync(x => x.OwnerScope == source.OwnerScope && x.Key == source.Key, ct);
+            if (row is null) { row = new() { OwnerScope = source.OwnerScope, Key = source.Key }; db.LabSources.Add(row); }
+            row.Apply(source);
+        }
+        public async Task<LabSourceTermsRecord?> ReadCurrentLabSourceTermsAsync(string ownerScope, string key)
+        {
+            var persisted = await db.LabSourceTerms.Where(x => x.OwnerScope == ownerScope && x.Key == key)
+                .OrderByDescending(x => x.Sequence).FirstOrDefaultAsync(ct);
+            var staged = db.LabSourceTerms.Local.Where(x => x.OwnerScope == ownerScope && x.Key == key).MaxBy(x => x.Sequence);
+            return (staged is not null && (persisted is null || staged.Sequence > persisted.Sequence) ? staged : persisted)?.Contract();
+        }
+        public async Task<int> CountLabSourceTermsAsync(string ownerScope, string key) =>
+            await db.LabSourceTerms.CountAsync(x => x.OwnerScope == ownerScope && x.Key == key, ct) +
+            db.ChangeTracker.Entries<LabSourceTermsRow>().Count(e => e.State == EntityState.Added && e.Entity.OwnerScope == ownerScope && e.Entity.Key == key);
+        public Task AddLabSourceTermsAsync(LabSourceTermsRecord terms) { db.LabSourceTerms.Add(LabSourceTermsRow.From(terms)); return Task.CompletedTask; }
+        public async Task<int> CountLabSourceChangesAsync(string ownerScope, string key) =>
+            await db.LabSourceChanges.CountAsync(x => x.OwnerScope == ownerScope && x.Key == key, ct) +
+            db.ChangeTracker.Entries<LabSourceChangeRow>().Count(e => e.State == EntityState.Added && e.Entity.OwnerScope == ownerScope && e.Entity.Key == key);
+        public Task AddLabSourceChangeAsync(LabSourceChangeRecord change) { db.LabSourceChanges.Add(LabSourceChangeRow.From(change)); return Task.CompletedTask; }
         public async Task SaveForgeProgrammeAsync(ForgeProgramme programme) {
             var row = db.ForgeProgrammes.Local.SingleOrDefault(x => x.OwnerScope == programme.OwnerScope && x.Id == programme.Id) ??
                 await db.ForgeProgrammes.SingleOrDefaultAsync(x => x.OwnerScope == programme.OwnerScope && x.Id == programme.Id, ct);

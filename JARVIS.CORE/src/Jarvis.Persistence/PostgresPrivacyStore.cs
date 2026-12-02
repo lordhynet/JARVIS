@@ -53,9 +53,14 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
         var recordings = await PostgresRecordingStore.Snapshot(db, ct);
         var forge = (await db.ForgeProgrammes.AsNoTracking().OrderBy(x => x.Id).ToListAsync(ct)).Select(x => x.Contract()).ToArray();
         var lab = (await db.LabNotebooks.AsNoTracking().OrderBy(x => x.Id).ToListAsync(ct)).Select(x => x.Contract()).ToArray();
+        var sources = (await db.LabSources.AsNoTracking().OrderBy(x => x.OwnerScope).ThenBy(x => x.Key).ToListAsync(ct)).Select(x => x.Contract()).ToArray();
+        var sourceTerms = (await db.LabSourceTerms.AsNoTracking().OrderBy(x => x.OwnerScope).ThenBy(x => x.Key).ThenBy(x => x.Sequence).ToListAsync(ct)).Select(x => x.Contract()).ToArray();
+        var sourceChanges = (await db.LabSourceChanges.AsNoTracking().OrderBy(x => x.OwnerScope).ThenBy(x => x.Key).ThenBy(x => x.Sequence).ToListAsync(ct)).Select(x => x.Contract()).ToArray();
         var export = PrivacyData.Export(control.Status(), state, sessions, runs, events, jobs, now, (await PostgresDomainRegistryStore.Snapshot(db, ct)).Export()) with {
             TravelRoutes = travel.Routes.Values.ToArray(), TravelLineStates = travel.Lines.Values.ToArray(), InterviewRecordings = recordings.Sessions.Values.Select(r => r.View).ToArray(),
             ForgeProgrammes = forge.Length == 0 ? null : forge, ForgeProtectedRecords = protectedExport, LabNotebooks = lab.Length == 0 ? null : lab,
+            LabSources = sources.Length == 0 ? null : sources, LabSourceTerms = sourceTerms.Length == 0 ? null : sourceTerms,
+            LabSourceChanges = sourceChanges.Length == 0 ? null : sourceChanges,
             ExportSensitivity = protectedExport is null ? null : ForgeProtectedRevisionExport.Sensitivity,
             ExportStorageAdvice = protectedExport is null ? null : ForgeProtectedRevisionExport.StorageAdvice };
         await tx.CommitAsync(ct); return export;
@@ -105,7 +110,8 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
             DeviceCommands = await db.DeviceCommands.CountAsync(ct),
             DeviceReceipts = await db.DeviceReceipts.CountAsync(ct),
             ForgeProgrammes = await db.ForgeProgrammes.CountAsync(ct),
-            LabNotebooks = await db.LabNotebooks.CountAsync(ct)
+            LabNotebooks = await db.LabNotebooks.CountAsync(ct),
+            LabSources = await db.LabSources.CountAsync(ct)
         };
         counts = RecordingRetention.Counts(await PostgresRecordingStore.Snapshot(db, ct), counts);
         // The exclusive privacy gate also excludes a file publisher holding the shared D2 gate.
@@ -124,6 +130,7 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
         await db.ForgeCheckIns.ExecuteDeleteAsync(ct); await db.ForgeCapacity.ExecuteDeleteAsync(ct);
         await db.ForgeProgrammes.ExecuteDeleteAsync(ct);
         await db.LabMutationReceipts.ExecuteDeleteAsync(ct); await db.LabNotebooks.ExecuteDeleteAsync(ct);
+        await db.LabSourceChanges.ExecuteDeleteAsync(ct); await db.LabSourceTerms.ExecuteDeleteAsync(ct); await db.LabSources.ExecuteDeleteAsync(ct);
         control.Epoch = checked(control.Epoch + 1); control.Revision++; control.Erased = true; control.ErasedAt = now;
         control.ErasureRequestId = request.RequestId; control.ErasureKeyFingerprint = keyFingerprint;
         db.PrivacyJobs.Add(new() { Id = request.RequestId, Kind = "erasure", Fingerprint = PrivacyData.Hash("erasure:" + control.Epoch), CompletedAt = now, CountsJson = JsonSerializer.Serialize(counts) });
