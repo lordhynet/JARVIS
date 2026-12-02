@@ -73,7 +73,7 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
             var sequence = 1;
             if (added.Terms is { } terms) await writes.AddLabSourceTermsAsync(TermsRecord(added.Key, sequence++, terms, now));
             await writes.AddLabSourceChangeAsync(new(OwnerScope, added.Key, sequence++, "Add", (int)added.State, (int)added.State, 1, now));
-            await writes.SaveLabSourceAsync(Record(added, 1, sequence, now, now));
+            await writes.SaveLabSourceAsync(Record(added, 1, sequence, now, now, nextVersionSequence: 1));
             return View(added, 1);
         }, ct);
     }
@@ -130,7 +130,7 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
             var revision = record.Revision + 1;
             if (command.Action == LabSourceAction.RecordTerms) await writes.AddLabSourceTermsAsync(TermsRecord(key, sequence++, result.Terms!, now));
             await writes.AddLabSourceChangeAsync(new(OwnerScope, key, sequence++, command.Action.ToString(), (int)entry.State, (int)result.State, revision, now));
-            await writes.SaveLabSourceAsync(Record(result, revision, sequence, record.CreatedAt, now));
+            await writes.SaveLabSourceAsync(Record(result, revision, sequence, record.CreatedAt, now, record.NextVersionSequence));   // VERSTORE1: owner actions keep the version sequence
             return View(result, revision);
         }, ct);
     }
@@ -155,7 +155,7 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
             var sequence = 1;
             if (entry.Terms is { } terms) await writes.AddLabSourceTermsAsync(TermsRecord(entry.Key, sequence++, terms, now));
             await writes.AddLabSourceChangeAsync(new(OwnerScope, entry.Key, sequence++, "Seed", (int)SourceState.Proposed, (int)SourceState.Proposed, 1, now));
-            await writes.SaveLabSourceAsync(Record(entry, 1, sequence, now, now));
+            await writes.SaveLabSourceAsync(Record(entry, 1, sequence, now, now, nextVersionSequence: 1));
         }
     }
 
@@ -199,9 +199,10 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
             record.NeverFetch);
     }
 
-    private static LabSourceRecord Record(SourceEntry entry, long revision, int nextSequence, DateTimeOffset created, DateTimeOffset updated) =>
+    private static LabSourceRecord Record(SourceEntry entry, long revision, int nextSequence, DateTimeOffset created, DateTimeOffset updated,
+        int nextVersionSequence) =>
         new(OwnerScope, entry.Key, entry.Name, entry.Root.AbsoluteUri, SourceRegistryActions.NormalizedRoot(entry.Root), (int)entry.State,
-            (int)entry.Requested, entry.NeverFetch, revision, nextSequence, created, updated);
+            (int)entry.Requested, entry.NeverFetch, revision, nextSequence, created, updated, nextVersionSequence);
 
     private static LabSourceTermsRecord TermsRecord(string key, int sequence, TermsCheck terms, DateTimeOffset now) =>
         new(OwnerScope, key, sequence, terms.CheckedOn, terms.TermsUrl.AbsoluteUri, terms.Reviewer, terms.Licence, terms.Evidence,

@@ -34,7 +34,7 @@ public sealed record LabNotebookHeader(Guid Id, Guid Incarnation, long Revision,
 public sealed record LabSourceRecord(string OwnerScope, string Key, string Name, string Root, string NormalizedRoot, int State,
     int Requested, bool NeverFetch, long Revision, int NextSequence, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
     // ADR 0047: the next sequence for this source's stored versions, taken under the same revision fence.
-    int NextVersionSequence = 1);
+    int NextVersionSequence);
 
 public sealed record LabSourceTermsRecord(string OwnerScope, string Key, int Sequence, DateOnly CheckedOn, string TermsUrl,
     string Reviewer, string Licence, string Evidence, int Allowed, bool PrivateUseOnly, DateTimeOffset RecordedAt);

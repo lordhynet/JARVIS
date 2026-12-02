@@ -182,4 +182,29 @@ public sealed class LabSourceServiceTests
         }
         Assert.Empty(await service.ListAsync(Owner));                                               // no epoch given: just empty
     }
+
+    // VERSTORE1: an owner action never resets the source's stored-version sequence.
+    [Fact]
+    public async Task Owner_actions_keep_the_version_sequence()
+    {
+        using var host = new JarvisApiFactory(); var service = Service(host);
+        var transaction = host.Services.GetRequiredService<ICoreTransaction>();
+        var book = (await service.ListAsync(Owner)).Single(x => x.Key == Book);
+        await transaction.ExecuteAsync(async w =>
+        {
+            var record = (await w.ListLabSourcesAsync(LabSourceService.OwnerScope)).Single(x => x.Key == Book);
+            Assert.Equal(1, record.NextVersionSequence);                                             // seeded at 1
+            await w.SaveLabSourceAsync(record with { NextVersionSequence = 5 });
+            return 0;
+        });
+        var approved = await service.ApplyAsync(Owner, Book, new(LabSourceAction.Approve, book.Revision));
+        var paused = await service.ApplyAsync(Owner, Book, new(LabSourceAction.Pause, approved.Revision));
+        await service.ApplyAsync(Owner, Book, new(LabSourceAction.RecordTerms, paused.Revision, Terms: book.Terms! with { Reviewer = "again" }));
+        var after = await transaction.ExecuteAsync(async w => (await w.ListLabSourcesAsync(LabSourceService.OwnerScope)).Single(x => x.Key == Book));
+        Assert.Equal((5, 4L), (after.NextVersionSequence, after.Revision));
+        // A source the owner adds starts its version sequence at 1.
+        await service.AddAsync(Owner, new SourceEntry("example-docs", "Example docs", new Uri("https://docs.example.org/"), SourceState.Proposed, SourceOperation.Link, null));
+        var added = await transaction.ExecuteAsync(async w => (await w.ListLabSourcesAsync(LabSourceService.OwnerScope)).Single(x => x.Key == "example-docs"));
+        Assert.Equal(1, added.NextVersionSequence);
+    }
 }

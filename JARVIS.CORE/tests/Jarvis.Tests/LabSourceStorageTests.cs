@@ -13,7 +13,7 @@ public sealed class LabSourceStorageTests
     private static readonly DateTimeOffset At = new(2026, 12, 2, 13, 0, 0, TimeSpan.Zero);
 
     internal static LabSourceRecord Source(string key = "google-sre-book", string root = "https://sre.google/sre-book/", long revision = 1, int next = 1) =>
-        new(Owner, key, "Site Reliability Engineering", root, root.ToLowerInvariant(), 0, 15, false, revision, next, At, At);
+        new(Owner, key, "Site Reliability Engineering", root, root.ToLowerInvariant(), 0, 15, false, revision, next, At, At, 1);
 
     internal static LabSourceTermsRecord Terms(int sequence, string licence = "CC BY-NC-ND 4.0", string key = "google-sre-book") =>
         new(Owner, key, sequence, new DateOnly(2026, 11, 30), "https://sre.google/sre-book/", "owner", licence, "Footer notice", 15, true, At.AddMinutes(sequence));
