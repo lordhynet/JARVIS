@@ -108,4 +108,33 @@ public sealed class SourceRegistryTests
             Assert.Equal(SourceOperation.Link,
                 SourceRegistryPolicy.Permitted(seed.Single(e => e.Key == key) with { State = SourceState.Approved, Requested = All, Terms = Terms }));
     }
+
+    // REG1: a malformed entry or an incomplete terms check fails closed to link-only, even when approved.
+    [Fact]
+    public void A_malformed_approved_entry_is_never_cleared_to_fetch()
+    {
+        foreach (var bad in new[]
+                 {
+                     Entry(terms: Terms with { Reviewer = "" }), Entry(terms: Terms with { Licence = " " }),
+                     Entry(terms: Terms with { Evidence = "" }), Entry(terms: Terms with { CheckedOn = default }),
+                     Entry(terms: Terms with { TermsUrl = new Uri("http://example.org/terms") }),
+                     Entry() with { Root = new Uri("http://docs.example.org/") }, Entry() with { Key = "Bad Key" },
+                 })
+        {
+            Assert.NotEmpty(SourceRegistryPolicy.Problems(bad));
+            Assert.Equal(SourceOperation.Link, SourceRegistryPolicy.Permitted(bad));
+            Assert.False(SourceRegistryPolicy.MayFetch(bad));
+        }
+        Assert.Contains(SourceRegistryPolicy.Problems(Entry(terms: Terms with { CheckedOn = default })), p => p.Contains("date"));
+    }
+
+    // REG1: a relative root is reported, never thrown, when a whole registry is checked.
+    [Fact]
+    public void A_relative_root_is_reported_not_thrown()
+    {
+        var relative = Entry() with { Key = "rel", Root = new Uri("/relative", UriKind.Relative) };
+        var problems = SourceRegistryPolicy.Problems([Entry(), relative, relative with { Key = "rel-two" }]);
+        Assert.Contains(problems, p => p.StartsWith("rel:", StringComparison.Ordinal));
+        Assert.False(SourceRegistryPolicy.MayFetch(relative with { State = SourceState.Approved }));
+    }
 }

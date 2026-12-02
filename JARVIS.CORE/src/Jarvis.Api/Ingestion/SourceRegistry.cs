@@ -47,7 +47,8 @@ public static class SourceRegistryPolicy
     {
         if (entry.State == SourceState.Excluded) return SourceOperation.None;
         var permitted = SourceOperation.Link;
-        if (entry.State == SourceState.Approved && entry.Terms is { } terms && !entry.NeverFetch)
+        // REG1: a malformed entry or an incomplete terms check fails closed to link-only.
+        if (entry.State == SourceState.Approved && entry.Terms is { } terms && !entry.NeverFetch && Problems(entry).Count == 0)
             permitted |= entry.Requested & terms.Allowed & BeyondLink;
         return permitted;
     }
@@ -71,6 +72,7 @@ public static class SourceRegistryPolicy
         {
             if (!PlainHttps(terms.TermsUrl)) problems.Add("The terms address must be a plain https address.");
             if (string.IsNullOrWhiteSpace(terms.Reviewer)) problems.Add("A terms check needs its reviewer.");
+            if (terms.CheckedOn == default) problems.Add("A terms check needs the date it was made.");
             if (string.IsNullOrWhiteSpace(terms.Licence)) problems.Add("A terms check needs the licence it found.");
             if (string.IsNullOrWhiteSpace(terms.Evidence)) problems.Add("A terms check needs its evidence.");
             if ((terms.Allowed & SourceOperation.Link) == 0) problems.Add("A terms check always allows linking.");
@@ -84,7 +86,9 @@ public static class SourceRegistryPolicy
         var problems = registry.SelectMany(e => Problems(e).Select(p => $"{e.Key}: {p}")).ToList();
         problems.AddRange(registry.GroupBy(e => e.Key, StringComparer.Ordinal).Where(g => g.Count() > 1)
             .Select(g => $"{g.Key}: the key is used more than once."));
-        problems.AddRange(registry.GroupBy(e => e.Root.AbsoluteUri, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1)
+        // REG1: relative roots are already reported per entry; they're left out of the duplicate check instead of throwing.
+        problems.AddRange(registry.Where(e => e.Root.IsAbsoluteUri)
+            .GroupBy(e => e.Root.AbsoluteUri, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1)
             .Select(g => $"{g.Key}: more than one entry has this root."));
         return problems;
     }
