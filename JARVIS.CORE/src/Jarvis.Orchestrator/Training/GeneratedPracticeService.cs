@@ -129,6 +129,10 @@ public sealed class GeneratedPracticeService(IRuntimeStore store, PracticeGenera
     // (least-practised outline entry) bound to this answer's capture, or ends the drill on quota/outline exhaustion. One
     // port transaction, so the answer, the drill advance and the next need commit together. No revision card is created
     // yet: recall and dashboards do not label generated cards until the consumer slice lands.
+    // The fingerprint stored on a generated-answer receipt. Its shape is stored data and must never change.
+    public static string SubmitFingerprint(Guid sessionId, Guid drillId, int stepIndex, string text) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { Version = 1, SessionId = sessionId, drillId, stepIndex, text })));
+
     public Task<TrainingAttempt> SubmitAsync(GenerationContext context, Guid requestId, Guid drillId, int stepIndex, string answer, DateTimeOffset capturedAt, CancellationToken ct = default)
     {
         Guard.Require(Enabled, 503, "Generated practice is not enabled.");
@@ -136,7 +140,7 @@ public sealed class GeneratedPracticeService(IRuntimeStore store, PracticeGenera
         var text = Guard.Text(answer, "Answer", 20000);
         return store.UpdateWithGeneratedQuestionsAsync(new(context.SessionId, [], [], [context.SessionId]), (s, unit) =>
         {
-            var fingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { Version = 1, context.SessionId, drillId, stepIndex, text })));
+            var fingerprint = SubmitFingerprint(context.SessionId, drillId, stepIndex, text);
             if (s.TrainingOperations.TryGetValue(requestId, out var prior))
             {
                 Guard.Require(prior.Kind == SubmitKind && prior.Fingerprint.Length > 0 && prior.Fingerprint == fingerprint, 409, "RequestId was used for different training input.");

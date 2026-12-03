@@ -206,4 +206,19 @@ public sealed class ForgeDrillFenceTests
         var cancelled = await w.Services.GetRequiredService<TrainingDrillService>().CancelAsync(w.Drill.Id, w.Drill.Revision, default);
         Assert.Equal("Cancelled", cancelled.Drill.Status);
     }
+
+    // The Forge path decides a replay from the receipt too, inside its own transaction.
+    [Fact]
+    public async Task A_Forge_answer_refuses_to_replay_once_its_receipt_is_purged_and_writes_nothing()
+    {
+        using var host = new ProviderFactory(_ => throw new InvalidOperationException("No paid calls expected."));
+        var w = await Build(host); var utterance = await w.Say("Use an idempotency key at the ledger.");
+        var attempt = await w.Submit(utterance);
+        Assert.Equal(attempt.Id, (await w.Submit(utterance)).Id);
+        await w.Store.UpdateAsync(s => { s.TrainingOperations[attempt.Id] = s.TrainingOperations[attempt.Id] with { Fingerprint = "" }; return true; });
+        var before = await w.Snapshot();
+        var purged = await Assert.ThrowsAsync<DomainException>(() => w.Submit(utterance));
+        Assert.Equal((409, CapturedAnswerReplay.Purged), (purged.StatusCode, purged.Code));
+        Assert.Equal(before, await w.Snapshot());
+    }
 }
