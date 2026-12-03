@@ -74,8 +74,10 @@ public sealed class ForgePendingStartTests
         Assert.Equal(pending.OperationId, saved.Item2.PendingOperationId);
         Assert.Equal((pending.AvailabilityHost, pending.AvailabilityGeneration), (saved.Item2.AvailabilityHost, saved.Item2.AvailabilityGeneration));
         Assert.Equal((0, 0, 0), (saved.Item3, saved.Item4, saved.Item5));
-        // Identifiers and enums only: no captured text.
-        Assert.DoesNotContain(typeof(ForgePendingStart).GetProperties(), p => p.PropertyType == typeof(string) && p.Name is not ("OwnerScope" or "DeviceId"));
+        // Identifiers and enums only: no captured text. Language is a locale identifier, and nothing sets it yet.
+        Assert.DoesNotContain(typeof(ForgePendingStart).GetProperties(), p => p.PropertyType == typeof(string) && p.Name is not ("OwnerScope" or "DeviceId" or "Language"));
+        Assert.Null(pending.Language);
+        Assert.DoesNotContain("Language", System.Text.Json.JsonSerializer.Serialize(pending));   // omitted when null, so the stored form is unchanged
         // Replaying the same request returns the same pending start.
         Assert.Equal(pending, await w.Request(utterance));
     }

@@ -16,6 +16,9 @@ public static class TrainingEndpoints
         group.MapGet("/drills/{id:guid}", (Guid id, IQueryHandler<GetTrainingDrill, TrainingDrillView> h, CancellationToken ct) => h.HandleAsync(new(id), ct));
         group.MapGet("/sessions/{id:guid}/drills", (Guid id, IQueryHandler<ListTrainingDrills, IReadOnlyList<TrainingDrillView>> h, CancellationToken ct) => h.HandleAsync(new(id), ct));
         group.MapPost("/drills/{id:guid}/cancel", (Guid id, CancelTrainingDrillRequest r, ICommandHandler<CancelTrainingDrill, TrainingDrillView> h, CancellationToken ct) => h.HandleAsync(new(id, r.ExpectedRevision), ct));
+        // PF-04: hard removal of all language practice rows. Owner step-up; refused while the language practice switch is on.
+        group.MapPost("/language-practice/remove", (LanguagePracticeHistory history, CancellationToken ct) => history.RemoveAsync(ct))
+            .RequireAuthorization(Jarvis.Api.Security.CorePolicies.PrivacyManage);
         group.MapGet("/learning", (IQueryHandler<ListTrainingCards, IReadOnlyList<LearningItem>> h, CancellationToken ct) => h.HandleAsync(new(), ct));
         group.MapGet("/dashboard", (string? timeZone, IQueryHandler<GetTrainingDashboard, TrainingDashboard> h, CancellationToken ct) => h.HandleAsync(new(timeZone ?? "Europe/London"), ct));
         group.MapGet("/sessions/{id:guid}/attempts", (Guid id, IQueryHandler<ListTraining, IReadOnlyList<TrainingAttemptSummary>> h, CancellationToken ct) => h.HandleAsync(new(id), ct));

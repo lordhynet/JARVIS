@@ -11,7 +11,9 @@ namespace Jarvis.Orchestrator.Forge;
 // request that created it.
 public sealed record ForgePendingStart(Guid SessionId, Guid OperationId, Guid UtteranceId, TrainingMode Mode, LearningDomain? Topic,
     Guid ProgrammeId, string OwnerScope, int ConfigurationVersion, string DeviceId, long LeaseFence, long CreatingWindow,
-    Guid AvailabilityHost, long AvailabilityGeneration, DateTimeOffset CreatedAt);
+    Guid AvailabilityHost, long AvailabilityGeneration, DateTimeOffset CreatedAt,
+    // The locale of a language practice request; omitted when null and never set together with Topic. Nothing sets it yet.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Language = null);
 
 // Core-held context of the realtime connection making the request, passed by the gateway like the lease today; never taken
 // from a model or request body.
