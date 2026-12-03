@@ -6,6 +6,9 @@ namespace Jarvis.Orchestrator.Training;
 
 public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader sessions, TimeProvider clock)
 {
+    // The bound on stored drills, applied by every writer of a drill: authored, generated and language practice.
+    public const int MaximumDrills = 1000;
+
     // Topics with authored technical QuestionBank content. Other LearningDomain values (e.g. French) are not practice topics here.
     public static IReadOnlySet<LearningDomain> Topics { get; } = QuestionBank.All.Select(q => q.Domain).ToHashSet();
 
@@ -83,7 +86,7 @@ public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader ses
     // above and by callers that create the drill inside their own canonical transaction (Forge consumption).
     internal static TrainingDrill Create(RuntimeState s, StartTrainingDrillRequest request, DateTimeOffset now)
     {
-            Guard.Require(s.TrainingDrills.Count < 1000, 409, "Drill history is full.");
+            Guard.Require(s.TrainingDrills.Count < MaximumDrills, 409, "Drill history is full.");
             // Topic filtering happens first, so priority, due ordering and shuffling only ever see that topic.
             var candidates = QuestionBank.All.Where(q => (request.Topic is null || q.Domain == request.Topic) && DrillCatalog.Supports(request.Mode, q)).ToList();
             if (request.Mode == TrainingMode.SpacedReview) candidates = candidates.Where(q => s.Learning.TryGetValue(q.Id, out var card) && card.DueAt <= now).ToList();

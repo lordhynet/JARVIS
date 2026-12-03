@@ -34,10 +34,25 @@ public sealed partial class ForgePracticeStart(ICoreTransaction transaction, IFo
     // The owner's chosen trigger: plain "practise ..." stays ordinary practice.
     public static bool IsExplicit(string? text) => text is not null && ExplicitPhrase().IsMatch(text);
 
+    public const string ChangedRequest = "forge_request_changed";
+
+    // The locales language practice can be started in: a starter profile that the catalogue has items for. Today fr-FR only.
+    public static IReadOnlyList<string> PractisableLocales { get; } =
+        ForgeLanguageProfiles.All.Select(p => p.Locale).Where(locale => ForgeDrillCatalog.For(locale).Count > 0).Order(StringComparer.Ordinal).ToArray();
+
+    public const int LanguageSteps = 3;
+
+    // A language is a locale, never a topic: it is accepted only with the rapid drill and without a topic.
     public Task<ForgePendingStart> RequestAsync(ForgeVoiceContext context, Guid utteranceId, TrainingMode mode, LearningDomain? topic,
-        CancellationToken ct = default)
+        string? language = null, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(context);
+        if (language is not null)
+        {
+            Guard.Require(PractisableLocales.Contains(language, StringComparer.Ordinal), 400, "That language isn't available to practise.");
+            Guard.Require(topic is null, 400, "Choose a language or a topic, not both.");
+            Guard.Require(mode == TrainingMode.RapidDrill, 400, "Language practice is a rapid drill.");
+        }
         var held = context.Lease;
         Guard.Require(held.SessionId != Guid.Empty && utteranceId != Guid.Empty, 400, "A conversation and request are required.");
         Guard.Require(context.Continuous, 409, "Forge practice needs continuous voice.");
@@ -67,8 +82,16 @@ public sealed partial class ForgePracticeStart(ICoreTransaction transaction, IFo
                 "This private interview conversation only supports its selected coaching activity.");
             var availability = feature.Snapshot;
             Guard.Require(availability is { Enabled: true } && availability.HostInstance != Guid.Empty, 503, "Forge availability can't be verified.");
+            // The language practice switch, from the same snapshot, inside this transaction. Technical practice ignores it.
+            Guard.Require(language is null || availability.LanguagePracticeEnabled, 409, "Language practice is switched off.", LanguagePracticeTurns.SwitchedOff);
             var operation = VoicePracticeService.Operation("start", session, utteranceId);
-            if (s.ForgePendingStarts.TryGetValue(session, out var replay) && replay.OperationId == operation) return replay;
+            if (s.ForgePendingStarts.TryGetValue(session, out var replay) && replay.OperationId == operation)
+            {
+                // The same capture replays its stored request. Asking for something else under it is a conflict.
+                Guard.Require(replay.Mode == mode && replay.Topic == topic && replay.Language == language, 409,
+                    "That request already asked for a different practice.", ChangedRequest);
+                return replay;
+            }
             // No resurrection: a request that was stopped, invalidated or cleared stays ended. Only a new explicit capture (a new
             // operation) can start Forge again; its old utterance never receives fresh continuity.
             // CC1: a consumed request is canonical in its drill (ID = this operation). Replaying its utterance is inert: it never
@@ -86,7 +109,7 @@ public sealed partial class ForgePracticeStart(ICoreTransaction transaction, IFo
             var now = ForgeProgrammePolicy.Timestamp(clock.GetUtcNow());
             // A newer valid explicit request supersedes an older pending one (a new operation ID).
             var pending = new ForgePendingStart(session, operation, utteranceId, mode, topic, programme.Id, programme.OwnerScope,
-                programme.ConfigurationVersion, held.DeviceId, held.Fence, context.Window, availability.HostInstance, availability.Generation, now);
+                programme.ConfigurationVersion, held.DeviceId, held.Fence, context.Window, availability.HostInstance, availability.Generation, now, language);
             s.ForgePendingStarts[session] = pending;
             s.ForgeRealtimeBindings[session] = new ForgeRealtimeBinding(session, programme.Id, programme.OwnerScope, programme.ConfigurationVersion,
                 now, availability.HostInstance, availability.Generation, operation);
@@ -169,6 +192,7 @@ public sealed partial class ForgePracticeStart(ICoreTransaction transaction, IFo
         var outcome = await transaction.ExecuteAsync<(TrainingDrill? Drill, DomainException? Refused)>(async writes =>
         {
             var s = writes.Runtime;
+            var availability = feature.Snapshot;   // read once for continuity and the language practice switch
             Guard.Require(s.ForgeRealtimeBindings.TryGetValue(session, out var binding), 409, "Forge practice isn't starting in this conversation.");
             // Replay after consumption: the binding is active and its Forge drill exists.
             if (binding.PendingOperationId is null)
@@ -192,7 +216,7 @@ public sealed partial class ForgePracticeStart(ICoreTransaction transaction, IFo
                 Guard.Require(s.ForgePendingStarts.TryGetValue(session, out var owned) && owned.OperationId == binding.PendingOperationId &&
                     owned.ProgrammeId == binding.ProgrammeId && owned.ConfigurationVersion == binding.ConfigurationVersion, 409,
                     "Forge practice was interrupted. Say Forge practice again to continue.", ForgeRealtimeAdmission.ContinuityLost);
-                await ForgeRealtimeAdmission.RequireContinuityAsync(writes, feature.Snapshot, binding,
+                await ForgeRealtimeAdmission.RequireContinuityAsync(writes, availability, binding,
                     new ForgeWindowContext(context.Lease, context.Window, clock.GetUtcNow()));
             }
             catch (DomainException lost) when (lost.Code == ForgeRealtimeAdmission.ContinuityLost)
@@ -211,7 +235,8 @@ public sealed partial class ForgePracticeStart(ICoreTransaction transaction, IFo
                 // VCALL1: only a drill this request created can be replayed. A colliding record (another session, or an ordinary
                 // or differently attributed drill) is never blessed as Forge: the request ends and the refusal is reported.
                 if (existing.SessionId != session || existing.Forge is not { } tag || tag.ProgrammeId != binding.ProgrammeId ||
-                    tag.OwnerScope != binding.OwnerScope || tag.ConfigurationVersion != binding.ConfigurationVersion)
+                    tag.OwnerScope != binding.OwnerScope || tag.ConfigurationVersion != binding.ConfigurationVersion ||
+                    existing.Language?.Locale != pending.Language)   // a technical and a language drill never alias on replay
                 {
                     await ForgeRealtimeAdmission.InvalidateAsync(writes, binding);
                     return (null, new DomainException(409, "Forge practice couldn't start because another practice used this request.",
@@ -223,7 +248,27 @@ public sealed partial class ForgePracticeStart(ICoreTransaction transaction, IFo
             }
             Guard.Require(!s.TrainingDrills.Values.Any(d => d.SessionId == session && d.Status == "Active"), 409,
                 "A different practice is active. Ask whether to stop it before starting Forge practice.");
-            var drill = TrainingDrillService.Create(s, new StartTrainingDrillRequest(pending.OperationId, session, pending.Mode, Topic: pending.Topic),
+            TrainingDrill drill;
+            if (pending.Language is { } locale)
+            {
+                // Language practice (PF-05 languages): the switch from the current snapshot, then a drill built from the catalogue,
+                // never from the question bank. Off, or no usable content: the request ends and the binding is invalidated, committed.
+                var on = availability.LanguagePracticeEnabled;
+                var steps = on && pending.Mode == TrainingMode.RapidDrill && pending.Topic is null ? LanguageDrillSteps(s, locale) : [];
+                if (steps.Count == 0)
+                {
+                    await ForgeRealtimeAdmission.InvalidateAsync(writes, binding);
+                    return (null, on
+                        ? new DomainException(409, "That language isn't available to practise.", LanguagePracticeTurns.ContentChanged)
+                        : new DomainException(409, "Language practice is switched off.", LanguagePracticeTurns.SwitchedOff));
+                }
+                // The same drill history bound every other drill writer applies. Read-only refusal, as for a technical drill.
+                Guard.Require(s.TrainingDrills.Count < TrainingDrillService.MaximumDrills, 409, "Drill history is full.");
+                drill = new TrainingDrill(pending.OperationId, session, TrainingMode.RapidDrill, null, 1, "Active", clock.GetUtcNow(), steps, [],
+                    Forge: new TrainingDrillForge(programme.Id, programme.OwnerScope, programme.ConfigurationVersion),
+                    Language: new TrainingDrillLanguage(locale, ForgeDrillCatalog.Version, ForgeLanguageProfiles.Version));
+            }
+            else drill = TrainingDrillService.Create(s, new StartTrainingDrillRequest(pending.OperationId, session, pending.Mode, Topic: pending.Topic),
                 clock.GetUtcNow()) with { Forge = new TrainingDrillForge(programme.Id, programme.OwnerScope, programme.ConfigurationVersion) };
             s.TrainingDrills.Add(drill.Id, drill);
             s.ForgePendingStarts.Remove(session);   // consumed: not an ended request
@@ -232,6 +277,16 @@ public sealed partial class ForgePracticeStart(ICoreTransaction transaction, IFo
         }, ct);
         if (outcome.Refused is { } refused) throw new DomainException(refused.StatusCode, refused.Message, refused.Code);
         return outcome.Drill!;
+    }
+
+    // The steps of a language drill: the locale's items ordered by how many live practice turns each already has (a removed turn
+    // doesn't count), then by item key, and the first three taken. Deterministic, with no schedule, due date or card.
+    public static IReadOnlyList<TrainingDrillStep> LanguageDrillSteps(RuntimeState s, string locale)
+    {
+        if (!PractisableLocales.Contains(locale, StringComparer.Ordinal)) return [];
+        var practised = s.TrainingAttempts.Values.Where(a => a.Practice is not null && a.DeletedAt is null).GroupBy(a => a.QuestionId).ToDictionary(g => g.Key, g => g.Count());
+        return ForgeDrillCatalog.For(locale).OrderBy(item => practised.GetValueOrDefault(item.Id)).ThenBy(item => item.Key, StringComparer.Ordinal).Take(LanguageSteps)
+            .Select((item, index) => new TrainingDrillStep(index, item.Id, item.Version, item.Key, item.Instruction, item.ModelAnswer, "")).ToArray();
     }
 
     // Removes an unconsumed pending start and remembers its operation as ended for that conversation: one identifier per

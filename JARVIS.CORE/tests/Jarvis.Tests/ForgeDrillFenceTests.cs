@@ -42,7 +42,7 @@ public sealed class ForgeDrillFenceTests
             (s.TrainingDrills[Drill.Id].Status, s.TrainingDrills[Drill.Id].AttemptIds.Count, s.TrainingDrills[Drill.Id].Forge!.EndedReason));
     }
 
-    private static async Task<World> Build(ProviderFactory root, bool languagePractice = false)
+    private static async Task<World> Build(ProviderFactory root, bool languagePractice = false, string? language = null)
     {
         var services = root.WithWebHostBuilder(b =>
         {
@@ -56,7 +56,8 @@ public sealed class ForgeDrillFenceTests
         await services.GetRequiredService<ISessionStore>().UpdateAsync(ticket.Lease.SessionId, s => s with
             { Messages = [.. s.Messages ?? [], new(utterance, ChatRoles.User, "Forge practice system design", DateTimeOffset.UtcNow)] });
         var starts = services.GetRequiredService<ForgePracticeStart>();
-        await starts.RequestAsync(new(ticket.Lease, Creating, true), utterance, TrainingMode.DeepDive, LearningDomain.SystemDesign);   // multi-step
+        if (language is null) await starts.RequestAsync(new(ticket.Lease, Creating, true), utterance, TrainingMode.DeepDive, LearningDomain.SystemDesign);   // multi-step
+        else await starts.RequestAsync(new(ticket.Lease, Creating, true), utterance, TrainingMode.RapidDrill, null, language);
         var window = (await services.GetRequiredService<VoiceWindowReservation>().ReserveAsync(new(Guid.NewGuid(), ticket.Lease.SessionId, Route.Model, 0.01m,
             new(5, 5, 5, 5, 5, ForgeMonthlyGbp: 5), UsageLane.Voice, Route.Provider, VoiceMode.Everyday, Route, null, null), default, ticket.Lease, Creating + 1)).Reservation;
         var drill = await starts.ConsumeAsync(new(ticket.Lease, Creating + 1, true), window.Id);
@@ -330,5 +331,182 @@ public sealed class ForgeDrillFenceTests
         var kept = await technical.Store.ReadAsync(s => s.TrainingOperations[answer.Id].Fingerprint);
         Assert.True(await technical.Services.GetRequiredService<TrainingService>().DeleteAsync(answer.Id, answer.Revision, default));
         Assert.Equal(kept, await technical.Store.ReadAsync(s => s.TrainingOperations[answer.Id].Fingerprint));
+    }
+
+    // ---- Starting language practice (the languages section of the caller design). ----
+
+    // A conversation with a programme and a captured "Forge practice" turn, but no request made yet.
+    private static async Task<(IServiceProvider Services, VoiceTicket Ticket, Guid Utterance)> Ready(ProviderFactory root, bool languagePractice)
+    {
+        var services = root.WithWebHostBuilder(b =>
+        {
+            b.UseSetting(ConfigKeys.ForgeEnabled, "true");
+            if (languagePractice) b.UseSetting(ConfigKeys.ForgeLanguagePracticeEnabled, "true");
+        }).Services;
+        var ticket = await LockedVoiceBoundaryTests.StartAsync(services, locked: false);
+        await services.GetRequiredService<ForgeProgrammeService>().CreateAsync(new(Guid.NewGuid(),
+            ForgeCalendar.DefaultStart.ToString("yyyy-MM-dd"), ForgeCalendar.DefaultGraduation.ToString("yyyy-MM-dd"), ForgeCalendar.DefaultTimeZone));
+        var utterance = Guid.NewGuid();
+        await services.GetRequiredService<ISessionStore>().UpdateAsync(ticket.Lease.SessionId, s => s with
+            { Messages = [.. s.Messages ?? [], new(utterance, ChatRoles.User, "Forge practice French", DateTimeOffset.UtcNow)] });
+        return (services, ticket, utterance);
+    }
+
+    private static Task<(int Pending, int Bindings, int Drills)> StartState(IServiceProvider services) =>
+        services.GetRequiredService<IRuntimeStore>().ReadAsync(s => (s.ForgePendingStarts.Count, s.ForgeRealtimeBindings.Count, s.TrainingDrills.Count));
+
+    [Fact]
+    public async Task A_French_start_creates_a_three_step_catalogue_drill_that_runs_to_completion_with_no_card()
+    {
+        using var root = Root();
+        var w = await Build(root, languagePractice: true, language: "fr-FR");
+        var expected = ForgeDrillCatalog.For("fr-FR").OrderBy(i => i.Key, StringComparer.Ordinal).Take(3).ToArray();
+        Assert.Equal(3, expected.Length);
+        Assert.Equal((TrainingMode.RapidDrill, "Active", 3), (w.Drill.Mode, w.Drill.Status, w.Drill.Steps.Count));
+        Assert.Equal(new TrainingDrillLanguage("fr-FR", ForgeDrillCatalog.Version, ForgeLanguageProfiles.Version), w.Drill.Language);
+        Assert.Equal(expected.Select(i => (i.Id, i.Version)), w.Drill.Steps.Select(x => (x.QuestionId, x.QuestionVersion)));
+        Assert.Equal(Enumerable.Range(0, 3), w.Drill.Steps.Select(x => x.Index));
+        Assert.Equal((w.Programme.Id, null, null), (w.Drill.Forge!.ProgrammeId, w.Drill.RequestedTopic, w.Drill.RequestedQuestionId));
+        // Consumed: no pending start left, and the binding is active.
+        var bound = await w.Store.ReadAsync(s => (s.ForgePendingStarts.Count, s.ForgeRealtimeBindings[w.Session].PendingOperationId));
+        Assert.Equal((0, (Guid?)null), bound);
+
+        foreach (var said in new[] { "Bonjour, je m'appelle Paul.", "Je travaille comme ingénieur logiciel.", "J'habite à Londres depuis cinq ans." })
+            Assert.NotNull((await w.Submit(await w.Say(said))).Practice);
+        var done = await w.Store.ReadAsync(s => (s.TrainingDrills[w.Drill.Id].Status, s.TrainingAttempts.Values.Count(a => a.Practice is not null), s.Learning.Count,
+            s.TrainingBaselines.Count));
+        Assert.Equal(("Completed", 3, 0, 0), done);
+
+        // The next drill takes the items with the fewest live turns: the three just practised come last, and a removed turn stops counting.
+        var next = await w.Store.ReadAsync(s => ForgePracticeStart.LanguageDrillSteps(s, "fr-FR").Select(x => x.QuestionId).ToArray());
+        Assert.Equal(ForgeDrillCatalog.For("fr-FR").Where(i => !expected.Contains(i)).OrderBy(i => i.Key, StringComparer.Ordinal).Take(3).Select(i => i.Id), next);
+        var first = await w.Store.ReadAsync(s => s.TrainingAttempts.Values.Single(a => a.QuestionId == expected[0].Id));
+        Assert.True(await w.Services.GetRequiredService<TrainingService>().DeleteAsync(first.Id, first.Revision, default));
+        Assert.Equal(expected[0].Id, (await w.Store.ReadAsync(s => ForgePracticeStart.LanguageDrillSteps(s, "fr-FR")))[0].QuestionId);
+        Assert.Equal(["fr-FR"], ForgePracticeStart.PractisableLocales);
+        Assert.Empty(await w.Store.ReadAsync(s => ForgePracticeStart.LanguageDrillSteps(s, "es-ES")));
+    }
+
+    [Fact]
+    public async Task A_language_request_is_refused_with_the_switch_off_and_for_anything_but_a_practisable_rapid_drill()
+    {
+        using var off = Root();
+        var (services, ticket, utterance) = await Ready(off, languagePractice: false);
+        var starts = services.GetRequiredService<ForgePracticeStart>();
+        var before = await StartState(services);
+        var refused = await Assert.ThrowsAsync<DomainException>(() => starts.RequestAsync(new(ticket.Lease, Creating, true), utterance, TrainingMode.RapidDrill, null, "fr-FR"));
+        Assert.Equal((409, LanguagePracticeTurns.SwitchedOff), (refused.StatusCode, refused.Code));
+        Assert.Equal(before, await StartState(services));
+        // Technical Forge practice ignores the switch.
+        Assert.Null((await starts.RequestAsync(new(ticket.Lease, Creating, true), utterance, TrainingMode.DeepDive, LearningDomain.SystemDesign)).Language);
+
+        using var on = Root();
+        (services, ticket, utterance) = await Ready(on, languagePractice: true);
+        starts = services.GetRequiredService<ForgePracticeStart>();
+        before = await StartState(services);
+        var bad = new (TrainingMode Mode, LearningDomain? Topic, string Language)[]
+        {
+            (TrainingMode.RapidDrill, null, "es-ES"),                    // a starter profile with no content
+            (TrainingMode.RapidDrill, null, "fr-fr"),                    // not the exact locale
+            (TrainingMode.RapidDrill, null, ""),
+            (TrainingMode.RapidDrill, LearningDomain.SystemDesign, "fr-FR"),
+            (TrainingMode.DeepDive, null, "fr-FR"),
+        };
+        foreach (var (mode, topic, language) in bad)
+            Assert.Equal(400, (await Assert.ThrowsAsync<DomainException>(() => starts.RequestAsync(new(ticket.Lease, Creating, true), utterance, mode, topic, language))).StatusCode);
+        Assert.Equal(before, await StartState(services));
+    }
+
+    [Fact]
+    public async Task A_replayed_request_returns_its_pending_start_and_a_changed_one_is_a_conflict()
+    {
+        using var root = Root();
+        var (services, ticket, utterance) = await Ready(root, languagePractice: true);
+        var starts = services.GetRequiredService<ForgePracticeStart>(); var context = new ForgeVoiceContext(ticket.Lease, Creating, true);
+        var pending = await starts.RequestAsync(context, utterance, TrainingMode.RapidDrill, null, "fr-FR");
+        Assert.Equal(("fr-FR", (LearningDomain?)null, TrainingMode.RapidDrill), (pending.Language, pending.Topic, pending.Mode));
+        Assert.Equal(pending, await starts.RequestAsync(context, utterance, TrainingMode.RapidDrill, null, "fr-FR"));
+        // The same capture asking for technical practice, or another topic or mode, changes nothing.
+        foreach (var (mode, topic) in new (TrainingMode, LearningDomain?)[] { (TrainingMode.RapidDrill, null), (TrainingMode.RapidDrill, LearningDomain.SystemDesign), (TrainingMode.DeepDive, null) })
+        {
+            var conflict = await Assert.ThrowsAsync<DomainException>(() => starts.RequestAsync(context, utterance, mode, topic));
+            Assert.Equal((409, ForgePracticeStart.ChangedRequest), (conflict.StatusCode, conflict.Code));
+        }
+        Assert.Equal(pending, await services.GetRequiredService<IRuntimeStore>().ReadAsync(s => s.ForgePendingStarts[ticket.Lease.SessionId]));
+    }
+
+    [Fact]
+    public async Task Turning_the_switch_off_between_the_request_and_its_window_ends_the_request_and_creates_no_drill()
+    {
+        using var root = Root();
+        var (services, ticket, utterance) = await Ready(root, languagePractice: true);
+        var starts = services.GetRequiredService<ForgePracticeStart>();
+        await starts.RequestAsync(new(ticket.Lease, Creating, true), utterance, TrainingMode.RapidDrill, null, "fr-FR");
+        var window = (await services.GetRequiredService<VoiceWindowReservation>().ReserveAsync(new(Guid.NewGuid(), ticket.Lease.SessionId, Route.Model, 0.01m,
+            new(5, 5, 5, 5, 5, ForgeMonthlyGbp: 5), UsageLane.Voice, Route.Provider, VoiceMode.Everyday, Route, null, null), default, ticket.Lease, Creating + 1)).Reservation;
+        services.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>()[ConfigKeys.ForgeLanguagePracticeEnabled] = "false";
+        var refused = await Assert.ThrowsAsync<DomainException>(() => starts.ConsumeAsync(new(ticket.Lease, Creating + 1, true), window.Id));
+        // The switch is part of the availability generation, so the change is caught as lost continuity before the explicit check.
+        Assert.Equal((409, ForgeRealtimeAdmission.ContinuityLost), (refused.StatusCode, refused.Code));
+        Assert.Equal((0, 0, 0), await StartState(services));
+    }
+
+    // A pending French request with its admitted Forge window, ready to consume.
+    private static async Task<(IServiceProvider Services, VoiceTicket Ticket, Guid Window, ForgePendingStart Pending)> Requested(ProviderFactory root)
+    {
+        var (services, ticket, utterance) = await Ready(root, languagePractice: true);
+        var pending = await services.GetRequiredService<ForgePracticeStart>().RequestAsync(new(ticket.Lease, Creating, true), utterance, TrainingMode.RapidDrill, null, "fr-FR");
+        var window = (await services.GetRequiredService<VoiceWindowReservation>().ReserveAsync(new(Guid.NewGuid(), ticket.Lease.SessionId, Route.Model, 0.01m,
+            new(5, 5, 5, 5, 5, ForgeMonthlyGbp: 5), UsageLane.Voice, Route.Provider, VoiceMode.Everyday, Route, null, null), default, ticket.Lease, Creating + 1)).Reservation;
+        return (services, ticket, window.Id, pending);
+    }
+
+    [Fact]
+    public async Task A_language_drill_obeys_the_same_drill_history_bound_as_every_other_drill()
+    {
+        using var root = Root();
+        var (services, ticket, window, pending) = await Requested(root);
+        var store = services.GetRequiredService<IRuntimeStore>(); var starts = services.GetRequiredService<ForgePracticeStart>();
+        var filler = new List<Guid>();
+        await store.UpdateAsync(s =>
+        {
+            for (var i = 0; i < TrainingDrillService.MaximumDrills; i++)
+            {
+                var id = Guid.NewGuid(); filler.Add(id);
+                s.TrainingDrills[id] = new TrainingDrill(id, Guid.NewGuid(), TrainingMode.RapidDrill, null, 1, "Completed", DateTimeOffset.UtcNow, [], []);
+            }
+            return true;
+        });
+        var full = await Assert.ThrowsAsync<DomainException>(() => starts.ConsumeAsync(new(ticket.Lease, Creating + 1, true), window));
+        Assert.Equal((409, "Drill history is full."), (full.StatusCode, full.Message));
+        // Nothing was added, and the request is still pending: the refusal is read-only, as it is for a technical drill.
+        Assert.Equal((1, 1, TrainingDrillService.MaximumDrills), await StartState(services));
+        Assert.Equal(1000, TrainingDrillService.MaximumDrills);
+
+        // One below the bound, the same request starts its drill.
+        await store.UpdateAsync(s => s.TrainingDrills.Remove(filler[0]));
+        var drill = await starts.ConsumeAsync(new(ticket.Lease, Creating + 1, true), window);
+        Assert.Equal((pending.OperationId, "fr-FR"), (drill.Id, drill.Language!.Locale));
+        Assert.Equal((0, 1, TrainingDrillService.MaximumDrills), await StartState(services));
+    }
+
+    [Fact]
+    public async Task A_language_request_never_adopts_a_technical_drill_that_holds_its_operation()
+    {
+        using var root = Root();
+        var (services, ticket, window, pending) = await Requested(root);
+        var store = services.GetRequiredService<IRuntimeStore>();
+        // A technical Forge drill with the same attribution already holds the operation ID.
+        await store.UpdateAsync(s =>
+        {
+            s.TrainingDrills[pending.OperationId] = new TrainingDrill(pending.OperationId, ticket.Lease.SessionId, TrainingMode.RapidDrill, null, 1, "Completed", DateTimeOffset.UtcNow, [], [],
+                Forge: new(pending.ProgrammeId, pending.OwnerScope, pending.ConfigurationVersion));
+            return true;
+        });
+        var refused = await Assert.ThrowsAsync<DomainException>(() => services.GetRequiredService<ForgePracticeStart>().ConsumeAsync(new(ticket.Lease, Creating + 1, true), window));
+        Assert.Equal((409, ForgeRealtimeAdmission.ContinuityLost), (refused.StatusCode, refused.Code));
+        // The request ended, and the technical drill is untouched and still not a language drill.
+        Assert.Equal((0, 0, 1), await StartState(services));
+        Assert.Null(await store.ReadAsync(s => s.TrainingDrills[pending.OperationId].Language));
     }
 }
