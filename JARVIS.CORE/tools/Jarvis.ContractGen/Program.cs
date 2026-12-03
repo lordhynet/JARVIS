@@ -69,6 +69,7 @@ output.AppendLine($"    const val REFUSAL_FIELD = {JsonSerializer.Serialize(LabP
 output.AppendLine($"    const val REFUSAL_LOCKED = {JsonSerializer.Serialize(LabProtocol.RefusalLocked)}");
 output.AppendLine($"    const val REFUSAL_NOT_GRANTED = {JsonSerializer.Serialize(LabProtocol.RefusalNotGranted)}");
 output.AppendLine($"    const val NOTEBOOKS = {JsonSerializer.Serialize(LabProtocol.NotebooksRoute)}");
+output.AppendLine($"    const val PHONE_SOURCES = {JsonSerializer.Serialize(LabProtocol.PhoneSourcesRoute)}");
 output.AppendLine($"    const val DEVICE_RESPONSE_BYTES = {LabProtocol.DeviceResponseBytes}");
 output.AppendLine($"    const val DEVICE_RESPONSE_HEADROOM = {LabProtocol.DeviceResponseHeadroom}");
 output.AppendLine($"    const val DEVICE_LOCK = {JsonSerializer.Serialize(LabProtocol.DeviceLockHeader)}");

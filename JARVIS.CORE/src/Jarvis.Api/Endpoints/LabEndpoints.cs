@@ -102,7 +102,7 @@ public static class LabEndpoints
         { RequireEpoch(context); return pins.RemoveAsync(Actor(context), ct); });
     }
 
-    public const string PhoneSources = Prefix + "/phone-sources";
+    public const string PhoneSources = LabProtocol.PhoneSourcesRoute;
     /// <summary>A source action from the phone with its one-time challenge and the PIN. The PIN is used once and never stored or echoed.</summary>
     public sealed record PhoneSourceActionRequest(LabSourceAction Action, long BaseRevision, TermsCheckRequest? Terms = null, SourceOperation? Requested = null,
         string? Challenge = null, string? Pin = null);

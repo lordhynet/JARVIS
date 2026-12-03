@@ -167,6 +167,11 @@ public sealed class LabAccessTests
         Assert.Contains(LabProtocol.NotebooksRoute + "/{id:guid}", routes);
         Assert.Contains(LabProtocol.NotebooksRoute + "/{id:guid}/canvas", routes);
         Assert.Equal(LabEndpoints.Prefix + "/notebooks", LabProtocol.NotebooksRoute);
+        // The phone's source registry routes (ADR 0046), as the Android allowlist builds them.
+        Assert.Contains(LabProtocol.PhoneSourcesRoute, routes.Select(r => r.TrimEnd('/')));   // the group maps its list at "" (a trailing slash in the raw pattern)
+        Assert.Contains(LabProtocol.PhoneSourcesRoute + "/{key}/challenge", routes);
+        Assert.Contains(LabProtocol.PhoneSourcesRoute + "/{key}/actions", routes);
+        Assert.Equal(LabEndpoints.Prefix + "/phone-sources", LabProtocol.PhoneSourcesRoute);
     }
 
     // SYNC4: the phone's upload rule (InkSync.wireBound: 1 byte per plain ASCII character, 6 for anything an encoder might escape,

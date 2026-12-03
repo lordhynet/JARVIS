@@ -100,6 +100,15 @@ class CoreApi(rawUrl: String, private val token: String, certificateSha256: Stri
         gson.fromJson(exchange(uk.jarvis.mobile.contracts.CoreLabProtocol.NOTEBOOKS, body, "POST", LabRoutes.lockReport(keyguardLocked)), LabMutationDto::class.java)
     suspend fun labNotebook(keyguardLocked: Boolean, id: String): LabNotebookDto =
         gson.fromJson(exchange(LabRoutes.notebook(id), null, "GET", LabRoutes.lockReport(keyguardLocked)), LabNotebookDto::class.java)
+    // The source registry for a granted phone (ADR 0046). The action body carries the PIN: it is written to the pinned TLS
+    // connection and nowhere else; this class never logs a request body.
+    suspend fun labSources(keyguardLocked: Boolean): List<LabSourceDto> =
+        gson.fromJson(exchange(uk.jarvis.mobile.contracts.CoreLabProtocol.PHONE_SOURCES, null, "GET", LabRoutes.lockReport(keyguardLocked)),
+            TypeToken.getParameterized(List::class.java, LabSourceDto::class.java).type)
+    suspend fun labSourceChallenge(keyguardLocked: Boolean, key: String, body: LabSourceChallengeBody): LabSourceChallengeDto =
+        gson.fromJson(exchange(LabRoutes.sourceChallenge(key), body, "POST", LabRoutes.lockReport(keyguardLocked)), LabSourceChallengeDto::class.java)
+    suspend fun labSourceAction(keyguardLocked: Boolean, key: String, body: LabSourceActionBody): LabSourceDto =
+        gson.fromJson(exchange(LabRoutes.sourceActions(key), body, "POST", LabRoutes.lockReport(keyguardLocked)), LabSourceDto::class.java)
     suspend fun labSaveCanvas(keyguardLocked: Boolean, id: String, body: LabSaveBody): LabMutationDto =
         gson.fromJson(exchange(LabRoutes.canvas(id), body, "PUT", LabRoutes.lockReport(keyguardLocked)), LabMutationDto::class.java)
 }

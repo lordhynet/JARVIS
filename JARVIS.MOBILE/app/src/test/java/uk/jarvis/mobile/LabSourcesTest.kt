@@ -1,0 +1,78 @@
+package uk.jarvis.mobile
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import uk.jarvis.mobile.contracts.CoreLabProtocol
+
+/** ADR 0045 and 0046 on the phone: which source routes Lab mode may reach, what it offers, and how it reads Core's refusals. */
+class LabSourcesTest {
+    private val list = CoreLabProtocol.PHONE_SOURCES
+
+    @Test
+    fun labModeReachesOnlyThePhoneSourceRoutes() {
+        assertEquals("/api/lab/v1/phone-sources", list)
+        assertTrue(LabRoutes.allowed(list, "GET"))
+        assertTrue(LabRoutes.allowed(LabRoutes.sourceChallenge("google-sre-book"), "POST"))
+        assertTrue(LabRoutes.allowed(LabRoutes.sourceActions("google-sre-book"), "POST"))
+        assertEquals("$list/google-sre-book/challenge", LabRoutes.sourceChallenge("google-sre-book"))
+        // Wrong method, wrong step, or a key that could escape the path.
+        assertFalse(LabRoutes.allowed(list, "POST"))
+        assertFalse(LabRoutes.allowed(LabRoutes.sourceActions("google-sre-book"), "GET"))
+        assertFalse(LabRoutes.allowed("$list/google-sre-book/fetch", "POST"))
+        assertFalse(LabRoutes.allowed("$list/google-sre-book", "GET"))
+        for (key in listOf("", "Book", "a/b", "../source-pin", "a%2Fb", "a?b", "a".repeat(65)))
+            assertFalse("key '$key' must not be reachable", LabRoutes.allowed("$list/$key/actions", "POST"))
+        // The owner's routes and the PIN's own management are never reachable from the phone.
+        for (path in listOf("/api/lab/v1/sources", "/api/lab/v1/sources/google-sre-book/actions", "/api/lab/v1/sources/google-sre-book/fetch",
+            "/api/lab/v1/source-pin", "/api/lab/v1/source-pin/disable", "/api/lab/v1/source-pin/reenable"))
+            for (method in listOf("GET", "POST", "PUT", "DELETE")) assertFalse("$method $path", LabRoutes.allowed(path, method))
+        // The audio companion never reaches them either.
+        assertFalse(CompanionRoutes.allowed(list, "GET"))
+        assertFalse(CompanionRoutes.allowed(LabRoutes.sourceActions("google-sre-book"), "POST"))
+    }
+
+    @Test
+    fun aPinIsSixToTwelveDigits() {
+        assertTrue(LabSourcesPolicy.pinShaped("271828"))
+        assertTrue(LabSourcesPolicy.pinShaped("123456789012"))
+        for (bad in listOf("", "12345", "1234567890123", "27182a", " 271828", "２７１８２８")) assertFalse(bad, LabSourcesPolicy.pinShaped(bad))
+    }
+
+    @Test
+    fun theOfferedActionsFollowTheSourceState() {
+        val terms = LabSourceTermsDto("CC BY-NC-ND 4.0", "2026-11-30", "owner", true)
+        fun source(state: String, checked: Boolean = true, neverFetch: Boolean = false) =
+            LabSourceDto("k", "n", "https://example.org/", state, "Link", false, neverFetch, 1, if (checked) terms else null)
+        assertEquals(listOf(LabSourceAction.Approve, LabSourceAction.Pause, LabSourceAction.Exclude), LabSourcesPolicy.actionsFor(source("Proposed")))
+        // No terms check, or link-only for good: approval isn't offered.
+        assertEquals(listOf(LabSourceAction.Pause, LabSourceAction.Exclude), LabSourcesPolicy.actionsFor(source("Proposed", checked = false)))
+        assertEquals(listOf(LabSourceAction.Pause, LabSourceAction.Exclude), LabSourcesPolicy.actionsFor(source("Proposed", neverFetch = true)))
+        assertEquals(listOf(LabSourceAction.Pause, LabSourceAction.Exclude, LabSourceAction.RestoreToProposed), LabSourcesPolicy.actionsFor(source("Approved")))
+        assertEquals(listOf(LabSourceAction.Approve, LabSourceAction.Exclude, LabSourceAction.RestoreToProposed), LabSourcesPolicy.actionsFor(source("Paused")))
+        assertEquals(listOf(LabSourceAction.RestoreToProposed), LabSourcesPolicy.actionsFor(source("Excluded")))
+        assertEquals(listOf("Approve", "Pause", "Exclude", "RestoreToProposed"), LabSourceAction.entries.map { it.wire })
+    }
+
+    @Test
+    fun aRefusalIsReadWithoutGuessing() {
+        fun kind(error: Exception, revoked: Boolean = false) = LabSourcesPolicy.failure(error, revoked)
+        assertEquals(LabSourceFailure.Revoke, kind(CoreHttpException(401, "revoked"), revoked = true))
+        assertEquals(LabSourceFailure.GrantLost, kind(CoreHttpException(403, "not granted", CoreLabProtocol.REFUSAL_NOT_GRANTED)))
+        assertEquals(LabSourceFailure.Locked, kind(CoreHttpException(403, "locked", CoreLabProtocol.REFUSAL_LOCKED)))
+        // A 403 without Core's Lab reason is a wrong PIN or a spent challenge: never treated as a lost grant.
+        assertEquals(LabSourceFailure.WrongPinOrChallenge, kind(CoreHttpException(403, "Wrong PIN.")))
+        assertEquals(LabSourceFailure.PinLocked, kind(CoreHttpException(429, "Too many wrong PINs.")))
+        assertEquals(LabSourceFailure.Conflict, kind(CoreHttpException(409, "changed")))
+        assertEquals(LabSourceFailure.Retry, kind(CoreHttpException(500, "error")))
+        assertEquals(LabSourceFailure.Retry, kind(java.io.IOException("offline")))
+    }
+
+    @Test
+    fun aRowSaysWhatCoreSaid() {
+        val checked = LabSourceDto("k", "n", "https://example.org/", "Approved", "Link, Excerpt", terms = LabSourceTermsDto("CC BY 4.0", "2026-12-01", "owner"))
+        assertEquals("Terms: CC BY 4.0, checked 2026-12-01\nAllowed now: Link, Excerpt", LabSourcesPolicy.summary(checked))
+        assertEquals("No terms check recorded: link only.\nAllowed now: nothing", LabSourcesPolicy.summary(LabSourceDto("k", "n", "r", "Proposed")))
+    }
+}
