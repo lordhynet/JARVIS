@@ -74,6 +74,7 @@ export function initPrivacy({ api, node, button, notice, onErased, onReopened })
         const token = generation; const removed = await api('/training/language-practice/remove', {}); if (token !== generation) return;
         confirmation.value = '';
         notice(`Language practice history removed: ${removed.turns} turns, ${removed.drills} drills, ${removed.pendingStarts} pending starts.`);
+        await load();   // the retention preview above may have counted the removed turns
       } catch (error) { notice(error.message, true); } finally { submit.disabled = false; }
     }); language.append(form);
   }

@@ -67,7 +67,8 @@ test('confirmed erasure clears private browser drafts and renders the reopen flo
 
 test('removing language practice history needs the exact phrase and the owner credential', async ({ page }) => {
   // Mocked: the shared test server keeps its data. Core itself enforces the privacy step-up and the switch.
-  const calls = [];
+  const calls = []; let previews = 0, previewsBefore = 0;
+  page.on('request', request => { if (request.url().endsWith('/api/privacy/retention/preview')) previews++; });
   await page.route('**/api/training/language-practice/remove', async route => {
     calls.push(route.request().headers()['x-jarvis-owner-key']);
     await route.fulfill({ json: { turns: 4, receipts: 4, drills: 2, pendingStarts: 1, bindings: 1 } });
@@ -81,8 +82,10 @@ test('removing language practice history needs the exact phrase and the owner cr
   await panel.getByRole('button', { name: 'Remove language practice history', exact: true }).click();
   await expect(page.locator('#notice')).toContainText('Type REMOVE LANGUAGE PRACTICE exactly.');
   expect(calls).toEqual([]);
+  previewsBefore = previews;
   await panel.getByLabel('Type REMOVE LANGUAGE PRACTICE', { exact: true }).fill('REMOVE LANGUAGE PRACTICE');
   await panel.getByRole('button', { name: 'Remove language practice history', exact: true }).click();
   await expect(page.locator('#notice')).toContainText('Language practice history removed: 4 turns, 2 drills, 1 pending starts.');
   expect(calls).toEqual(['browser-test-only-owner-management-123456789']);
+  await expect.poll(() => previews).toBeGreaterThan(previewsBefore);   // the view reloads after removal
 });
