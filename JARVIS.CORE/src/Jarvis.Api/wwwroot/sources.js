@@ -191,5 +191,5 @@ export function initSources({ api, node, button, notice }) {
     loadedEpoch = status.epoch; render(sources, summary); renderPin(pin);
   }
 
-  return { load, clear() { generation++; loadedEpoch = null; list.replaceChildren(); pinInput.value = ''; pinState.textContent = ''; pinActions.replaceChildren(); } };
+  return { load, clear() { generation++; loadedEpoch = null; list.replaceChildren(); pinInput.value = ''; pinState.textContent = ''; pinSubmit.textContent = 'Set PIN'; pinActions.replaceChildren(); } };
 }

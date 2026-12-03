@@ -121,6 +121,10 @@ class LabSourcesTest {
         assertEquals(listOf(approved, book.copy(key = "other")), after.sources)
         assertEquals(null, after.pending); assertFalse(after.busy)
         assertEquals("SRE book: approve done.", after.notice)
+        // A stored-pages list shown for that source is dropped (an exclusion purges it); another source's list stays.
+        val page = LabSourceVersionsDto(book.key, 1, listOf(LabSourceVersionDto(1, status = "Stored")))
+        val withLists = LabSourcesReducer.applied(asking.copy(versions = mapOf(book.key to page, "other" to page)), book.copy(state = "Excluded", revision = 2))
+        assertEquals(setOf("other"), withLists.versions.keys)
     }
 
     // The view the app keeps has no field that could hold the PIN.
@@ -141,11 +145,11 @@ class LabSourcesTest {
         assertFalse(CompanionRoutes.allowed(LabRoutes.sourceVersions("google-sre-book"), "GET"))
 
         val stored = LabSourceVersionDto(2, "https://sre.google/sre-book/postmortem-culture/", "Postmortem Culture", "Full", 1234, "2026-12-03T02:15:09.1234567+00:00", "CC BY-NC-ND 4.0", "Stored")
-        assertEquals("2026-12-03 02:15 · Postmortem Culture · Stored · full text, 1234 bytes · CC BY-NC-ND 4.0", LabSourcesPolicy.versionLine(stored))
-        assertEquals("2026-12-03 02:15 · Postmortem Culture · Stored · excerpt, 80 bytes · CC BY-NC-ND 4.0", LabSourcesPolicy.versionLine(stored.copy(storedMode = "Excerpt", textBytes = 80)))
-        assertEquals("2026-12-03 02:15 · Untitled · Quarantined · Truncated by the extractor. · CC BY 4.0",
+        assertEquals("2026-12-03 02:15 UTC · Postmortem Culture · Stored · full text, 1234 bytes · CC BY-NC-ND 4.0", LabSourcesPolicy.versionLine(stored))
+        assertEquals("2026-12-03 02:15 UTC · Postmortem Culture · Stored · excerpt, 80 bytes · CC BY-NC-ND 4.0", LabSourcesPolicy.versionLine(stored.copy(storedMode = "Excerpt", textBytes = 80)))
+        assertEquals("2026-12-03 02:15 UTC · Untitled · Quarantined · Truncated by the extractor. · CC BY 4.0",
             LabSourcesPolicy.versionLine(stored.copy(title = "", status = "Quarantined", quarantineReason = "Truncated by the extractor.", licence = "CC BY 4.0")))
-        assertEquals("2026-12-03 02:15 · Postmortem Culture · Purged · CC BY-NC-ND 4.0", LabSourcesPolicy.versionLine(stored.copy(status = "Purged", textBytes = 0)))
+        assertEquals("2026-12-03 02:15 UTC · Postmortem Culture · Purged · CC BY-NC-ND 4.0", LabSourcesPolicy.versionLine(stored.copy(status = "Purged", textBytes = 0)))
 
         assertEquals("Nothing has been fetched for this site yet.", LabSourcesPolicy.versionsHeading(LabSourceVersionsDto("k", 0)))
         assertEquals("Stored pages (1)", LabSourcesPolicy.versionsHeading(LabSourceVersionsDto("k", 1, listOf(stored))))
