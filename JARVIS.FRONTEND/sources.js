@@ -178,9 +178,63 @@ export function initSources({ api, node, button, notice }) {
       row.append(actions, stored);
       // Only a source that may store pages gets the form: Core refuses a fetch for one cleared only to derive exercises.
       if (source.state === 'Approved' && /(StoreFull|Excerpt)/.test(source.permitted || '')) row.append(fetchForm(source));
-      if (source.state !== 'Excluded') row.append(termsForm(source));
+      if (source.state !== 'Excluded') row.append(requestedForm(source), termsForm(source));
       list.append(row);
     }
+    list.append(addForm());
+  }
+
+  // ADR 0045: what the owner asks a source to be used for. It never grants anything by itself: Core allows an operation only
+  // when it is both asked for here and permitted by the recorded terms check.
+  function operationBoxes(form, chosen, labelFor) {
+    return OPERATIONS.map(op => {
+      const wrap = node('label', op); const box = document.createElement('input'); box.type = 'checkbox';
+      box.checked = op === 'Link' || chosen.includes(op); box.disabled = op === 'Link';
+      box.setAttribute('aria-label', labelFor(op)); wrap.prepend(box); form.append(wrap); return [op, box];
+    });
+  }
+  const chosenOperations = boxes => boxes.filter(([, box]) => box.checked).map(([op]) => op).join(', ');
+
+  function requestedForm(source) {
+    const form = document.createElement('form'); form.className = 'stack';
+    form.append(node('h4', 'Asked for'), node('p', `Now: ${source.requested || 'Link'}`));
+    const boxes = operationBoxes(form, (source.requested || '').split(', '), op => `${op} asked for ${source.key}`);
+    const submit = node('button', 'Save what is asked for'); form.append(submit);
+    form.addEventListener('submit', async event => {
+      event.preventDefault(); submit.disabled = true;
+      try {
+        if (await act(source.key, { action: 'SetRequested', baseRevision: source.revision, requested: chosenOperations(boxes) })) notice(`${source.name}: asked-for uses saved.`);
+      } catch (error) { notice(error.message, true); } finally { submit.disabled = false; }
+    });
+    return form;
+  }
+
+  // ADR 0045: adding a site. It always starts as proposed and link-only; approval still needs a recorded terms check.
+  function addForm() {
+    const form = document.createElement('form'); form.className = 'stack'; form.dataset.addSource = '';
+    form.append(node('h3', 'Add a site'), node('p', 'A new site starts as proposed and can only be linked until you record a terms check and approve it.'));
+    const field = (label, type, attributes = {}) => {
+      const wrap = node('label', label); const input = document.createElement('input'); input.type = type; input.required = true;
+      Object.assign(input, attributes); input.setAttribute('aria-label', label); wrap.append(input); form.append(wrap); return input;
+    };
+    const key = field('New site key (lower-case letters, digits and hyphens)', 'text', { pattern: '[a-z0-9-]{1,64}', maxLength: 64 });
+    const name = field('New site name', 'text', { maxLength: 200 });
+    const root = field('New site address', 'url', { maxLength: 2048 });
+    const boxes = operationBoxes(form, [], op => `${op} asked for the new site`);
+    const submit = node('button', 'Add site'); form.append(submit);
+    form.addEventListener('submit', async event => {
+      event.preventDefault(); submit.disabled = true;
+      const token = generation;
+      try {
+        if (loadedEpoch === null) throw Error('Refresh the sources before adding one.');
+        await api('/lab/v1/sources', { key: key.value, name: name.value, root: root.value, requested: chosenOperations(boxes) }, 'POST', false, { 'X-Jarvis-Data-Epoch': String(loadedEpoch) });
+        if (token !== generation) return;
+        const added = name.value;
+        await load();
+        if (token === generation) notice(`${added}: added as proposed.`);
+      } catch (error) { if (token === generation) notice(error.message, true); } finally { submit.disabled = false; }
+    });
+    return form;
   }
 
   async function load() {
