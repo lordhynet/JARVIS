@@ -49,6 +49,20 @@ public static class LanguagePracticeTurns
             ? ForgeDrillCatalog.All.FirstOrDefault(item => item.Locale == language.Locale && item.Id == step.QuestionId && item.Version == step.QuestionVersion)
             : null;
 
+    public const string SwitchedOff = "language_practice_off";
+
+    /// <summary>
+    /// Clears the fingerprint of a removed practice turn's receipt, so a replay of its capture is refused as purged and can neither
+    /// match the old words nor restore them. Called wherever a practice turn is tombstoned. A practice turn's receipt is keyed by
+    /// the turn's own ID. Does nothing for an ordinary attempt.
+    /// </summary>
+    public static void PurgeReceipt(RuntimeState state, TrainingAttempt removed)
+    {
+        if (removed.Practice is null) return;
+        if (state.TrainingOperations.TryGetValue(removed.Id, out var receipt) && receipt.Kind == SubmitKind && receipt.AttemptId == removed.Id)
+            state.TrainingOperations[removed.Id] = receipt with { Fingerprint = "" };
+    }
+
     public static TrainingAttempt Apply(RuntimeState state, Guid operation, TrainingDrill drill, Guid captureId, string? capturedText, DateTimeOffset now)
     {
         Guard.Require(operation != Guid.Empty && captureId != Guid.Empty, 400, "An answer and its capture are required.");

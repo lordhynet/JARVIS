@@ -42,9 +42,13 @@ public sealed class ForgeDrillFenceTests
             (s.TrainingDrills[Drill.Id].Status, s.TrainingDrills[Drill.Id].AttemptIds.Count, s.TrainingDrills[Drill.Id].Forge!.EndedReason));
     }
 
-    private static async Task<World> Build(ProviderFactory root)
+    private static async Task<World> Build(ProviderFactory root, bool languagePractice = false)
     {
-        var services = root.WithWebHostBuilder(b => b.UseSetting(ConfigKeys.ForgeEnabled, "true")).Services;
+        var services = root.WithWebHostBuilder(b =>
+        {
+            b.UseSetting(ConfigKeys.ForgeEnabled, "true");
+            if (languagePractice) b.UseSetting(ConfigKeys.ForgeLanguagePracticeEnabled, "true");
+        }).Services;
         var ticket = await LockedVoiceBoundaryTests.StartAsync(services, locked: false);
         var programme = await services.GetRequiredService<ForgeProgrammeService>().CreateAsync(new(Guid.NewGuid(),
             ForgeCalendar.DefaultStart.ToString("yyyy-MM-dd"), ForgeCalendar.DefaultGraduation.ToString("yyyy-MM-dd"), ForgeCalendar.DefaultTimeZone));
@@ -220,5 +224,111 @@ public sealed class ForgeDrillFenceTests
         var purged = await Assert.ThrowsAsync<DomainException>(() => w.Submit(utterance));
         Assert.Equal((409, CapturedAnswerReplay.Purged), (purged.StatusCode, purged.Code));
         Assert.Equal(before, await w.Snapshot());
+    }
+
+    // ---- Language practice (PF-04 and the S3 design): the same fences, the switch, and the content check. ----
+
+    private static readonly ForgeDrillItem French = ForgeDrillCatalog.All[0], FrenchNext = ForgeDrillCatalog.All[1];
+
+    // Turns the built Forge drill into a language drill in place, keeping its identity, attribution, binding and window.
+    private static async Task<World> AsLanguage(World w, string? catalogueVersion = null)
+    {
+        await w.Store.UpdateAsync(s =>
+        {
+            var drill = s.TrainingDrills[w.Drill.Id];
+            s.TrainingDrills[drill.Id] = drill with
+            {
+                Mode = TrainingMode.RapidDrill, Revision = drill.Revision + 1, RequestedTopic = null,
+                Steps = new[] { French, FrenchNext }.Select((item, index) => new TrainingDrillStep(index, item.Id, item.Version, item.Key, item.Instruction, item.ModelAnswer, "")).ToArray(),
+                Language = new("fr-FR", catalogueVersion ?? ForgeDrillCatalog.Version, ForgeLanguageProfiles.Version)
+            };
+            return true;
+        });
+        return w with { Drill = await w.Store.ReadAsync(s => s.TrainingDrills[w.Drill.Id]) };
+    }
+
+    [Fact]
+    public async Task A_language_answer_is_saved_as_a_practice_turn_behind_the_Forge_fences_and_replays()
+    {
+        using var root = Root();
+        var w = await AsLanguage(await Build(root, languagePractice: true));
+        var utterance = await w.Say("Bonjour, je m'appelle Paul et j'habite à Londres.");
+        var turn = await w.Submit(utterance);
+        Assert.Equal((French.Id, "fr-FR", French.Key, PracticeTurnRecord.PracticeOnly, utterance),
+            (turn.QuestionId, turn.Practice!.Locale, turn.Practice.ItemKey, turn.Practice.Outcome, turn.Practice.CaptureId));
+        Assert.Equal("Bonjour, je m'appelle Paul et j'habite à Londres.", turn.CurrentAnswer);
+        var saved = await w.Store.ReadAsync(s => (Receipt: s.TrainingOperations[turn.Id].Kind, Cards: s.Learning.Count, Baselines: s.TrainingBaselines.Count,
+            Status: s.TrainingDrills[w.Drill.Id].Status, Steps: s.TrainingDrills[w.Drill.Id].AttemptIds.Count));
+        Assert.Equal((LanguagePracticeTurns.SubmitKind, 0, 0, "Active", 1), saved);
+        Assert.Equal(turn.Id, (await w.Submit(utterance)).Id);                                     // the same capture replays
+        Assert.Equal(1, (await w.DrillState()).Attempts);
+
+        // The Forge fences still decide: an answer in a window that isn't this drill's Forge window ends the drill.
+        var next = await w.Say("Je travaille comme ingénieur logiciel.");
+        var ended = await Assert.ThrowsAsync<DomainException>(() => w.Submit(next, Guid.NewGuid()));
+        Assert.Equal(ForgeDrillWrites.DrillEnded, ended.Code);
+        Assert.Equal(("Cancelled", 1, ForgeRealtimeAdmission.WindowMismatch), await w.DrillState());
+    }
+
+    [Fact]
+    public async Task With_the_language_switch_off_a_language_drill_is_ended_and_nothing_is_saved()
+    {
+        using var root = Root();
+        var w = await AsLanguage(await Build(root));                                               // the switch was never on
+        var before = await w.Store.ReadAsync(s => (s.TrainingAttempts.Count, s.TrainingOperations.Count, s.NextTrainingSequence));
+        var refused = await Assert.ThrowsAsync<DomainException>(async () => await w.Submit(await w.Say("Bonjour.")));
+        Assert.Equal((409, LanguagePracticeTurns.SwitchedOff), (refused.StatusCode, refused.Code));
+        Assert.Equal(("Cancelled", 0, LanguagePracticeTurns.SwitchedOff), await w.DrillState());
+        Assert.Equal(before, await w.Store.ReadAsync(s => (s.TrainingAttempts.Count, s.TrainingOperations.Count, s.NextTrainingSequence)));
+        // Once ended, a further answer is refused without changing anything again.
+        var revision = await w.Store.ReadAsync(s => s.TrainingDrills[w.Drill.Id].Revision);
+        await Assert.ThrowsAsync<DomainException>(async () => await w.Submit(await w.Say("Bonjour encore.")));
+        Assert.Equal(revision, await w.Store.ReadAsync(s => s.TrainingDrills[w.Drill.Id].Revision));
+    }
+
+    [Fact]
+    public async Task Turning_the_language_switch_off_mid_drill_ends_it_at_the_next_answer()
+    {
+        using var root = Root();
+        var w = await AsLanguage(await Build(root, languagePractice: true));
+        await w.Submit(await w.Say("Bonjour, je m'appelle Paul."));
+        w.Services.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>()[ConfigKeys.ForgeLanguagePracticeEnabled] = "false";
+        var refused = await Assert.ThrowsAsync<DomainException>(async () => await w.Submit(await w.Say("Je travaille comme ingénieur logiciel.")));
+        Assert.Equal(LanguagePracticeTurns.SwitchedOff, refused.Code);
+        Assert.Equal(("Cancelled", 1, LanguagePracticeTurns.SwitchedOff), await w.DrillState());   // the first turn stays saved
+    }
+
+    [Fact]
+    public async Task A_language_drill_whose_content_changed_is_ended_and_nothing_is_saved()
+    {
+        using var root = Root();
+        var w = await AsLanguage(await Build(root, languagePractice: true), catalogueVersion: "forge-drill-catalog-v0");
+        var before = await w.Store.ReadAsync(s => (s.TrainingAttempts.Count, s.TrainingOperations.Count, s.NextTrainingSequence));
+        var refused = await Assert.ThrowsAsync<DomainException>(async () => await w.Submit(await w.Say("Bonjour.")));
+        Assert.Equal((409, LanguagePracticeTurns.ContentChanged), (refused.StatusCode, refused.Code));
+        Assert.Equal(("Cancelled", 0, LanguagePracticeTurns.ContentChanged), await w.DrillState());
+        Assert.Equal(before, await w.Store.ReadAsync(s => (s.TrainingAttempts.Count, s.TrainingOperations.Count, s.NextTrainingSequence)));
+    }
+
+    [Fact]
+    public async Task Deleting_a_practice_turn_clears_its_receipt_so_its_capture_cannot_be_replayed()
+    {
+        using var root = Root();
+        var w = await AsLanguage(await Build(root, languagePractice: true));
+        var utterance = await w.Say("Bonjour, je m'appelle Paul.");
+        var turn = await w.Submit(utterance);
+        Assert.NotEqual("", await w.Store.ReadAsync(s => s.TrainingOperations[turn.Id].Fingerprint));
+        Assert.True(await w.Services.GetRequiredService<TrainingService>().DeleteAsync(turn.Id, turn.Revision, default));
+        var after = await w.Store.ReadAsync(s => (s.TrainingOperations[turn.Id].Fingerprint, s.TrainingAttempts[turn.Id].DeletedAt is not null, s.Learning.Count));
+        Assert.Equal(("", true, 0), after);
+        var replay = await Assert.ThrowsAsync<DomainException>(() => w.Submit(utterance));
+        Assert.Equal((409, CapturedAnswerReplay.Purged), (replay.StatusCode, replay.Code));
+        // Deleting an ordinary answer leaves its receipt as it was.
+        using var other = Root();
+        var technical = await Build(other);
+        var answer = await technical.Submit(await technical.Say("Use an idempotency key at the ledger."));
+        var kept = await technical.Store.ReadAsync(s => s.TrainingOperations[answer.Id].Fingerprint);
+        Assert.True(await technical.Services.GetRequiredService<TrainingService>().DeleteAsync(answer.Id, answer.Revision, default));
+        Assert.Equal(kept, await technical.Store.ReadAsync(s => s.TrainingOperations[answer.Id].Fingerprint));
     }
 }

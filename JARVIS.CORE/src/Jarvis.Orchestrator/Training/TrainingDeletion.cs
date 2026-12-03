@@ -27,6 +27,7 @@ public static class TrainingDeletion
                 state.TrainingManualSequences, state.TrainingAttempts.Values.Where(a => a.Id != id).Append(change)) : null;
         ReasoningLifecycle.Retire(state, id);
         state.TrainingAttempts[id] = change;
+        LanguagePracticeTurns.PurgeReceipt(state, change);   // PF-04: a removed practice turn can't be replayed
         if (card is not null) state.Learning[change.QuestionId] = card;
         return true;
     }

@@ -14,7 +14,11 @@ namespace Jarvis.Orchestrator.Forge;
 //   current availability host and generation; the current window (Core-held reservation) is this conversation's Forge window
 //   frozen to the same attribution.
 // A window or binding mismatch (an ordinary or fallback window, Forge practice stopped or changed) ends the drill with a
-// recorded reason, committed, and then refuses; every other refusal writes nothing. Cancelling (stop) stays with the existing
+// recorded reason, committed, and then refuses; every other refusal writes nothing.
+// A language practice drill (PF-04 and the S3 design) passes exactly the same fences, and three more things: the language
+// practice switch must be on in the current availability snapshot, the drill's content must still match the running code, and
+// its answer is written by LanguagePracticeTurns.Apply, never by TrainingService. The switch turned off, or changed content,
+// also ends the drill with a recorded reason, committed, and then refuses. Cancelling (stop) stays with the existing
 // drill cancel, which never needs these fences.
 public sealed class ForgeDrillWrites(ICoreTransaction transaction, IForgeAvailability feature, TimeProvider clock)
 {
@@ -58,8 +62,21 @@ public sealed class ForgeDrillWrites(ICoreTransaction transaction, IForgeAvailab
             var frozenDrill = new ForgeWindowAttribution(session, forge.ProgrammeId, forge.OwnerScope, forge.ConfigurationVersion);
             await ForgeRealtimeAdmission.RequireCurrentAsync(writes, feature, frozenDrill);
 
+            // Language practice: the operator switch is read from the current snapshot inside this transaction, at every answer.
+            var language = drill.Language is not null;
+            if (language && !feature.Snapshot.LanguagePracticeEnabled)
+            {
+                Guard.Require(drill.Status == "Active", 409, "Language practice is switched off.", LanguagePracticeTurns.SwitchedOff);
+                s.TrainingDrills[drill.Id] = drill with { Status = "Cancelled", Revision = checked(drill.Revision + 1),
+                    Forge = forge with { EndedReason = LanguagePracticeTurns.SwitchedOff } };
+                return (null, new DomainException(409, "Language practice is switched off, so this practice has ended.", LanguagePracticeTurns.SwitchedOff));
+            }
+
             // Replay after current authority: this capture's answer, if already saved, is returned (a removed answer refuses), so
             // the same capture can never answer another step, whatever the caller proposes.
+            // A language drill's replay is decided by the practice write itself, from the practice receipt.
+            if (language && s.TrainingAttempts.ContainsKey(operation))
+                return (LanguagePracticeTurns.Apply(s, operation, drill, utteranceId, latest!.Text, now), null);
             // The replay is decided from the operation's receipt (same answer, not purged), not from finding the attempt alone.
             if (s.TrainingAttempts.TryGetValue(operation, out var previous))
                 return (CapturedAnswerReplay.Require(s, operation, previous, latest!.Text), null);
@@ -84,6 +101,18 @@ public sealed class ForgeDrillWrites(ICoreTransaction transaction, IForgeAvailab
                 s.TrainingDrills[drill.Id] = drill with { Status = "Cancelled", Revision = checked(drill.Revision + 1),
                     Forge = forge with { EndedReason = ForgeRealtimeAdmission.WindowMismatch } };
                 return (null, new DomainException(409, "Forge practice changed, so this practice has ended.", DrillEnded));
+            }
+            if (language)
+            {
+                // The drill never outlives its content: checked at every answer against the running code.
+                if (LanguagePracticeTurns.CurrentItem(drill, drill.Steps[drill.AttemptIds.Count]) is null)
+                {
+                    s.TrainingDrills[drill.Id] = drill with { Status = "Cancelled", Revision = checked(drill.Revision + 1),
+                        Forge = forge with { EndedReason = LanguagePracticeTurns.ContentChanged } };
+                    return (null, new DomainException(409, "The language content changed, so this practice has ended. Start it again.",
+                        LanguagePracticeTurns.ContentChanged));
+                }
+                return (LanguagePracticeTurns.Apply(s, operation, drill, utteranceId, latest!.Text, now), null);
             }
             // The answer is the captured turn's own text, for the drill's current step.
             var step = drill.Steps[drill.AttemptIds.Count];

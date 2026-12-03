@@ -48,6 +48,14 @@ public sealed partial class PostgresRuntimeStore
         phase = CoreTelemetry.RecordStoragePhase(phase, "deletion.cold.serialize_hash");
 
         row!.Json = JsonSerializer.Serialize(change);
+        // PF-04: a removed practice turn's receipt (keyed by the turn's own ID) has its fingerprint cleared in the same transaction.
+        if (change.Practice is not null)
+        {
+            var receiptRow = await db.RuntimeTrainingRows.SingleOrDefaultAsync(r => r.Kind == nameof(RuntimeState.TrainingOperations) && r.Id == id, ct);
+            if (receiptRow is not null && RuntimeTrainingSnapshot.DecodeOperation(receiptRow) is { } receipt &&
+                receipt.Kind == Jarvis.Orchestrator.Training.LanguagePracticeTurns.SubmitKind && receipt.AttemptId == id)
+                receiptRow.Json = JsonSerializer.Serialize(receipt with { Fingerprint = "" });
+        }
         if (card is not null) projection!.WriteCard(db, card);
         if (hash != oldHash) { root.Json = json; root.Fingerprint = hash; }
         await db.SaveChangesAsync(ct);
