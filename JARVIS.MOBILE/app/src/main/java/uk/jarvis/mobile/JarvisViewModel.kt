@@ -377,6 +377,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun sourceFailed(client: CoreApi, generation: Int, error: Exception) {
+        if (error is CancellationException) throw error   // a cancelled coroutine is not a refusal from Core
         when (val kind = LabSourcesPolicy.failure(error, revoked(error))) {
             LabSourceFailure.Revoke, LabSourceFailure.GrantLost, LabSourceFailure.Locked -> labRefused(client, error)
             else -> if (sourcesCurrent(client, generation)) sourcesState.update { LabSourcesReducer.refused(it, kind, (error as? CoreHttpException)?.message) }
