@@ -57,6 +57,22 @@ public interface ICoreTransactionWrites
     // One tally per source that has any stored version or fetch request, counted from committed rows. Read-only reporting.
     Task<IReadOnlyList<LabSourceIngestionTally>> TallyLabIngestionAsync(string ownerScope) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task SaveLabIngestionRequestAsync(LabIngestionRequestRecord request) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    // Derived lessons (ADR 0048). No permissive default. A request row is updated in place. Validation rows are written once per
+    // (request, check). A derived item is added once; later changes must advance Revision by exactly one, and a stale save fails the
+    // transaction. Withdrawal removes the content of a source's items that aren't already withdrawn.
+    Task<LabDerivationRequestRecord?> ReadLabDerivationRequestAsync(string ownerScope, Guid requestId) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task<int> CountLabDerivationRequestsAsync(string ownerScope) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task SaveLabDerivationRequestAsync(LabDerivationRequestRecord request) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task AddLabValidationRecordsAsync(IReadOnlyList<LabValidationRecord> records) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task<IReadOnlyList<LabValidationRecord>> ListLabValidationRecordsAsync(string ownerScope, Guid requestId) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    // Rows of every status. With a source key and version, only that version's items.
+    Task<int> CountLabDerivedItemsAsync(string ownerScope, string? sourceKey = null, int? versionSequence = null) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task AddLabDerivedItemAsync(LabDerivedItemRecord item) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task<LabDerivedItemRecord?> ReadLabDerivedItemAsync(string ownerScope, Guid id) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    // Newest first, at most `take`, for one source.
+    Task<IReadOnlyList<LabDerivedItemRecord>> ListLabDerivedItemsAsync(string ownerScope, string sourceKey, int take) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task SaveLabDerivedItemAsync(LabDerivedItemRecord item) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task<int> WithdrawLabDerivedItemsAsync(string ownerScope, string sourceKey, DateTimeOffset at) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     // The Lab-sources PIN (ADR 0046): one record per owner, or none. No permissive default. Each save must advance Revision by
     // exactly one; a stale save fails the transaction, so a counted wrong PIN is never overwritten.
     Task<LabSourcePinRecord?> ReadLabSourcePinAsync(string ownerScope) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
@@ -187,6 +203,60 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
         public Task<int> CountLabIngestionRequestsAsync(string ownerScope) => Task.FromResult(
             boundary.LabIngestionRequests.Where(p => !stagedRequests.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedRequests.Values).Count(x => x.OwnerScope == ownerScope));
         public Task SaveLabIngestionRequestAsync(LabIngestionRequestRecord request) { stagedRequests[(request.OwnerScope, request.RequestId)] = request; return Task.CompletedTask; }
+        // ADR 0048. Staged values sit over the committed ones under the same key.
+        private readonly Dictionary<(string Owner, Guid Id), LabDerivationRequestRecord> stagedDerivations = [];
+        private readonly Dictionary<(string Owner, Guid Request, string Check), LabValidationRecord> stagedValidations = [];
+        private readonly Dictionary<(string Owner, Guid Id), LabDerivedItemRecord> stagedDerived = [];
+        private IEnumerable<LabDerivedItemRecord> DerivedItems() =>
+            boundary.LabDerivedItems.Where(p => !stagedDerived.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedDerived.Values);
+        public Task<LabDerivationRequestRecord?> ReadLabDerivationRequestAsync(string ownerScope, Guid requestId) =>
+            Task.FromResult(stagedDerivations.GetValueOrDefault((ownerScope, requestId)) ?? boundary.LabDerivationRequests.GetValueOrDefault((ownerScope, requestId)));
+        public Task<int> CountLabDerivationRequestsAsync(string ownerScope) => Task.FromResult(
+            boundary.LabDerivationRequests.Where(p => !stagedDerivations.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedDerivations.Values).Count(x => x.OwnerScope == ownerScope));
+        public Task SaveLabDerivationRequestAsync(LabDerivationRequestRecord request) { stagedDerivations[(request.OwnerScope, request.RequestId)] = request; return Task.CompletedTask; }
+        public Task AddLabValidationRecordsAsync(IReadOnlyList<LabValidationRecord> records)
+        {
+            foreach (var record in records)
+            {
+                var id = (record.OwnerScope, record.RequestId, record.Check);
+                Guard.Require(!boundary.LabValidationRecords.ContainsKey(id) && stagedValidations.TryAdd(id, record), 409, "That check was already recorded.");
+            }
+            return Task.CompletedTask;
+        }
+        public Task<IReadOnlyList<LabValidationRecord>> ListLabValidationRecordsAsync(string ownerScope, Guid requestId) =>
+            Task.FromResult<IReadOnlyList<LabValidationRecord>>(boundary.LabValidationRecords.Values.Concat(stagedValidations.Values)
+                .Where(x => x.OwnerScope == ownerScope && x.RequestId == requestId).OrderBy(x => x.Check, StringComparer.Ordinal).ToArray());
+        public Task<int> CountLabDerivedItemsAsync(string ownerScope, string? sourceKey = null, int? versionSequence = null) =>
+            Task.FromResult(DerivedItems().Count(x => x.OwnerScope == ownerScope && (sourceKey is null || x.SourceKey == sourceKey) &&
+                (versionSequence is null || x.VersionSequence == versionSequence)));
+        public Task AddLabDerivedItemAsync(LabDerivedItemRecord item)
+        {
+            var id = (item.OwnerScope, item.Id);
+            Guard.Require(!boundary.LabDerivedItems.ContainsKey(id) && !stagedDerived.ContainsKey(id), 409, "That derived item was already recorded.");
+            Guard.Require(item.Revision == 1 && !DerivedItems().Any(x => x.OwnerScope == item.OwnerScope && x.RequestId == item.RequestId), 409,
+                "That request already stored its item.");
+            stagedDerived[id] = item; return Task.CompletedTask;
+        }
+        public Task<LabDerivedItemRecord?> ReadLabDerivedItemAsync(string ownerScope, Guid id) =>
+            Task.FromResult(stagedDerived.GetValueOrDefault((ownerScope, id)) ?? boundary.LabDerivedItems.GetValueOrDefault((ownerScope, id)));
+        public Task<IReadOnlyList<LabDerivedItemRecord>> ListLabDerivedItemsAsync(string ownerScope, string sourceKey, int take) =>
+            Task.FromResult<IReadOnlyList<LabDerivedItemRecord>>(DerivedItems().Where(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey)
+                .OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id).Take(Math.Max(0, take)).ToArray());
+        public Task SaveLabDerivedItemAsync(LabDerivedItemRecord item)
+        {
+            var id = (item.OwnerScope, item.Id);
+            var current = stagedDerived.GetValueOrDefault(id) ?? boundary.LabDerivedItems.GetValueOrDefault(id);
+            Guard.Require(current is not null && item.Revision == current.Revision + 1, 409, "That lesson changed at the same time. Reload it.");
+            stagedDerived[id] = item; return Task.CompletedTask;
+        }
+        public Task<int> WithdrawLabDerivedItemsAsync(string ownerScope, string sourceKey, DateTimeOffset at)
+        {
+            var live = DerivedItems().Where(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey && x.Status != LabDerivedItemStatus.Withdrawn).ToList();
+            foreach (var item in live)
+                stagedDerived[(item.OwnerScope, item.Id)] = item with { Status = LabDerivedItemStatus.Withdrawn, Content = null, ContentBytes = 0, WithdrawnAt = at,
+                    Revision = checked(item.Revision + 1) };
+            return Task.FromResult(live.Count);
+        }
         public Task<IReadOnlyList<LabSourceIngestionTally>> TallyLabIngestionAsync(string ownerScope) =>
             Task.FromResult(LabIngestionTallies.From(boundary.LabSourceVersions.Values.Where(x => x.OwnerScope == ownerScope)
                     .Select(x => (x.SourceKey, x.Status, x.TextBytes, x.RetrievedAt)),
@@ -340,6 +410,9 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             foreach (var (key, change) in stagedSourceChanges) boundary.LabSourceChanges[key] = change;
             foreach (var (key, version) in stagedVersions) boundary.LabSourceVersions[key] = version;
             foreach (var (key, request) in stagedRequests) boundary.LabIngestionRequests[key] = request;
+            foreach (var (key, request) in stagedDerivations) boundary.LabDerivationRequests[key] = request;
+            foreach (var (key, record) in stagedValidations) boundary.LabValidationRecords[key] = record;
+            foreach (var (key, item) in stagedDerived) boundary.LabDerivedItems[key] = item;
             foreach (var (owner, pin) in stagedPins) { if (pin is null) boundary.LabSourcePins.Remove(owner); else boundary.LabSourcePins[owner] = pin; }
             boundary.ForgeProtectedRecords.AddRange(stagedProtected);
             // Remove every encrypted revision and its retry material, including newly staged values.

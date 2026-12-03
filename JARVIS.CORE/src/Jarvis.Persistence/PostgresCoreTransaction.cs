@@ -192,6 +192,80 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
             if (row is null) { row = new() { OwnerScope = request.OwnerScope, RequestId = request.RequestId }; db.LabIngestionRequests.Add(row); }
             row.Apply(request);
         }
+        // ADR 0048: derivation requests, validation records and derived items.
+        public async Task<LabDerivationRequestRecord?> ReadLabDerivationRequestAsync(string ownerScope, Guid requestId) =>
+            (db.LabDerivationRequests.Local.SingleOrDefault(x => x.OwnerScope == ownerScope && x.RequestId == requestId) ??
+                await db.LabDerivationRequests.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope && x.RequestId == requestId, ct))?.Contract();
+        public async Task<int> CountLabDerivationRequestsAsync(string ownerScope) =>
+            await db.LabDerivationRequests.CountAsync(x => x.OwnerScope == ownerScope, ct) +
+            db.ChangeTracker.Entries<LabDerivationRequestRow>().Count(e => e.State == EntityState.Added && e.Entity.OwnerScope == ownerScope);
+        public async Task SaveLabDerivationRequestAsync(LabDerivationRequestRecord request)
+        {
+            var row = db.LabDerivationRequests.Local.SingleOrDefault(x => x.OwnerScope == request.OwnerScope && x.RequestId == request.RequestId) ??
+                await db.LabDerivationRequests.SingleOrDefaultAsync(x => x.OwnerScope == request.OwnerScope && x.RequestId == request.RequestId, ct);
+            if (row is null) { row = new() { OwnerScope = request.OwnerScope, RequestId = request.RequestId }; db.LabDerivationRequests.Add(row); }
+            row.Apply(request);
+        }
+        public async Task AddLabValidationRecordsAsync(IReadOnlyList<LabValidationRecord> records)
+        {
+            foreach (var record in records)
+            {
+                var exists = db.LabValidationRecords.Local.Any(x => x.OwnerScope == record.OwnerScope && x.RequestId == record.RequestId && x.Check == record.Check) ||
+                    await db.LabValidationRecords.AnyAsync(x => x.OwnerScope == record.OwnerScope && x.RequestId == record.RequestId && x.Check == record.Check, ct);
+                Guard.Require(!exists, 409, "That check was already recorded.");
+                db.LabValidationRecords.Add(LabValidationRecordRow.From(record));
+            }
+        }
+        public async Task<IReadOnlyList<LabValidationRecord>> ListLabValidationRecordsAsync(string ownerScope, Guid requestId)
+        {
+            var stored = await db.LabValidationRecords.Where(x => x.OwnerScope == ownerScope && x.RequestId == requestId).ToListAsync(ct);
+            return stored.Concat(db.LabValidationRecords.Local.Where(x => x.OwnerScope == ownerScope && x.RequestId == requestId)).Distinct()
+                .OrderBy(x => x.Check, StringComparer.Ordinal).Select(x => x.Contract()).ToArray();
+        }
+        public async Task<int> CountLabDerivedItemsAsync(string ownerScope, string? sourceKey = null, int? versionSequence = null)
+        {
+            var query = db.LabDerivedItems.Where(x => x.OwnerScope == ownerScope);
+            if (sourceKey is not null) query = query.Where(x => x.SourceKey == sourceKey);
+            if (versionSequence is not null) query = query.Where(x => x.VersionSequence == versionSequence);
+            return await query.CountAsync(ct) + db.ChangeTracker.Entries<LabDerivedItemRow>().Count(e => e.State == EntityState.Added && e.Entity.OwnerScope == ownerScope &&
+                (sourceKey is null || e.Entity.SourceKey == sourceKey) && (versionSequence is null || e.Entity.VersionSequence == versionSequence));
+        }
+        public async Task AddLabDerivedItemAsync(LabDerivedItemRecord item)
+        {
+            Guard.Require(item.Revision == 1, 409, "A new derived item starts at revision 1.");
+            var exists = db.LabDerivedItems.Local.Any(x => x.OwnerScope == item.OwnerScope && (x.Id == item.Id || x.RequestId == item.RequestId)) ||
+                await db.LabDerivedItems.AnyAsync(x => x.OwnerScope == item.OwnerScope && (x.Id == item.Id || x.RequestId == item.RequestId), ct);
+            Guard.Require(!exists, 409, "That request already stored its item.");
+            var row = new LabDerivedItemRow { OwnerScope = item.OwnerScope, Id = item.Id }; row.Apply(item); db.LabDerivedItems.Add(row);
+        }
+        public async Task<LabDerivedItemRecord?> ReadLabDerivedItemAsync(string ownerScope, Guid id) =>
+            (db.LabDerivedItems.Local.SingleOrDefault(x => x.OwnerScope == ownerScope && x.Id == id) ??
+                await db.LabDerivedItems.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope && x.Id == id, ct))?.Contract();
+        public async Task<IReadOnlyList<LabDerivedItemRecord>> ListLabDerivedItemsAsync(string ownerScope, string sourceKey, int take)
+        {
+            var stored = await db.LabDerivedItems.Where(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey)
+                .OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id).Take(Math.Max(0, take)).ToListAsync(ct);
+            return stored.Concat(db.LabDerivedItems.Local.Where(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey)).Distinct()
+                .OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id).Take(Math.Max(0, take)).Select(x => x.Contract()).ToArray();
+        }
+        // Revision is the row's concurrency token, so a stale save fails the transaction as well as this check.
+        public async Task SaveLabDerivedItemAsync(LabDerivedItemRecord item)
+        {
+            var row = db.LabDerivedItems.Local.SingleOrDefault(x => x.OwnerScope == item.OwnerScope && x.Id == item.Id) ??
+                await db.LabDerivedItems.SingleOrDefaultAsync(x => x.OwnerScope == item.OwnerScope && x.Id == item.Id, ct);
+            Guard.Require(row is not null && item.Revision == row.Revision + 1, 409, "That lesson changed at the same time. Reload it.");
+            row!.Apply(item);
+        }
+        public async Task<int> WithdrawLabDerivedItemsAsync(string ownerScope, string sourceKey, DateTimeOffset at)
+        {
+            const int withdrawn = (int)LabDerivedItemStatus.Withdrawn;
+            var rows = await db.LabDerivedItems.Where(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey && x.Status != withdrawn).ToListAsync(ct);
+            // The SQL filter sees committed values only, so tracked rows already withdrawn in this transaction are filtered again here.
+            rows = rows.Concat(db.LabDerivedItems.Local.Where(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey)).Distinct()
+                .Where(x => x.Status != withdrawn).ToList();
+            foreach (var row in rows) row.Withdraw(at);
+            return rows.Count;
+        }
         // ADR 0046: the Lab-sources PIN. Revision is the concurrency token of the row, so a stale save fails the transaction.
         // Deletions are remembered here, not read from the change tracker: removing a row added in this transaction detaches it,
         // and removing an absent row tracks nothing, so the tracker alone can't say a PIN was deleted in this transaction.
