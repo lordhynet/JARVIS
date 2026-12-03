@@ -67,3 +67,32 @@ internal object LabSourcesPolicy {
         return "$terms\n$allowed"
     }
 }
+
+/** The action waiting for the PIN. Nothing here is a secret: the PIN itself is only ever in the prompt and one request body. */
+data class LabPendingAction(val key: String, val name: String, val action: LabSourceAction, val revision: Long)
+
+/** What the Lab sources panel shows. [notice] is for the list; [promptNotice] is shown inside the PIN prompt. */
+data class LabSourcesView(val shown: Boolean = false, val loading: Boolean = false, val sources: List<LabSourceDto> = emptyList(), val notice: String? = null,
+    val pending: LabPendingAction? = null, val busy: Boolean = false, val promptNotice: String? = null)
+
+/** How the panel changes after a refused request. Pure, so the PIN prompt's behaviour is unit-tested. */
+internal object LabSourcesReducer {
+    const val UNREACHABLE = "Core can't be reached right now. Nothing was changed."
+
+    /** A request failed for a reason the panel itself shows (authority losses are handled by the Lab's own revocation paths). */
+    fun refused(view: LabSourcesView, kind: LabSourceFailure, message: String?): LabSourcesView = when (kind) {
+        // One guess per challenge: the prompt stays open for another try, with Core's own words.
+        LabSourceFailure.WrongPinOrChallenge -> view.copy(loading = false, busy = false,
+            promptNotice = if (view.pending != null) message ?: "That PIN wasn't accepted." else null, notice = if (view.pending == null) message else view.notice)
+        // Locked out or switched off: no point asking again, so the prompt closes.
+        LabSourceFailure.PinLocked, LabSourceFailure.Conflict -> view.copy(loading = false, busy = false, pending = null, promptNotice = null, notice = message)
+        LabSourceFailure.Retry -> view.copy(loading = false, busy = false, promptNotice = if (view.pending != null) UNREACHABLE else null,
+            notice = if (view.pending == null) UNREACHABLE else view.notice)
+        LabSourceFailure.Revoke, LabSourceFailure.GrantLost, LabSourceFailure.Locked -> LabSourcesView()
+    }
+
+    /** Core applied the action: the row is replaced with Core's answer and the prompt closes. */
+    fun applied(view: LabSourcesView, updated: LabSourceDto): LabSourcesView = view.copy(busy = false, pending = null, promptNotice = null,
+        sources = view.sources.map { if (it.key == updated.key) updated else it },
+        notice = view.pending?.let { "${it.name}: ${it.action.label.lowercase()} done." })
+}

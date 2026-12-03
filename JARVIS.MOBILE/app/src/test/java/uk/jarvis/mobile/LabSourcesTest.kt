@@ -75,4 +75,58 @@ class LabSourcesTest {
         assertEquals("Terms: CC BY 4.0, checked 2026-12-01\nAllowed now: Link, Excerpt", LabSourcesPolicy.summary(checked))
         assertEquals("No terms check recorded: link only.\nAllowed now: nothing", LabSourcesPolicy.summary(LabSourceDto("k", "n", "r", "Proposed")))
     }
+
+    private val book = LabSourceDto("google-sre-book", "SRE book", "https://sre.google/sre-book/", "Proposed", "Link", revision = 1,
+        terms = LabSourceTermsDto("CC BY-NC-ND 4.0", "2026-11-30", "owner", true))
+    private val asking = LabSourcesView(shown = true, sources = listOf(book, book.copy(key = "other")), busy = true,
+        pending = LabPendingAction(book.key, book.name, LabSourceAction.Approve, 1))
+
+    // One guess per challenge: after a wrong PIN the prompt stays open with Core's words, and nothing about the list changes.
+    @Test
+    fun aWrongPinKeepsThePromptOpen() {
+        val after = LabSourcesReducer.refused(asking, LabSourceFailure.WrongPinOrChallenge, "Wrong PIN.")
+        assertEquals(asking.pending, after.pending)
+        assertEquals("Wrong PIN.", after.promptNotice)
+        assertFalse(after.busy)
+        assertEquals(asking.sources, after.sources)
+        assertEquals("That PIN wasn't accepted.", LabSourcesReducer.refused(asking, LabSourceFailure.WrongPinOrChallenge, null).promptNotice)
+    }
+
+    @Test
+    fun aLockoutOrConflictClosesThePromptWithCoresReason() {
+        for (kind in listOf(LabSourceFailure.PinLocked, LabSourceFailure.Conflict)) {
+            val after = LabSourcesReducer.refused(asking, kind, "Too many wrong PINs.")
+            assertEquals(null, after.pending); assertEquals(null, after.promptNotice)
+            assertEquals("Too many wrong PINs.", after.notice)
+            assertFalse(after.busy)
+        }
+    }
+
+    @Test
+    fun anUnreachableCoreSaysNothingChangedAndALossOfAuthorityClearsThePanel() {
+        val offline = LabSourcesReducer.refused(asking, LabSourceFailure.Retry, null)
+        assertEquals(asking.pending, offline.pending)
+        assertEquals(LabSourcesReducer.UNREACHABLE, offline.promptNotice)
+        // While only listing, the same failure is shown on the list.
+        val listing = LabSourcesReducer.refused(LabSourcesView(shown = true, loading = true), LabSourceFailure.Retry, null)
+        assertEquals(LabSourcesReducer.UNREACHABLE, listing.notice); assertFalse(listing.loading)
+        for (kind in listOf(LabSourceFailure.Revoke, LabSourceFailure.GrantLost, LabSourceFailure.Locked))
+            assertEquals(LabSourcesView(), LabSourcesReducer.refused(asking, kind, "x"))
+    }
+
+    @Test
+    fun anAppliedActionReplacesOnlyThatRowAndClosesThePrompt() {
+        val approved = book.copy(state = "Approved", revision = 2)
+        val after = LabSourcesReducer.applied(asking, approved)
+        assertEquals(listOf(approved, book.copy(key = "other")), after.sources)
+        assertEquals(null, after.pending); assertFalse(after.busy)
+        assertEquals("SRE book: approve done.", after.notice)
+    }
+
+    // The view the app keeps has no field that could hold the PIN.
+    @Test
+    fun thePanelStateHasNowhereToKeepAPin() {
+        val fields = (LabSourcesView::class.java.declaredFields + LabPendingAction::class.java.declaredFields).map { it.name.lowercase() }
+        assertTrue(fields.none { "pin" in it || "challenge" in it || "token" in it })
+    }
 }

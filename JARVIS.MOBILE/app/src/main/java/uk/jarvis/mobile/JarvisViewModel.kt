@@ -62,6 +62,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val inkWriter = Dispatchers.IO.limitedParallelism(1)
     private val inkState = MutableStateFlow(InkView())
     val ink = inkState.asStateFlow()
+    // Lab sources (ADR 0045 and 0046): what the phone last read from Core. Cleared whenever the Lab closes; never stored.
+    private val sourcesState = MutableStateFlow(LabSourcesView())
+    val sources = sourcesState.asStateFlow()
+    private var sourcesGeneration = 0   // guarded by inkLock
 
     /** Under inkLock: the open editor, only while Lab access is granted under the same verified Core scope it was opened for. */
     private fun currentEditor(generation: Int): InkEditor? {
@@ -323,7 +327,61 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /** Under inkLock: hide and release the notebook without deleting it (temporary lock, uncertain access, Core change). */
-    private fun closeInkLocked() { inkGeneration++; inkEditor = null; inkScope = null; inkState.value = InkView() }
+    private fun closeInkLocked() {
+        inkGeneration++; inkEditor = null; inkScope = null; inkState.value = InkView()
+        sourcesGeneration++; sourcesState.value = LabSourcesView()   // the source list and any PIN prompt close with the Lab
+    }
+
+    private fun sourcesCurrent(client: CoreApi, generation: Int) = api === client && generation == synchronized(inkLock) { sourcesGeneration }
+
+    /** Reads the source registry from Core. Only with confirmed Lab access, online and unlocked. */
+    fun loadSources() {
+        val client = api ?: return
+        if (state.value.lab != LabStatus.Granted || locked() || sourcesState.value.loading || sourcesState.value.busy) return
+        val generation = synchronized(inkLock) { sourcesGeneration }
+        sourcesState.update { it.copy(shown = true, loading = true, notice = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val list = client.labSources(locked())
+                if (sourcesCurrent(client, generation)) sourcesState.update { it.copy(loading = false, sources = list) }
+            } catch (error: Exception) { sourceFailed(client, generation, error) }
+        }
+    }
+
+    /** Opens the PIN prompt for one action. Nothing is sent until the PIN is entered. */
+    fun askSourceAction(source: LabSourceDto, action: LabSourceAction) {
+        if (state.value.lab != LabStatus.Granted || sourcesState.value.busy) return
+        sourcesState.update { it.copy(pending = LabPendingAction(source.key, source.name, action, source.revision), promptNotice = null, notice = null) }
+    }
+
+    fun cancelSourceAction() { if (!sourcesState.value.busy) sourcesState.update { it.copy(pending = null, promptNotice = null) } }
+
+    /**
+     * Sends the pending action: a challenge for exactly it, then the action with that challenge and the PIN. The PIN is passed
+     * straight into the one request body and kept nowhere else; it is never written to state, preferences or logs.
+     */
+    fun confirmSourceAction(pin: String) {
+        val client = api ?: return
+        val pending = sourcesState.value.pending ?: return
+        if (sourcesState.value.busy || state.value.lab != LabStatus.Granted || locked() || !LabSourcesPolicy.pinShaped(pin)) return
+        val generation = synchronized(inkLock) { sourcesGeneration }
+        sourcesState.update { it.copy(busy = true, promptNotice = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val challenge = client.labSourceChallenge(locked(), pending.key, LabSourceChallengeBody(pending.action.wire, pending.revision))
+                if (!sourcesCurrent(client, generation)) return@launch
+                val updated = client.labSourceAction(locked(), pending.key, LabSourceActionBody(pending.action.wire, pending.revision, challenge.token, pin))
+                if (sourcesCurrent(client, generation)) sourcesState.update { LabSourcesReducer.applied(it, updated) }
+            } catch (error: Exception) { sourceFailed(client, generation, error) }
+        }
+    }
+
+    private fun sourceFailed(client: CoreApi, generation: Int, error: Exception) {
+        when (val kind = LabSourcesPolicy.failure(error, revoked(error))) {
+            LabSourceFailure.Revoke, LabSourceFailure.GrantLost, LabSourceFailure.Locked -> labRefused(client, error)
+            else -> if (sourcesCurrent(client, generation)) sourcesState.update { LabSourcesReducer.refused(it, kind, (error as? CoreHttpException)?.message) }
+        }
+    }
     private fun closeInk() = synchronized(inkLock) { closeInkLocked() }
 
     /** Deletes the local notebook, its identity and key (known grant loss, revocation, Core erasure, disconnect). */

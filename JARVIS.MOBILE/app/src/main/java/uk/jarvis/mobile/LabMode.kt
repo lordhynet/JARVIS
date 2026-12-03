@@ -37,7 +37,9 @@ fun ModeSwitch(mode: AppMode, onChange: (AppMode) -> Unit) {
 /** Lab mode's screen: Core decides whether this device may use the Lab; once granted, the owner's local pen canvas. */
 @Composable
 fun LabPanel(status: LabStatus?, voiceActive: Boolean, retry: () -> Unit, ink: InkView = InkView(), openInk: () -> Unit = {}, newNotebook: () -> Unit = {},
-             onStroke: (InkStroke) -> Unit = {}, onUndo: () -> Unit = {}, onClear: () -> Unit = {}, resolve: (InkConflictChoice) -> Unit = {}, onErase: (Set<String>) -> Unit = {}) {
+             onStroke: (InkStroke) -> Unit = {}, onUndo: () -> Unit = {}, onClear: () -> Unit = {}, resolve: (InkConflictChoice) -> Unit = {}, onErase: (Set<String>) -> Unit = {},
+             sources: LabSourcesView = LabSourcesView(), loadSources: () -> Unit = {}, askSource: (LabSourceDto, LabSourceAction) -> Unit = { _, _ -> },
+             cancelSource: () -> Unit = {}, confirmSource: (String) -> Unit = {}) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Engineering Lab", color = JarvisColors.Text, fontSize = 22.sp)
         if (LabModePolicy.usable(status)) {
@@ -47,6 +49,8 @@ fun LabPanel(status: LabStatus?, voiceActive: Boolean, retry: () -> Unit, ink: I
                     color = JarvisColors.Amber, fontSize = 13.sp)
             InkCanvas(ink.strokes, onStroke, onUndo, onClear, ink.notice, ink.readOnly, newNotebook,
                 if (status == LabStatus.Offline) "Not synced: offline." else ink.sync, ink.conflict, resolve, onErase)
+            // The source registry needs Core: it isn't offered offline.
+            if (status == LabStatus.Granted) LabSourcesSection(sources, loadSources, askSource, cancelSource, confirmSource)
         } else {
             val (message, color) = when (status) {
                 null, LabStatus.Checking -> "Checking Lab access with Core…" to JarvisColors.Muted
