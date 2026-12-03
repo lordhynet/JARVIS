@@ -27,7 +27,8 @@ public sealed class LabDerivationService(ICoreTransaction transaction, IPrivacyR
     public const string DeriveScope = "lab.derive";
     public const string Profile = "LabDerivation";
     public const string OwnerScope = LabSourceService.OwnerScope;
-    public const int OutputLimit = 4_000;
+    // Within the default output cap of every reviewed text profile, so a default-configured route accepts it.
+    public const int OutputLimit = 2_000;
 
     private sealed record Start(LabDerivationRequestRecord Request, string? Text, SourceProvenance? Provenance);
 
@@ -74,20 +75,28 @@ public sealed class LabDerivationService(ICoreTransaction transaction, IPrivacyR
         try
         {
             result = await reasoning.ReasonAsync(new TextReasoningTask(requestId, requestId, Profile, TextCapability.JsonReasoning, ReasoningDataClass.Public,
-                AllowCloudProcessing: true, prompt.Instruction, [new ReasoningMessage(ChatRoles.User, prompt.FramedPage)], UsageLane.Background, OutputLimit), ct);
+                AllowCloudProcessing: true, prompt.Instruction, [new ReasoningMessage(ChatRoles.User, prompt.FramedPage)], UsageLane.Background, OutputLimit,
+                DoNotCacheResult: true), ct);   // the reply is checked here and kept only as a lesson that passed (LDERIV2)
         }
         catch (DomainException refused)
         {
-            // Refused by the shared path (switched-off route, budget, pause) or failed. Whether money was spent is read from the
-            // provider attempt, never assumed.
+            // LDERIV1: what happened is read from the shared path's own records, never assumed.
+            //  - An uncertain attempt or an unsettled hold: the outcome is unknown and the cost is still held, so the request stays
+            //    Dispatched (never retried, a replay is a conflict) until reconciliation.
+            //  - No reservation and no dispatched attempt: refused before any spend.
+            //  - Otherwise a settled failure, paid if the settled cost was more than nothing.
             await transaction.ExecuteAsync(async writes =>
             {
+                writes.Runtime.ProviderResults.Remove(requestId);
                 var attempt = writes.Runtime.ProviderAttempts.GetValueOrDefault(requestId);
                 var reservation = writes.Runtime.UsageReservations.GetValueOrDefault(requestId);
-                var paid = reservation?.ActualUsd is > 0m;
-                var state = attempt is null || attempt.Outcome == "Refused" ? LabDerivationState.Refused : LabDerivationState.Failed;
-                await writes.SaveLabDerivationRequestAsync(dispatched with { State = state, Paid = paid, ReservationId = reservation?.Id,
-                    Reason = Bound(refused.Message), CompletedAt = clock.GetUtcNow() });
+                var recorded = attempt?.Outcome == ProviderAttemptOutcome.Uncertain || reservation is { ActualUsd: null } or { ReconciliationRequired: true }
+                    ? dispatched with { ReservationId = reservation?.Id, Reason = Bound(refused.Message) }
+                    : reservation is null && (attempt is null || attempt.Outcome == ProviderAttemptOutcome.Refused)
+                        ? dispatched with { State = LabDerivationState.Refused, Paid = false, ReservationId = null, Reason = Bound(refused.Message), CompletedAt = clock.GetUtcNow() }
+                        : dispatched with { State = LabDerivationState.Failed, Paid = reservation?.ActualUsd is > 0m, ReservationId = reservation?.Id,
+                            Reason = Bound(refused.Message), CompletedAt = clock.GetUtcNow() };
+                await writes.SaveLabDerivationRequestAsync(recorded);
                 return 0;
             }, CancellationToken.None);
             throw;
@@ -103,8 +112,12 @@ public sealed class LabDerivationService(ICoreTransaction transaction, IPrivacyR
         {
             async Task<LabDerivationRequestRecord> Finish(LabDerivationState state, string? reason, string? rejected = null)
             {
-                var finished = dispatched with { State = state, ModelRoute = route, Paid = true, ReservationId = requestId, RejectedCheck = rejected,
-                    Reason = Bound(reason), CompletedAt = clock.GetUtcNow() };
+                // LDERIV-L1: paid and the reservation are read from the reservation itself. A defence in depth for LDERIV2: no raw reply
+                // for this request is left in the shared cache, whatever the outcome.
+                writes.Runtime.ProviderResults.Remove(requestId);
+                var reservation = writes.Runtime.UsageReservations.GetValueOrDefault(requestId);
+                var finished = dispatched with { State = state, ModelRoute = route, Paid = reservation is null || reservation.ActualUsd is null or > 0m,
+                    ReservationId = reservation?.Id, RejectedCheck = rejected, Reason = Bound(reason), CompletedAt = clock.GetUtcNow() };
                 await writes.SaveLabDerivationRequestAsync(finished);
                 return finished;
             }
