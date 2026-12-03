@@ -19,6 +19,9 @@ namespace Jarvis.Api.Ingestion;
 /// text; only numbers are recorded.</item>
 /// </list>
 /// </summary>
+/// <summary>A source's lessons for the owner, and whether asking for one is switched on.</summary>
+public sealed record LabLessonsView(bool Enabled, IReadOnlyList<LabDerivedItemRecord> Items);
+
 public sealed class LabDerivationService(ICoreTransaction transaction, IPrivacyReader privacy, ITextReasoningProvider reasoning, TimeProvider clock,
     IConfiguration configuration)
 {
@@ -160,6 +163,35 @@ public sealed class LabDerivationService(ICoreTransaction transaction, IPrivacyR
         if (version is not { Status: LabSourceVersionStatus.Stored, Text.Length: > 0 }) return ("That page isn't stored.", null, record, terms);
         if (version.TermsSequence != terms.Sequence) return ("That page was stored under earlier terms. Fetch it again first.", null, record, terms);
         return (null, version, record, terms);
+    }
+
+    public const int MaximumListed = 50;
+
+    /// <summary>A source's lessons, newest first, for the owner (ADR 0048 §8), and whether lessons are switched on.</summary>
+    public async Task<LabLessonsView> ListAsync(LabActor actor, string sourceKey, CancellationToken ct = default)
+    {
+        Guard.Require(actor.Owner, 403, "Only the owner can see lessons.");
+        var items = await transaction.ExecuteAsync(writes => writes.ListLabDerivedItemsAsync(OwnerScope, sourceKey, MaximumListed), ct);
+        return new(bool.TryParse(configuration[EnabledKey], out var enabled) && enabled, items);
+    }
+
+    /// <summary>
+    /// The owner accepts or rejects a lesson (ADR 0048 §8). A withdrawn lesson can't be changed; the revision guards against a
+    /// concurrent change. Accepting doesn't put the question into practice: that is separate work (V12-08).
+    /// </summary>
+    public Task<LabDerivedItemRecord> ReviewAsync(LabActor actor, Guid id, int expectedRevision, bool accept, CancellationToken ct = default)
+    {
+        Guard.Require(actor.Owner, 403, "Only the owner can review a lesson.");
+        return transaction.ExecuteAsync(async writes =>
+        {
+            var item = await writes.ReadLabDerivedItemAsync(OwnerScope, id);
+            Guard.Require(item is not null, 404, "There's no lesson with that ID.");
+            Guard.Require(item!.Status != LabDerivedItemStatus.Withdrawn, 409, "That lesson was withdrawn with its source.");
+            Guard.Require(item.Revision == expectedRevision, 409, "That lesson changed. Reload it.");
+            var reviewed = item with { Status = accept ? LabDerivedItemStatus.Accepted : LabDerivedItemStatus.Rejected, Revision = item.Revision + 1 };
+            await writes.SaveLabDerivedItemAsync(reviewed);
+            return reviewed;
+        }, ct);
     }
 
     private static string? Bound(string? text, int max = 300) => text is { } t && t.Length > max ? t[..max] : text;

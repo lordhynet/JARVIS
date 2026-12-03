@@ -77,6 +77,25 @@ public static class LabEndpoints
             })
             .WithTags("Engineering Lab sources").RequireAuthorization(CorePolicies.LabIngestionFetch);
 
+        // A cited lesson and one original question from one stored page (ADR 0048). Owner step-up with its own scope, because it
+        // spends money; the data epoch like every other Lab change. The service refuses (503) unless the operator switched lessons on.
+        app.MapPost(Prefix + "/sources/{key}/versions/{sequence:int}/lesson", (string key, int sequence, DeriveLabLessonRequest request, HttpContext context,
+                Jarvis.Api.Ingestion.LabDerivationService lessons, CancellationToken ct) =>
+            {
+                RequireEpoch(context);
+                return lessons.DeriveAsync(Actor(context), request.RequestId, key, sequence, ct);
+            })
+            .WithTags("Engineering Lab sources").RequireAuthorization(CorePolicies.LabDerive);
+        owner.MapGet("/{key}/lessons", (string key, HttpContext context, Jarvis.Api.Ingestion.LabDerivationService lessons, CancellationToken ct) =>
+            lessons.ListAsync(Actor(context), key, ct));
+        app.MapPost(Prefix + "/lessons/{id:guid}/review", (Guid id, ReviewLabLessonRequest request, HttpContext context,
+                Jarvis.Api.Ingestion.LabDerivationService lessons, CancellationToken ct) =>
+            {
+                RequireEpoch(context);
+                return lessons.ReviewAsync(Actor(context), id, request.ExpectedRevision, request.Accept, ct);
+            })
+            .WithTags("Engineering Lab sources").RequireAuthorization(CorePolicies.Owner);
+
         // The source registry on the phone (ADR 0045 and 0046): a granted Lab device may read it, and may apply one owner action
         // per verified PIN. Two requests per action: a challenge for the exact action, then the action with that challenge and
         // the PIN. The device never becomes the owner; Core re-checks its grant, credential and unlocked report at each step.
@@ -129,6 +148,12 @@ public static class LabEndpoints
 
     /// <summary>One owner request to fetch a page: a fresh request ID (a repeat returns the first outcome) and the page's address.</summary>
     public sealed record FetchLabSourceRequest(Guid RequestId, string? Url);
+
+    /// <summary>One owner request for a lesson from a stored page: a fresh request ID (a repeat returns the first outcome).</summary>
+    public sealed record DeriveLabLessonRequest(Guid RequestId);
+
+    /// <summary>The owner accepts (true) or rejects (false) a lesson, against the revision last seen.</summary>
+    public sealed record ReviewLabLessonRequest(int ExpectedRevision, bool Accept);
 
     /// <summary>One owner action on a source, against the revision the owner last saw.</summary>
     public sealed record LabSourceActionRequest(LabSourceAction Action, long BaseRevision, TermsCheckRequest? Terms = null, SourceOperation? Requested = null);
