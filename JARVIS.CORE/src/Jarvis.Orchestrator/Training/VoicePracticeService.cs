@@ -89,8 +89,13 @@ public sealed class VoicePracticeService(IRuntimeReader runtime, ISessionReader 
         {
             // Another host may have saved this utterance and advanced the stage after our read.
             // A raced purge or removal is reported by the replay rule itself, so the caller learns which it was.
-            var replay = await runtime.ReadAsync(s => s.TrainingAttempts.TryGetValue(id, out var raced)
-                ? CapturedAnswerReplay.Require(s, id, raced, source.Text) : null, ct);
+            var replay = await runtime.ReadAsync(s =>
+            {
+                if (!s.TrainingAttempts.TryGetValue(id, out var raced)) return null;
+                // The same refusal as the first check above, so a raced practice turn is named for what it is.
+                Guard.Require(raced.Practice is null, 409, PracticeTurns.NotOrdinary, PracticeTurns.Code);
+                return CapturedAnswerReplay.Require(s, id, raced, source.Text);
+            }, ct);
             if (replay is null) throw;
             saved = replay;
         }

@@ -34,6 +34,9 @@ public static class ConfigKeys
     public const string VoiceSeriousDailyGbpField = "VoiceSeriousDailyGbp";
     public const string VoiceSeriousDailyGbp = "Budget:" + VoiceSeriousDailyGbpField;
     public const string ForgeEnabled = "Forge:Enabled";
+    // Language speaking practice inside Forge (PF-04 and the S3 design). Off unless the operator turns it on; turning it on is the
+    // owner's decision. No production code writes it.
+    public const string ForgeLanguagePracticeEnabled = "Forge:LanguagePractice:Enabled";
     public const string ForgeMonthlyAllowanceGbp = "Forge:MonthlyAllowanceGbp";
     public const string EverydayRealtimeModel = "gpt-realtime-2.1-mini";
     public const string SeriousRealtimeModel = "gpt-realtime-2.1";

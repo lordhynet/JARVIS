@@ -14,7 +14,7 @@ public sealed class ForgeSettings : IForgeAvailability, IDisposable
     private readonly IDisposable reloads;
     private readonly Lock gate = new();
     private long generation;
-    private bool? lastObserved;
+    private (bool Enabled, bool LanguagePractice)? lastObserved;
 
     public ForgeSettings(IConfiguration configuration)
     {
@@ -33,9 +33,14 @@ public sealed class ForgeSettings : IForgeAvailability, IDisposable
             lock (gate)
             {
                 var enabled = configuration.GetValue(ConfigKeys.ForgeEnabled, false);
-                if (lastObserved is bool previous && previous != enabled) generation++;
-                lastObserved = enabled;
-                return new(enabled, HostInstance, generation);
+                // Language practice is part of Forge: it is never on while Forge is off.
+                // A missing, blank or malformed value is off; it never throws.
+                var languagePractice = enabled && bool.TryParse(configuration[ConfigKeys.ForgeLanguagePracticeEnabled], out var asked) && asked;
+                // Both switches are watched, so a change to either that arrives without a reload still changes the generation.
+                var observed = (enabled, languagePractice);
+                if (lastObserved is { } previous && previous != observed) generation++;
+                lastObserved = observed;
+                return new(enabled, HostInstance, generation, languagePractice);
             }
         }
     }
