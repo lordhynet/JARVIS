@@ -148,6 +148,7 @@ private fun VoiceCompanion(model: JarvisViewModel, start: (Boolean) -> Unit, ena
     val voice by LiveVoiceService.state.collectAsStateWithLifecycle()
     val recording by InterviewRecordingService.state.collectAsStateWithLifecycle()
     val ink by model.ink.collectAsStateWithLifecycle()
+    val labSources by model.sources.collectAsStateWithLifecycle()
     val recordingActive = recording.starting || recording.recording
     var settings by remember { mutableStateOf(false) }
     var consent by remember(state.url) { mutableStateOf(false) }
@@ -174,7 +175,8 @@ private fun VoiceCompanion(model: JarvisViewModel, start: (Boolean) -> Unit, ena
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             // One app, two modes (ADR 0041). Shown once connected; the switch is presentation only.
             if (state.connected && !state.pairingOffered) ModeSwitch(state.mode, model::setMode)
-            if (LabModePolicy.showLab(state.connected, state.mode, state.pairingOffered, recordingActive)) { LabPanel(state.lab, voice.active, model::checkLab, ink, model::openInk, model::startNewNotebook, model::addStroke, model::undoInk, model::clearInk, model::resolveInkConflict, model::eraseInk); return@Column }
+            if (LabModePolicy.showLab(state.connected, state.mode, state.pairingOffered, recordingActive)) { LabPanel(state.lab, voice.active, model::checkLab, ink, model::openInk, model::startNewNotebook, model::addStroke, model::undoInk, model::clearInk, model::resolveInkConflict, model::eraseInk,
+                labSources, model::loadSources, model::askSourceAction, model::cancelSourceAction, model::confirmSourceAction); return@Column }
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = JarvisColors.Mint, trackColor = JarvisColors.Line)
             if (state.notice.isNotBlank()) Text(state.notice, color = JarvisColors.Amber, fontSize = 14.sp)
             if (state.connected && !recordingActive) {
