@@ -425,4 +425,59 @@ test('a Lab card in the review list says where it came from and who checked it',
   await expect(panel.getByText(/CC BY-NC-ND 4\.0\) · CC BY-NC-ND 4\.0 · private use only/)).toBeVisible();
   await expect(panel.getByRole('link', { name: 'Open the page', exact: true })).toHaveAttribute('href', 'https://sre.google/sre-book/service-level-objectives/');
   await expect(panel.locator('[data-lab]')).toHaveCount(1);                              // an ordinary card carries no Lab label
+  // LPBR-L1: the licence links to its Creative Commons deed.
+  await expect(panel.getByRole('link', { name: 'Licence: CC BY-NC-ND 4.0', exact: true })).toHaveAttribute('href', 'https://creativecommons.org/licenses/by-nc-nd/4.0/');
+});
+
+// LPBR-L4: a due Lab card in the daily briefing carries its label.
+test('a Lab card in the daily briefing says where it came from', async ({ page }) => {
+  await page.route('**/api/briefing', r => r.fulfill({ json: { generatedAt: '2026-12-03T23:00:00Z', sections: [{ name: 'Learning due', available: true, data: [
+    { domain: 'ProductionDevOps', prompt: 'How would you set a first target?', labProvenance: { itemId: 'i', sourceName: 'Site Reliability Engineering (2017)', attribution: 'a', licence: 'CC BY-NC-ND 4.0', privateUseOnly: true } },
+    { domain: 'Databases', prompt: 'What is an index?' }] }] } }));
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill('browser-test-only-key');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Daily briefing', exact: true }).click();
+  await page.getByRole('button', { name: 'Get live briefing', exact: true }).click();
+  await expect(page.getByText("ProductionDevOps: How would you set a first target? (AI-written from Site Reliability Engineering (2017); checked by Core's rules; accepted by you)", { exact: true })).toBeVisible();
+  await expect(page.getByText('Databases: What is an index?', { exact: true })).toBeVisible();
+});
+
+// LPBR-L2: a publish that failed for a passing reason keeps its request for a retry at the same revision, but once the lesson has
+// changed revision the next attempt is a new request with the new revision.
+test('a lesson that changed since a failed publish is published with a new request at its new revision', async ({ page }) => {
+  const id = '55555555-5555-5555-5555-555555555555';
+  const published = [];
+  await page.route('**/api/lab/v1/sources', async route => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const response = await route.fetch(); const sources = await response.json();
+    for (const source of sources) if (source.key === 'google-sre-book') { source.state = 'Approved'; source.permitted = 'StoreFull, DeriveExercise'; source.practiceDomain = 'ProductionDevOps'; }
+    await route.fulfill({ response, json: sources });
+  });
+  const content = JSON.stringify({ Lesson: { Title: 'Reliability targets', KeyPoints: [] }, Question: { Prompt: 'Q?', ReferenceOutline: 'O.', FollowUps: ['a', 'b'] } });
+  let revision = 2;
+  await page.route('**/api/lab/v1/sources/google-sre-book/lessons', route => route.fulfill({ json: { enabled: true, items: [{ id,
+    requestId: '66666666-6666-6666-6666-666666666666', sourceKey: 'google-sre-book', versionSequence: 1, attribution: 'SRE', privateUseOnly: true,
+    licence: 'CC BY-NC-ND 4.0', status: 'Accepted', revision, content, publishedDomain: null, removedReason: null }] } }));
+  await page.route(`**/api/lab/v1/lessons/${id}/publish`, async route => {
+    published.push(route.request().postDataJSON());
+    await route.fulfill({ status: 503, json: { error: 'Try again shortly.' } });
+  });
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill('browser-test-only-key');
+  await page.getByLabel('Owner key (optional)', { exact: true }).fill('browser-test-only-owner-management-123456789');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Lab sources', exact: true }).click();
+  const row = page.locator('[data-panel=sources] [data-source="google-sre-book"]');
+  await row.getByRole('button', { name: 'Lessons', exact: true }).click();
+  const card = () => row.locator(`[data-lesson="${id}"]`);
+  await card().getByRole('button', { name: 'Add to practice', exact: true }).click();
+  await expect.poll(() => published.length).toBe(1);
+  await card().getByRole('button', { name: 'Add to practice', exact: true }).click();     // a retry at the same revision reuses the request
+  await expect.poll(() => published.length).toBe(2);
+  expect(published[1]).toEqual(published[0]);
+  revision = 4;                                                                          // rejected and accepted again elsewhere
+  await row.getByRole('button', { name: 'Lessons', exact: true }).click();
+  await card().getByRole('button', { name: 'Add to practice', exact: true }).click();
+  await expect.poll(() => published.length).toBe(3);
+  expect(published[2].expectedRevision).toBe(4);
+  expect(published[2].requestId).not.toBe(published[0].requestId);
 });

@@ -225,23 +225,26 @@ export function initSources({ api, node, button, notice }) {
     if (item.status === 'Retired' || item.status === 'Quarantined')
       card.append(node('p', `Taken out of practice: ${REMOVED[item.removedReason] ?? 'it can no longer be used'}. It can't be put back.`));
     const lessonActions = node('div', '', 'actions');
+    // LPBR-L2: forget is given the exact request that was sent, so an answer can only clear its own entry, never a newer one.
     const send = (label, path, body, done, forget) => lessonActions.append(button(label, async () => {
-      const token = generation;
+      const token = generation; let request;
       try {
         if (loadedEpoch === null) throw Error('Refresh the sources first.');
-        await api(`/lab/v1/lessons/${item.id}/${path}`, body(), 'POST', false, { 'X-Jarvis-Data-Epoch': String(loadedEpoch) });
-        forget?.();
+        request = body();
+        await api(`/lab/v1/lessons/${item.id}/${path}`, request, 'POST', false, { 'X-Jarvis-Data-Epoch': String(loadedEpoch) });
+        forget?.(request);
         if (token !== generation) return;
         notice(done);
         await showLessons(source, card.parentElement);
-      } catch (error) { if (error.status === 409) forget?.(); if (token === generation) notice(error.message, true); }
+      } catch (error) { if (error.status === 409 && token === generation) forget?.(request); if (token === generation) notice(error.message, true); }
     }));
     if (item.status === 'Accepted') {
       if (!source.practiceDomain) card.append(node('p', 'Set this source\'s practice topic before adding its lessons to practice.'));
+      // LPBR-L2: a kept request is reused only for the same revision; a lesson that changed since gets a new request.
       send('Add to practice', 'publish', () => {
-        if (!pendingPublish.has(item.id)) pendingPublish.set(item.id, { requestId: crypto.randomUUID(), expectedRevision: item.revision });
+        if (pendingPublish.get(item.id)?.expectedRevision !== item.revision) pendingPublish.set(item.id, { requestId: crypto.randomUUID(), expectedRevision: item.revision });
         return pendingPublish.get(item.id);
-      }, 'Added to practice.', () => pendingPublish.delete(item.id));
+      }, 'Added to practice.', request => { if (pendingPublish.get(item.id) === request) pendingPublish.delete(item.id); });
     }
     if (item.status === 'Published') send('Take out of practice', 'retire', () => ({ expectedRevision: item.revision }), 'Taken out of practice.');
     if (lessonActions.childNodes.length) card.append(lessonActions);
@@ -336,11 +339,14 @@ export function initSources({ api, node, button, notice }) {
     select.value = source.practiceDomain ?? 'SystemDesign';
     const save = document.createElement('button'); save.type = 'submit'; save.textContent = 'Set practice topic';
     form.append(select, save);
+    // LPBR-L3: as the other source forms, one request at a time, and an answer after a reconnect says nothing.
     form.addEventListener('submit', async event => {
       event.preventDefault();
+      const token = generation; save.disabled = true;
       try {
         if (await act(source.key, { action: 'SetPracticeTopic', baseRevision: source.revision, practiceDomain: select.value })) notice(`${source.name}: practice topic set.`);
-      } catch (error) { notice(error.message, true); }
+      } catch (error) { if (token === generation) notice(error.message, true); }
+      finally { save.disabled = false; }
     });
     return form;
   }
