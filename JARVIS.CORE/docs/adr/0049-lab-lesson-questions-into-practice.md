@@ -1,6 +1,6 @@
 # ADR 0049: An accepted lesson's question becomes a practice card
 
-Status: **proposed** (Engineering Lab Phase 2, V12-08). Date: 3 December 2026. **Needs design review and the owner's answers below before any code.** Nothing in this record is built.
+Status: **accepted** (Engineering Lab Phase 2, V12-08). Proposed and design-reviewed on 3 December 2026 (PR #163); the owner answered the four questions below on 3 December 2026. **Not built yet.** Each implementation slice still needs its own reviewed pull request.
 
 ## Context
 - ADR 0048 is built (#155–#161), switched off: the owner can ask for a lesson and one original question from a stored page, and accept or reject it. An accepted question **does not enter practice**; ADR 0048 §5 left that to "the validated-lifecycle work (V12-08)", which needs its own record. This is that record.
@@ -142,6 +142,12 @@ The owner sees the reason (`RemovedReason`). Re-publishing a quarantined item is
 - Practice stays honest about where a card came from and who checked it.
 
 ## Questions for the owner
+**Answered on 3 December 2026.**
+1. **Yes:** a recall card first. Drills and voice practice are later records.
+2. **One topic per source, set once, not each time.** Each source gets an optional practice topic (a `LearningDomain`), set by the owner as a source action under the existing owner controls and recorded with the source's other settings. Publishing uses it, and `domain` leaves the publish request. Publishing from a source with no topic set is refused (409, "set this source's practice topic first"). Changing the topic later doesn't move cards already published.
+3. **Delete it.** When a card is retired or quarantined, its reviews and manual sequences are deleted, the same as withdrawal (§6). No review history of a removed card is kept.
+4. **Yes:** at most 500 Lab cards in practice.
+
 1. **Recall card first?** This record publishes a Lab question as a recall card only, not as a drill or voice-practice question. Is that the right first step, or do you want Lab questions in drills or voice practice in the same release (which needs a bigger design)?
 2. **Topic.** When you add a lesson to practice you pick its topic (for example SRE material under "Production and DevOps"). Is picking it each time right, or should each source have a default topic you set once?
 3. **When you take a card out of practice, or its source changes,** should its past review history be kept (dates and ratings only, no text) or deleted with it? If you exclude the source, the history is always deleted.

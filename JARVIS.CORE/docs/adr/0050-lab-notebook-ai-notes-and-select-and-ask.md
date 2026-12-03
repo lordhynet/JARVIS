@@ -1,6 +1,6 @@
 # ADR 0050: AI notes on a notebook, and select-and-ask
 
-Status: **proposed** (Engineering Lab Phase 2, V12-02 and V12-03). Date: 3 December 2026. **Needs design review and the owner's answers below before any code.** Nothing in this record is built.
+Status: **accepted** (Engineering Lab Phase 2, V12-02 and V12-03). Proposed and design-reviewed on 3 December 2026 (PR #164); the owner answered the four questions below on 3 December 2026. **Not built yet.** Each implementation slice still needs its own reviewed pull request, and the image capability (§2a) comes first.
 
 ## Context
 - The owner chose this next on 3 December 2026.
@@ -128,6 +128,12 @@ The owner layer stays the only one the pen can draw or erase.
 - With 2(a), a reviewed image capability in the shared reasoning path comes first.
 
 ## Questions for the owner
+**Answered on 3 December 2026.**
+1. **(a) An image of the selection.** Before any ask slice, a separate reviewed change adds image input to the shared reasoning path: the rate card, the data class, the allowed providers, size and type limits, and the PNG never stored or cached.
+2. **(b) The Lab grant alone.** An ask from the phone needs the device's Lab grant and unlocked report, the epoch, the switch and the global budget and pause; no PIN. §6(a) and its PIN tests don't apply. The browser asks under the owner policy, as for other owner actions.
+3. **Delete the row entirely.** Rejecting a note deletes its row in the same transaction. A content-free receipt (note id, the decision, the time) is kept only so a replayed reject returns the same outcome; it holds no text and doesn't count towards the bounds.
+4. **Yes:** at most 20 proposed notes and 200 notes in all per notebook.
+
 1. **What the model sees:** (a) an image of the selected strokes (recommended; needs an image-capable route reviewed first), or (b) text only (no new route, but the model can't see your drawing)?
 2. **Spending from the phone:** (a) the Lab-sources PIN for each ask (recommended), (b) the Lab grant alone, or (c) the browser only for now?
 3. **Rejected notes:** rejecting is final either way. Should a rejected note keep a content-free record (proposed, so the count and the receipt stay), or be deleted entirely?
