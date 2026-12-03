@@ -1,6 +1,6 @@
 # ADR 0047: Lab source versions and owner-requested fetch
 
-Status: proposed (Engineering Lab Phase 2). Date: 2 December 2026.
+Status: implemented on its proposed defaults (Engineering Lab Phase 2). Date: 2 December 2026. Built in #112 to #115, with the stored pages views in #127 and #130 and the fetch summary in #134. **The owner hasn't answered the two questions at the end; the proposed defaults were built and stand unless the owner says otherwise.** Real fetching is off by default, and nothing is deployed.
 
 ## Context
 These pieces are merged:
