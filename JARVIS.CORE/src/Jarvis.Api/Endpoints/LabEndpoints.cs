@@ -69,6 +69,23 @@ public static class LabEndpoints
             })
             .WithTags("Engineering Lab sources").RequireAuthorization(CorePolicies.LabIngestionFetch);
 
+        // The source registry on the phone (ADR 0045 and 0046): a granted Lab device may read it, and may apply one owner action
+        // per verified PIN. Two requests per action: a challenge for the exact action, then the action with that challenge and
+        // the PIN. The device never becomes the owner; Core re-checks its grant, credential and unlocked report at each step.
+        var phone = app.MapGroup(PhoneSources).WithTags("Engineering Lab sources").RequireAuthorization(CorePolicies.LabDevice);
+        phone.MapGet("", (HttpContext context, LabSourceService sources, CancellationToken ct) => sources.ListForDeviceAsync(Actor(context), ct));
+        phone.MapPost("/{key}/challenge", (string key, LabSourceActionRequest request, HttpContext context, LabPhoneSourceActions actions, CancellationToken ct) =>
+        {
+            RequireEpoch(context);
+            return actions.ChallengeAsync(Actor(context), key, new LabSourceCommand(request.Action, request.BaseRevision, request.Terms?.ToTerms(), request.Requested), ct);
+        });
+        phone.MapPost("/{key}/actions", (string key, PhoneSourceActionRequest request, HttpContext context, LabPhoneSourceActions actions, CancellationToken ct) =>
+        {
+            RequireEpoch(context);
+            return actions.ApplyAsync(Actor(context), key, new LabSourceCommand(request.Action, request.BaseRevision, request.Terms?.ToTerms(), request.Requested),
+                request.Challenge, request.Pin, ct);
+        });
+
         // The Lab-sources PIN (ADR 0046, option C), managed by the owner in the browser only. Reading the status needs the owner;
         // every change needs owner step-up with its own scope and the data epoch. The PIN is only ever sent to set it; no route
         // returns it, its hash or its salt. Checking a PIN from the phone is not here.
@@ -85,6 +102,10 @@ public static class LabEndpoints
         { RequireEpoch(context); return pins.RemoveAsync(Actor(context), ct); });
     }
 
+    public const string PhoneSources = Prefix + "/phone-sources";
+    /// <summary>A source action from the phone with its one-time challenge and the PIN. The PIN is used once and never stored or echoed.</summary>
+    public sealed record PhoneSourceActionRequest(LabSourceAction Action, long BaseRevision, TermsCheckRequest? Terms = null, SourceOperation? Requested = null,
+        string? Challenge = null, string? Pin = null);
     public const string SourcePin = Prefix + "/source-pin";
     public sealed record SetLabSourcePinRequest(string? Pin);
 

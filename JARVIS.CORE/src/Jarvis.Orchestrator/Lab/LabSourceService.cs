@@ -25,7 +25,7 @@ public sealed record LabSourceCommand(LabSourceAction Action, long BaseRevision,
 /// terms check taking the next per-source sequence.</item>
 /// </list>
 /// </summary>
-public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReader privacy, TimeProvider clock)
+public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReader privacy, TimeProvider clock, LabNotebookService? lab = null)
 {
     public const string OwnerScope = LabNotebookService.OwnerScope;
 
@@ -81,6 +81,67 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
     public Task<LabSourceView> ApplyAsync(LabActor actor, string key, LabSourceCommand command, CancellationToken ct = default)
     {
         RequireOwner(actor);
+        Validate(command);
+        return ApplyCoreAsync(key, command, origin: null, authority: null, ct);
+    }
+
+    /// <summary>
+    /// The registry as a granted Lab device may see it (ADR 0045: the owner's controls are on the phone too). Read-only: the
+    /// device's current credential, Lab grant and unlocked report are re-checked inside the transaction. Nothing is seeded by a
+    /// device; an untouched registry is empty until the owner opens it.
+    /// </summary>
+    public async Task<IReadOnlyList<LabSourceView>> ListForDeviceAsync(LabActor actor, CancellationToken ct = default)
+    {
+        Guard.Require(lab is not null && actor is { Owner: false, DeviceId.Length: > 0 }, 403, "Lab access is not granted to this device.");
+        if (Erased(await privacy.StatusAsync(ct))) return [];
+        return await transaction.ExecuteAsync(async writes =>
+        {
+            await lab!.RequireAuthorityAsync(writes, actor);
+            var views = new List<LabSourceView>();
+            foreach (var record in await writes.ListLabSourcesAsync(OwnerScope)) views.Add(View(await Entry(writes, record), record.Revision));
+            return (IReadOnlyList<LabSourceView>)views;
+        }, ct);
+    }
+
+    /// <summary>
+    /// ADR 0046: one owner action from the phone, authorised by a verified PIN step-up for exactly this action. The device never
+    /// becomes the owner: the proof must be for this device, this scope, this epoch and this target, and the device's credential,
+    /// Lab grant and unlocked report are re-checked in the same transaction that applies the action. The change records the
+    /// device as its origin.
+    /// </summary>
+    public async Task<LabSourceView> ApplyFromPhoneAsync(LabActor actor, LabPhoneStepUp proof, string key, LabSourceCommand command, CancellationToken ct = default)
+    {
+        Guard.Require(lab is not null && actor is { Owner: false, DeviceId.Length: > 0 }, 403, "Lab access is not granted to this device.");
+        Validate(command);
+        var status = await privacy.StatusAsync(ct);
+        Guard.Require(proof.DeviceId == actor.DeviceId && proof.Scope == LabSourcePin.Scope && proof.Epoch == status.Epoch &&
+            proof.Target == TargetOf(key, command), 403, "The PIN check was for a different request.");
+        return await ApplyCoreAsync(key, command, origin: actor.DeviceId, authority: writes => lab!.RequireAuthorityAsync(writes, actor), ct);
+    }
+
+    /// <summary>
+    /// What a PIN challenge is bound to for an action: the source, the action, the revision, and the SHA-256 of the action's
+    /// payload in a fixed form (the terms check for a terms action, the operations for a request change, otherwise empty).
+    /// </summary>
+    public static LabSourcePinTarget TargetOf(string key, LabSourceCommand command)
+    {
+        var payload = command.Action switch
+        {
+            LabSourceAction.RecordTerms when command.Terms is { } t => string.Join('\n', "terms", t.TermsUrl.AbsoluteUri,
+                t.CheckedOn.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), Length(t.Reviewer), Length(t.Licence), Length(t.Evidence),
+                ((int)t.Allowed).ToString(System.Globalization.CultureInfo.InvariantCulture), t.PrivateUseOnly ? "1" : "0"),
+            LabSourceAction.SetRequested when command.Requested is { } r => "requested\n" + ((int)r).ToString(System.Globalization.CultureInfo.InvariantCulture),
+            _ => null,
+        };
+        var hash = payload is null ? "" : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(payload)));
+        return new(key, command.Action.ToString(), command.BaseRevision, hash);
+        // Each text field is written with its length first, so no field's content can be mistaken for a field boundary.
+        static string Length(string text) => text.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + text;
+    }
+
+    /// <summary>The request-shape checks shared by the browser and phone paths. Malformed input is 400 and nothing is written.</summary>
+    public static void Validate(LabSourceCommand command)
+    {
         Guard.Require(command.BaseRevision > 0, 400, "The base revision is required.");
         // SVC3: malformed input is a bad request (400), never a conflict; conflicts (409) are revision, cap and state refusals.
         Guard.Require(Enum.IsDefined(command.Action), 400, "Unknown action.");
@@ -94,9 +155,16 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
             Guard.Require(command.Requested is not null, 400, "The requested operations are required.");
             Guard.Require((command.Requested!.Value & ~SourceRegistryActions.KnownOperations) == SourceOperation.None, 400, "That isn't a known operation.");
         }
+    }
+
+    private Task<LabSourceView> ApplyCoreAsync(string key, LabSourceCommand command, string? origin, Func<ICoreTransactionWrites, Task>? authority,
+        CancellationToken ct)
+    {
         return transaction.ExecuteAsync(async writes =>
         {
-            await SeedAsync(writes);
+            if (authority is not null) await authority(writes);
+            // Only the owner seeds: a device never creates registry rows, here or when it lists the registry.
+            if (origin is null) await SeedAsync(writes);
             var record = (await writes.ListLabSourcesAsync(OwnerScope)).SingleOrDefault(x => x.Key == key);
             Guard.Require(record is not null, 404, "There's no source with that key.");
             Guard.Require(record!.Revision == command.BaseRevision, 409,
@@ -129,7 +197,7 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
             var sequence = record.NextSequence;
             var revision = record.Revision + 1;
             if (command.Action == LabSourceAction.RecordTerms) await writes.AddLabSourceTermsAsync(TermsRecord(key, sequence++, result.Terms!, now));
-            await writes.AddLabSourceChangeAsync(new(OwnerScope, key, sequence++, command.Action.ToString(), (int)entry.State, (int)result.State, revision, now));
+            await writes.AddLabSourceChangeAsync(new(OwnerScope, key, sequence++, command.Action.ToString(), (int)entry.State, (int)result.State, revision, now, origin));
             // ADR 0047: excluding a source deletes its stored page text (hashes and metadata stay as tombstones).
             if (command.Action == LabSourceAction.Exclude) await writes.PurgeLabSourceTextAsync(OwnerScope, key, now);
             await writes.SaveLabSourceAsync(Record(result, revision, sequence, record.CreatedAt, now, record.NextVersionSequence));   // VERSTORE1: owner actions keep the version sequence
