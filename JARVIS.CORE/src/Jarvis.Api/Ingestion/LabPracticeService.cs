@@ -64,6 +64,8 @@ public sealed class LabPracticeService(ICoreTransaction transaction, TimeProvide
             Guard.Require(await writes.CountPublishedLabItemsAsync(OwnerScope) < LabPracticeLimits.PublishedPerOwner, 409,
                 $"There are already {LabPracticeLimits.PublishedPerOwner} lessons in practice. Take one out first.");
 
+            // LPUB-L1: a request id already used to create any card is refused, so an ordinary card is never replayed and relabelled.
+            Guard.Require(!writes.Runtime.CreationReceipts.ContainsKey(requestId), 409, "That request ID was already used.");
             var request = new CreateLearningRequest(source.PracticeDomain!.Value, question.Prompt, Answer(question), requestId);
             var created = LearningService.ApplyCreate(writes.Runtime, request, clock, LearningService.CreationEpoch(request));
             var card = created with { LabProvenance = new LabProvenance(item.Id, source.Name, item.Attribution, item.Licence, item.PrivateUseOnly) };

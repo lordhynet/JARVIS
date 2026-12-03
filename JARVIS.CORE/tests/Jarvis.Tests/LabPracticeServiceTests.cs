@@ -118,8 +118,29 @@ public sealed class LabPracticeServiceTests
     public async Task A_later_terms_check_or_a_purged_page_refuses()
     {
         var (lab, items) = await Build(); using var _ = lab;
-        await lab.Store.ExecuteAsync(async w => { await w.PurgeLabSourceTextAsync(LabSourceService.OwnerScope, Book, DateTimeOffset.UtcNow); return 0; });
+        // LPUB-L2: an immaterial terms re-check keeps the source approved, but the lesson was made under the earlier terms.
+        var book = (await lab.Sources.ListAsync(Owner)).Single(x => x.Key == Book);
+        book = await lab.Sources.ApplyAsync(Owner, Book, new(LabSourceAction.RecordTerms, book.Revision,
+            Terms: book.Terms! with { Reviewer = "owner, rechecked", CheckedOn = new DateOnly(2027, 1, 5) }));
+        Assert.Equal(SourceState.Approved, book.State);
         Assert.Equal((409, "That lesson's page isn't stored under the current terms."), await Refusal(() => lab.Publish(items[0], Guid.NewGuid())));
+        var (purged, ids) = await Build(); using var __ = purged;
+        await purged.Store.ExecuteAsync(async w => { await w.PurgeLabSourceTextAsync(LabSourceService.OwnerScope, Book, DateTimeOffset.UtcNow); return 0; });
+        Assert.Equal((409, "That lesson's page isn't stored under the current terms."), await Refusal(() => purged.Publish(ids[0], Guid.NewGuid())));
+    }
+
+    [Fact]
+    public async Task A_request_id_already_used_for_an_ordinary_card_is_refused_and_the_card_is_untouched()
+    {
+        var (lab, items) = await Build(); using var _ = lab; var request = Guid.NewGuid();
+        LearningItem ordinary;
+        using (PrivacyContext.Enter(lab.Epoch))
+            ordinary = await lab.Host.Services.GetRequiredService<LearningService>().CreateAsync(new CreateLearningRequest(LearningDomain.ProductionDevOps, Prompt,
+                "Start from user journeys; measure; agree a target.\n\nFollow-ups:\n- Which signal would you alert on?\n- How would you review it?", request), default);
+        Assert.Equal((409, "That request ID was already used."), await Refusal(() => lab.Publish(items[0], request)));
+        var kept = (await lab.Export()).Learning!.Single(x => x.Id == ordinary.Id);
+        Assert.Null(kept.LabProvenance);
+        Assert.Equal(LabDerivedItemStatus.Accepted, (await lab.Item(items[0])).Status);
     }
 
     [Fact]
@@ -204,11 +225,24 @@ public sealed class LabPracticeServiceTests
         await VoiceToolFixture.OpenAsync(services, session);
         var recall = services.GetRequiredService<VoiceRecallService>();
         Assert.Null(await recall.RunAsync(session, "start", await Say(services, session, "Let's do my review cards."), "None", default));
+        // LPUB1: the voice model's context lookups neither count nor list the Lab card.
+        var tools = services.GetRequiredService<CoreVoiceTools>();
+        var overview = System.Text.Json.JsonDocument.Parse(await tools.ExecuteAsync("core_context", "{\"section\":\"overview\"}", session, new HashSet<Guid>(), default)).RootElement;
+        Assert.True(overview.GetProperty("ok").GetBoolean(), overview.ToString());
+        Assert.Equal(0, overview.GetProperty("result").GetProperty("dueCards").GetInt32());
+        var due = System.Text.Json.JsonDocument.Parse(await tools.ExecuteAsync("core_context", "{\"section\":\"due\"}", session, new HashSet<Guid>(), default)).RootElement;
+        Assert.Equal(0, due.GetProperty("result").GetArrayLength());
+        // LPUB-L2: nor does the deterministic practice planner schedule it.
+        Assert.DoesNotContain((await new Jarvis.Orchestrator.Workflows.PracticePlanProcessor(services.GetRequiredService<IRuntimeReader>(), TimeProvider.System).BuildAsync()).Steps,
+            x => x.ResourceId == card.Id);
         var plain = new LearningItem(Guid.NewGuid(), LearningDomain.ProductionDevOps, "What is toil?", "Repetitive manual work.", 1, 5,
             DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(-2));
         await lab.Store.ExecuteAsync(w => { w.Runtime.Learning[plain.Id] = plain; return Task.FromResult(0); });
         var served = await recall.RunAsync(session, "start", await Say(services, session, "Review cards please."), "None", default);
         Assert.Equal(plain.Id, served!.CardId);
+        // With an ordinary due card, the lookups do count and list it, so the zero above is the Lab exclusion, not an empty store.
+        var after = System.Text.Json.JsonDocument.Parse(await tools.ExecuteAsync("core_context", "{\"section\":\"due\"}", session, new HashSet<Guid>(), default)).RootElement;
+        Assert.Equal([plain.Id], after.GetProperty("result").EnumerateArray().Select(x => x.GetProperty("id").GetGuid()));
     }
 
     private static async Task<Guid> Say(IServiceProvider services, Guid session, string text)
