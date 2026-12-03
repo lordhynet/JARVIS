@@ -5,9 +5,12 @@ namespace Jarvis.Orchestrator.Lab;
 
 /// <summary>A source as the owner sees it: what's stored, its current terms check, and what the registry permits right now.</summary>
 public sealed record LabSourceView(string Key, string Name, string Root, SourceState State, SourceOperation Requested, bool NeverFetch,
-    long Revision, TermsCheck? Terms, SourceOperation Permitted, bool MayFetch);
+    long Revision, TermsCheck? Terms, SourceOperation Permitted, bool MayFetch,
+    // ADR 0049 owner answer 2: the practice topic a published lesson from this source goes under; null until the owner sets it.
+    LearningDomain? PracticeDomain = null);
 
-public enum LabSourceAction { RecordTerms, Approve, SetRequested, SetNeverFetch, Pause, Exclude, RestoreToProposed }
+// SetPracticeTopic (ADR 0049) is appended, so stored and sent action values keep their meaning.
+public enum LabSourceAction { RecordTerms, Approve, SetRequested, SetNeverFetch, Pause, Exclude, RestoreToProposed, SetPracticeTopic }
 
 /// <summary>
 /// One stored page of a source as the owner sees it (ADR 0047): where and when it was fetched, under which terms, and what became
@@ -20,7 +23,8 @@ public sealed record LabSourceVersionView(int Sequence, string Url, string Title
 public sealed record LabSourceVersionsView(string Key, int Total, IReadOnlyList<LabSourceVersionView> Newest);
 
 /// <summary>One owner action on a source, against the revision the owner last saw.</summary>
-public sealed record LabSourceCommand(LabSourceAction Action, long BaseRevision, TermsCheck? Terms = null, SourceOperation? Requested = null);
+public sealed record LabSourceCommand(LabSourceAction Action, long BaseRevision, TermsCheck? Terms = null, SourceOperation? Requested = null,
+    LearningDomain? PracticeDomain = null);
 
 /// <summary>
 /// ADR 0045: the source registry's owner actions applied to storage. Each call is one Core transaction:
@@ -47,7 +51,7 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
         {
             await SeedAsync(writes);
             var views = new List<LabSourceView>();
-            foreach (var record in await writes.ListLabSourcesAsync(OwnerScope)) views.Add(View(await Entry(writes, record), record.Revision));
+            foreach (var record in await writes.ListLabSourcesAsync(OwnerScope)) views.Add(View(await Entry(writes, record), record.Revision, record.PracticeDomain));
             return (IReadOnlyList<LabSourceView>)views;
         }, ct);
     }
@@ -155,7 +159,7 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
         {
             await lab!.RequireAuthorityAsync(writes, actor);
             var views = new List<LabSourceView>();
-            foreach (var record in await writes.ListLabSourcesAsync(OwnerScope)) views.Add(View(await Entry(writes, record), record.Revision));
+            foreach (var record in await writes.ListLabSourcesAsync(OwnerScope)) views.Add(View(await Entry(writes, record), record.Revision, record.PracticeDomain));
             return (IReadOnlyList<LabSourceView>)views;
         }, ct);
     }
@@ -188,6 +192,7 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
                 t.CheckedOn.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), Length(t.Reviewer), Length(t.Licence), Length(t.Evidence),
                 ((int)t.Allowed).ToString(System.Globalization.CultureInfo.InvariantCulture), t.PrivateUseOnly ? "1" : "0"),
             LabSourceAction.SetRequested when command.Requested is { } r => "requested\n" + ((int)r).ToString(System.Globalization.CultureInfo.InvariantCulture),
+            LabSourceAction.SetPracticeTopic when command.PracticeDomain is { } d => "topic\n" + ((int)d).ToString(System.Globalization.CultureInfo.InvariantCulture),
             _ => null,
         };
         var hash = payload is null ? "" : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(payload)));
@@ -212,6 +217,8 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
             Guard.Require(command.Requested is not null, 400, "The requested operations are required.");
             Guard.Require((command.Requested!.Value & ~SourceRegistryActions.KnownOperations) == SourceOperation.None, 400, "That isn't a known operation.");
         }
+        if (command.Action == LabSourceAction.SetPracticeTopic)
+            Guard.Require(command.PracticeDomain is { } domain && Enum.IsDefined(domain), 400, "Choose a practice topic.");
     }
 
     private Task<LabSourceView> ApplyCoreAsync(string key, LabSourceCommand command, string? origin, Func<ICoreTransactionWrites, Task>? authority,
@@ -246,6 +253,11 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
                 LabSourceAction.Pause => SourceRegistryActions.Pause(entry),
                 LabSourceAction.Exclude => SourceRegistryActions.Exclude(entry),
                 LabSourceAction.RestoreToProposed => SourceRegistryActions.RestoreToProposed(entry),
+                // ADR 0049 (ADR4950-L1): the topic changes nothing the registry decides, so the state is kept (an approved source stays
+                // approved); an excluded source is refused, like a change to its requested operations.
+                LabSourceAction.SetPracticeTopic => entry.State == SourceState.Excluded
+                    ? SourceDecision.Refuse("An excluded source can't be given a practice topic.")
+                    : new SourceDecision(entry, null),
                 _ => SourceDecision.Refuse("Unknown action."),
             };
             Guard.Require(decision.Allowed, 409, decision.Refusal ?? "Refused.");
@@ -259,8 +271,10 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
             if (command.Action == LabSourceAction.Exclude) await writes.PurgeLabSourceTextAsync(OwnerScope, key, now);
             // ADR 0048 (owner answer 3): excluding a source also withdraws its lessons and deletes their text.
             if (command.Action == LabSourceAction.Exclude) await writes.WithdrawLabDerivedItemsAsync(OwnerScope, key, now);
-            await writes.SaveLabSourceAsync(Record(result, revision, sequence, record.CreatedAt, now, record.NextVersionSequence));   // VERSTORE1: owner actions keep the version sequence
-            return View(result, revision);
+            // Every other action keeps the source's practice topic.
+            var topic = command.Action == LabSourceAction.SetPracticeTopic ? command.PracticeDomain : record.PracticeDomain;
+            await writes.SaveLabSourceAsync(Record(result, revision, sequence, record.CreatedAt, now, record.NextVersionSequence) with { PracticeDomain = topic });   // VERSTORE1: owner actions keep the version sequence
+            return View(result, revision, topic);
         }, ct);
     }
 
@@ -340,7 +354,7 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
         new(OwnerScope, key, sequence, terms.CheckedOn, terms.TermsUrl.AbsoluteUri, terms.Reviewer, terms.Licence, terms.Evidence,
             (int)terms.Allowed, terms.PrivateUseOnly, now);
 
-    private static LabSourceView View(SourceEntry entry, long revision) =>
+    private static LabSourceView View(SourceEntry entry, long revision, LearningDomain? practiceDomain = null) =>
         new(entry.Key, entry.Name, entry.Root.AbsoluteUri, entry.State, entry.Requested, entry.NeverFetch, revision, entry.Terms,
-            SourceRegistryPolicy.Permitted(entry), SourceRegistryPolicy.MayFetch(entry));
+            SourceRegistryPolicy.Permitted(entry), SourceRegistryPolicy.MayFetch(entry), practiceDomain);
 }

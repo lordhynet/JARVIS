@@ -63,7 +63,7 @@ public static class LabEndpoints
         owner.MapPost("/{key}/actions", (string key, LabSourceActionRequest request, HttpContext context, LabSourceService sources, CancellationToken ct) =>
         {
             RequireEpoch(context);
-            return sources.ApplyAsync(Actor(context), key, new LabSourceCommand(request.Action, request.BaseRevision, request.Terms?.ToTerms(), request.Requested), ct);
+            return sources.ApplyAsync(Actor(context), key, new LabSourceCommand(request.Action, request.BaseRevision, request.Terms?.ToTerms(), request.Requested, request.PracticeDomain), ct);
         });
 
         // Fetch one page of an approved source and store it as a version (ADR 0047). Owner step-up, because it causes outbound network
@@ -107,12 +107,12 @@ public static class LabEndpoints
         phone.MapPost("/{key}/challenge", (string key, LabSourceActionRequest request, HttpContext context, LabPhoneSourceActions actions, CancellationToken ct) =>
         {
             RequireEpoch(context);
-            return actions.ChallengeAsync(Actor(context), key, new LabSourceCommand(request.Action, request.BaseRevision, request.Terms?.ToTerms(), request.Requested), ct);
+            return actions.ChallengeAsync(Actor(context), key, new LabSourceCommand(request.Action, request.BaseRevision, request.Terms?.ToTerms(), request.Requested, request.PracticeDomain), ct);
         });
         phone.MapPost("/{key}/actions", (string key, PhoneSourceActionRequest request, HttpContext context, LabPhoneSourceActions actions, CancellationToken ct) =>
         {
             RequireEpoch(context);
-            return actions.ApplyAsync(Actor(context), key, new LabSourceCommand(request.Action, request.BaseRevision, request.Terms?.ToTerms(), request.Requested),
+            return actions.ApplyAsync(Actor(context), key, new LabSourceCommand(request.Action, request.BaseRevision, request.Terms?.ToTerms(), request.Requested, request.PracticeDomain),
                 request.Challenge, request.Pin, ct);
         });
 
@@ -135,7 +135,7 @@ public static class LabEndpoints
     public const string PhoneSources = LabProtocol.PhoneSourcesRoute;
     /// <summary>A source action from the phone with its one-time challenge and the PIN. The PIN is used once and never stored or echoed.</summary>
     public sealed record PhoneSourceActionRequest(LabSourceAction Action, long BaseRevision, TermsCheckRequest? Terms = null, SourceOperation? Requested = null,
-        string? Challenge = null, string? Pin = null);
+        string? Challenge = null, string? Pin = null, LearningDomain? PracticeDomain = null);
     /// <summary>Whether real fetching is switched on for this Core, and the per-source tallies.</summary>
     public sealed record LabIngestionSummaryView(bool FetchingEnabled, IReadOnlyList<LabSourceIngestionTally> Sources);
     public const string SourcePin = Prefix + "/source-pin";
@@ -156,7 +156,8 @@ public static class LabEndpoints
     public sealed record ReviewLabLessonRequest(int ExpectedRevision, bool Accept);
 
     /// <summary>One owner action on a source, against the revision the owner last saw.</summary>
-    public sealed record LabSourceActionRequest(LabSourceAction Action, long BaseRevision, TermsCheckRequest? Terms = null, SourceOperation? Requested = null);
+    public sealed record LabSourceActionRequest(LabSourceAction Action, long BaseRevision, TermsCheckRequest? Terms = null, SourceOperation? Requested = null,
+        LearningDomain? PracticeDomain = null);
 
     /// <summary>A terms check as sent. Missing text is treated as empty (and then refused by the registry rules); the address must parse.</summary>
     public sealed record TermsCheckRequest(string? TermsUrl, DateOnly CheckedOn, string? Reviewer, string? Licence, string? Evidence,
