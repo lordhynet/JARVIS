@@ -9,6 +9,16 @@ public sealed record LabSourceView(string Key, string Name, string Root, SourceS
 
 public enum LabSourceAction { RecordTerms, Approve, SetRequested, SetNeverFetch, Pause, Exclude, RestoreToProposed }
 
+/// <summary>
+/// One stored page of a source as the owner sees it (ADR 0047): where and when it was fetched, under which terms, and what became
+/// of it. Never the page text.
+/// </summary>
+public sealed record LabSourceVersionView(int Sequence, string Url, string Title, LabStoredMode StoredMode, long TextBytes, DateTimeOffset RetrievedAt,
+    string Licence, bool PrivateUseOnly, LabSourceVersionStatus Status, string? QuarantineReason, DateTimeOffset? TextPurgedAt, string ContentHash);
+
+/// <summary>The newest stored pages of a source, and how many there are in all.</summary>
+public sealed record LabSourceVersionsView(string Key, int Total, IReadOnlyList<LabSourceVersionView> Newest);
+
 /// <summary>One owner action on a source, against the revision the owner last saw.</summary>
 public sealed record LabSourceCommand(LabSourceAction Action, long BaseRevision, TermsCheck? Terms = null, SourceOperation? Requested = null);
 
@@ -39,6 +49,26 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
             var views = new List<LabSourceView>();
             foreach (var record in await writes.ListLabSourcesAsync(OwnerScope)) views.Add(View(await Entry(writes, record), record.Revision));
             return (IReadOnlyList<LabSourceView>)views;
+        }, ct);
+    }
+
+    public const int MaximumVersionsListed = 50;
+
+    /// <summary>
+    /// What has been fetched and stored for one source (ADR 0047), newest first, at most <see cref="MaximumVersionsListed"/>. Owner
+    /// only. Manifests only: the stored text is never returned here. Read-only: nothing is seeded or changed.
+    /// </summary>
+    public async Task<LabSourceVersionsView> VersionsAsync(LabActor actor, string key, CancellationToken ct = default)
+    {
+        RequireOwner(actor);
+        Guard.Require(!Erased(await privacy.StatusAsync(ct)), 404, "There's no source with that key.");
+        return await transaction.ExecuteAsync(async writes =>
+        {
+            Guard.Require((await writes.ListLabSourcesAsync(OwnerScope)).Any(x => x.Key == key), 404, "There's no source with that key.");
+            var newest = await writes.ListLabSourceVersionsAsync(OwnerScope, key, MaximumVersionsListed);
+            return new LabSourceVersionsView(key, await writes.CountLabSourceVersionsAsync(OwnerScope, key), newest.Select(v => new LabSourceVersionView(
+                v.Sequence, v.Url, v.Title, v.StoredMode, v.TextBytes, v.RetrievedAt, v.Licence, v.PrivateUseOnly, v.Status, v.QuarantineReason, v.TextPurgedAt,
+                v.ContentHash)).ToArray());
         }, ct);
     }
 

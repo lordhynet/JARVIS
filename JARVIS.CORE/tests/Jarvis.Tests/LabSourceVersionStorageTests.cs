@@ -44,6 +44,15 @@ public sealed class LabSourceVersionStorageTests
             Assert.Null(await w.ReadNewestLabSourceVersionAsync(Owner, Book, "never"));
             Assert.Null(await w.ReadNewestLabSourceVersionAsync("someone-else", Book, "u1"));
             Assert.Equal(3, await w.CountLabSourceVersionsAsync(Owner, Book));
+            // The list is newest first, bounded, per source and owner, and never carries text.
+            var listed = await w.ListLabSourceVersionsAsync(Owner, Book, 50);
+            Assert.Equal([3, 2, 1], listed.Select(x => x.Sequence));
+            Assert.All(listed, x => Assert.Null(x.Text));
+            Assert.Equal((5L, "Postmortem Culture", LabSourceVersionStatus.Stored), (listed[1].TextBytes, listed[1].Title, listed[1].Status));
+            Assert.Equal([3, 2], (await w.ListLabSourceVersionsAsync(Owner, Book, 2)).Select(x => x.Sequence));
+            Assert.Empty(await w.ListLabSourceVersionsAsync(Owner, Book, 0));
+            Assert.Empty(await w.ListLabSourceVersionsAsync(Owner, "another-source", 50));
+            Assert.Empty(await w.ListLabSourceVersionsAsync("someone-else", Book, 50));
             Assert.Equal(System.Text.Encoding.UTF8.GetByteCount("Blameless postmortems.") + 5L, await w.SumLabSourceTextBytesAsync(Owner));
             Assert.Equal(LabIngestionState.Started, (await w.ReadLabIngestionRequestAsync(Owner, requestId))!.State);
             Assert.Equal(1, await w.CountLabIngestionRequestsAsync(Owner));
@@ -51,6 +60,7 @@ public sealed class LabSourceVersionStorageTests
             await w.SaveLabIngestionRequestAsync(Request(requestId, LabIngestionState.Stored) with { CompletedAt = At.AddMinutes(9) });
             await w.AddLabSourceVersionAsync(Version(4, text: "new"));
             Assert.Equal(4, await w.CountLabSourceVersionsAsync(Owner, Book));
+            Assert.Equal([4, 3, 2, 1], (await w.ListLabSourceVersionsAsync(Owner, Book, 50)).Select(x => x.Sequence));   // a version added in this transaction is listed
             Assert.Equal(4, (await w.ReadNewestLabSourceVersionAsync(Owner, Book, "u1"))!.Sequence);
             return 0;
         });
@@ -65,6 +75,9 @@ public sealed class LabSourceVersionStorageTests
             var purged = (await w.ReadNewestLabSourceVersionAsync(Owner, Book, "u1"))!;
             Assert.Equal((5, LabSourceVersionStatus.Purged, 0L, At.AddHours(1)), (purged.Sequence, purged.Status, purged.TextBytes, purged.TextPurgedAt!.Value));
             Assert.Equal(0, await w.PurgeLabSourceTextAsync(Owner, Book, At.AddHours(2)));                // nothing left to purge
+            // The list shows the purge made in this transaction, with the quarantined row unchanged.
+            Assert.Equal([(5, LabSourceVersionStatus.Purged), (4, LabSourceVersionStatus.Purged), (3, LabSourceVersionStatus.Quarantined), (2, LabSourceVersionStatus.Purged),
+                (1, LabSourceVersionStatus.Purged)], (await w.ListLabSourceVersionsAsync(Owner, Book, 50)).Select(x => (x.Sequence, x.Status)));
             return 0;
         });
         await store.ExecuteAsync(async w =>

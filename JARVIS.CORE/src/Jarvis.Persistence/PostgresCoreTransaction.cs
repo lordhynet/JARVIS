@@ -133,6 +133,22 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
             var newest = tracked is not null && (persisted is null || tracked.Sequence >= persisted.Sequence) ? tracked : persisted;
             return newest is null ? null : newest.Contract() with { Text = null };
         }
+        // Manifests only, projected in SQL without Text. Rows added or purged in this transaction replace their persisted copies.
+        public async Task<IReadOnlyList<LabSourceVersionRecord>> ListLabSourceVersionsAsync(string ownerScope, string sourceKey, int take)
+        {
+            take = Math.Max(0, take);
+            var tracked = db.LabSourceVersions.Local.Where(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey).ToDictionary(x => x.Sequence);
+            var persisted = await db.LabSourceVersions.AsNoTracking().Where(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey)
+                .OrderByDescending(x => x.Sequence).Take(take)
+                .Select(x => new LabSourceVersionRow
+                {
+                    OwnerScope = x.OwnerScope, SourceKey = x.SourceKey, Sequence = x.Sequence, Url = x.Url, UrlHash = x.UrlHash, ContentHash = x.ContentHash,
+                    Title = x.Title, StoredMode = x.StoredMode, TextBytes = x.TextBytes, RetrievedAt = x.RetrievedAt, TermsSequence = x.TermsSequence,
+                    Licence = x.Licence, PrivateUseOnly = x.PrivateUseOnly, Status = x.Status, QuarantineReason = x.QuarantineReason, TextPurgedAt = x.TextPurgedAt
+                }).ToListAsync(ct);
+            return persisted.Where(x => !tracked.ContainsKey(x.Sequence)).Concat(tracked.Values).OrderByDescending(x => x.Sequence).Take(take)
+                .Select(x => x.Contract() with { Text = null }).ToArray();
+        }
         public async Task<int> CountLabSourceVersionsAsync(string ownerScope, string sourceKey) =>
             await db.LabSourceVersions.CountAsync(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey, ct) +
             db.ChangeTracker.Entries<LabSourceVersionRow>().Count(e => e.State == EntityState.Added && e.Entity.OwnerScope == ownerScope && e.Entity.SourceKey == sourceKey);

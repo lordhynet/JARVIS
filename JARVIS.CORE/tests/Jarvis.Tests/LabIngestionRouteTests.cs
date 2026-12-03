@@ -79,6 +79,25 @@ public sealed class LabIngestionRouteTests
         Assert.Equal(2, transport.Requests.Count);
         using var missing = await owner.PostAsJsonAsync(Fetch, new LabEndpoints.FetchLabSourceRequest(Guid.NewGuid(), null), LifeScenarioTests.Json);
         Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
+        // The owner sees what was stored: where, when, under which terms and its status, but never the page text.
+        using var versions = await owner.GetAsync(LabEndpoints.Prefix + "/sources/google-sre-book/versions");
+        var body = await versions.Content.ReadAsStringAsync();
+        var view = System.Text.Json.JsonSerializer.Deserialize<LabSourceVersionsView>(body, LifeScenarioTests.Json)!;
+        Assert.Equal((HttpStatusCode.OK, "google-sre-book", 1), (versions.StatusCode, view.Key, view.Total));
+        var stored = Assert.Single(view.Newest);
+        Assert.Equal((1, Chapter, "Postmortem Culture", LabSourceVersionStatus.Stored, "CC BY-NC-ND 4.0", true),
+            (stored.Sequence, stored.Url, stored.Title, stored.Status, stored.Licence, stored.PrivateUseOnly));
+        Assert.True(stored.TextBytes > 0); Assert.Equal(64, stored.ContentHash.Length);
+        Assert.DoesNotContain("Blameless", body); Assert.DoesNotContain("\"text\"", body, StringComparison.OrdinalIgnoreCase);
+        // No step-up is needed to read the list, a source with nothing stored has an empty list, and an unknown key is not found.
+        using var plain = await Owner(host, stepUp: false);
+        (await plain.GetAsync(LabEndpoints.Prefix + "/sources/google-sre-book/versions")).EnsureSuccessStatusCode();
+        var none = (await owner.GetFromJsonAsync<LabSourceVersionsView>(LabEndpoints.Prefix + "/sources/google-sre-workbook/versions", LifeScenarioTests.Json))!;
+        Assert.Equal((0, 0), (none.Total, none.Newest.Count));
+        using var unknown = await owner.GetAsync(LabEndpoints.Prefix + "/sources/no-such-source/versions");
+        Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
+        using var stranger = host.CreateClient();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await stranger.GetAsync(LabEndpoints.Prefix + "/sources/google-sre-book/versions")).StatusCode);
     }
 
     [Fact]

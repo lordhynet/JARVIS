@@ -128,6 +128,24 @@ export function initSources({ api, node, button, notice }) {
     return form;
   }
 
+  // ADR 0047: what has been fetched and stored for a source. Core returns where, when, under which terms and the status of each
+  // page, never the page text. Read-only, so it needs no step-up and no epoch.
+  async function showVersions(source, box) {
+    const token = generation;
+    try {
+      const view = await api(`/lab/v1/sources/${encodeURIComponent(source.key)}/versions`);
+      if (token !== generation) return;
+      box.replaceChildren(node('h4', `Stored pages (${view.total})`));
+      if (!view.newest.length) box.append(node('p', 'Nothing has been fetched for this site yet.'));
+      for (const page of view.newest) {
+        const kept = page.status === 'Stored' ? ` · ${page.storedMode === 'Excerpt' ? 'excerpt' : 'full text'}, ${page.textBytes} bytes` : '';
+        const reason = page.quarantineReason ? ` · ${page.quarantineReason}` : '';
+        box.append(node('p', `${new Date(page.retrievedAt).toLocaleString()} · ${page.title || 'Untitled'} · ${page.status}${kept}${reason} · ${page.licence}`), node('p', page.url));
+      }
+      if (view.total > view.newest.length) box.append(node('p', `Showing the newest ${view.newest.length} of ${view.total}.`));
+    } catch (error) { if (token === generation) notice(error.message, true); }
+  }
+
   function render(sources) {
     list.replaceChildren();
     for (const source of sources) {
@@ -144,7 +162,9 @@ export function initSources({ api, node, button, notice }) {
       if (source.state !== 'Excluded') action('Exclude', 'Exclude');
       if (source.state !== 'Proposed') action('Restore to proposed', 'RestoreToProposed');
       if (!source.neverFetch && source.state !== 'Excluded') action('Make link-only for good', 'SetNeverFetch');
-      row.append(actions);
+      const stored = node('div', '', 'stack'); stored.dataset.versions = source.key;
+      actions.append(button('Stored pages', () => showVersions(source, stored)));
+      row.append(actions, stored);
       // Only a source that may store pages gets the form: Core refuses a fetch for one cleared only to derive exercises.
       if (source.state === 'Approved' && /(StoreFull|Excerpt)/.test(source.permitted || '')) row.append(fetchForm(source));
       if (source.state !== 'Excluded') row.append(termsForm(source));

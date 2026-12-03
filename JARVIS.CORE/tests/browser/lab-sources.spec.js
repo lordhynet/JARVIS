@@ -205,3 +205,27 @@ test('the owner sets, switches off, switches on and removes the phone approvals 
   expect(sent.every(s => s.headers['x-jarvis-owner-key'] && s.headers['x-jarvis-data-epoch'] === epoch)).toBe(true);
   expect((await (await page.request.get(pinPath, { headers })).json()).set).toBe(false);
 });
+
+// ADR 0047: the owner can see what has been stored for a site. Fetching is off in this test Core, so nothing is stored: the
+// panel says so, asks Core once, and sends no owner step-up for this read.
+test('the stored pages list is read without step-up and says when nothing is stored', async ({ page }) => {
+  const headers = { 'X-Jarvis-Key': 'browser-test-only-key' };
+  const versions = '/api/lab/v1/sources/google-sre-book/versions';
+  const direct = await page.request.get(versions, { headers });
+  expect(direct.ok()).toBe(true);
+  expect(await direct.json()).toEqual({ key: 'google-sre-book', total: 0, newest: [] });
+  expect((await page.request.get('/api/lab/v1/sources/no-such-source/versions', { headers })).status()).toBe(404);
+
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill(headers['X-Jarvis-Key']);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Lab sources', exact: true }).click();
+  const row = page.locator('[data-panel=sources] [data-source="google-sre-book"]');
+  const sent = [];
+  page.on('request', request => { if (new URL(request.url()).pathname === versions) sent.push(request.headers()); });
+  await row.getByRole('button', { name: 'Stored pages', exact: true }).click();
+  await expect(row.getByText('Stored pages (0)')).toBeVisible();
+  await expect(row.getByText('Nothing has been fetched for this site yet.')).toBeVisible();
+  expect(sent.length).toBe(1);
+  expect(sent[0]['x-jarvis-owner-key']).toBeUndefined();
+  expect(sent[0]['x-jarvis-owner-elevation']).toBeUndefined();
+});
