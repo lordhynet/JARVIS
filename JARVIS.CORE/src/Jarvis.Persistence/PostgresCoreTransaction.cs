@@ -271,6 +271,27 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
             foreach (var row in rows) row.Withdraw(at);
             return rows.Count;
         }
+        // ADR 0049. SQL sees committed values only, so tracked rows are merged in and filtered again in memory.
+        private async Task<List<LabDerivedItemRow>> OwnerItemsAsync(string ownerScope, System.Linq.Expressions.Expression<Func<LabDerivedItemRow, bool>> committed)
+        {
+            var stored = await db.LabDerivedItems.Where(x => x.OwnerScope == ownerScope).Where(committed).ToListAsync(ct);
+            return stored.Concat(db.LabDerivedItems.Local.Where(x => x.OwnerScope == ownerScope)).Distinct().ToList();
+        }
+        public async Task<int> CountPublishedLabItemsAsync(string ownerScope)
+        {
+            const int published = (int)LabDerivedItemStatus.Published;
+            return (await OwnerItemsAsync(ownerScope, x => x.Status == published)).Count(x => x.Status == published);
+        }
+        public async Task<IReadOnlyList<LabDerivedItemRecord>> ListPublishedLabItemsAsync(string ownerScope, string sourceKey, int? versionSequence = null)
+        {
+            const int published = (int)LabDerivedItemStatus.Published;
+            bool Match(LabDerivedItemRow x) => x.SourceKey == sourceKey && x.Status == published && (versionSequence == null || x.VersionSequence == versionSequence);
+            return (await OwnerItemsAsync(ownerScope, x => x.SourceKey == sourceKey && x.Status == published)).Where(Match).OrderBy(x => x.Id).Select(x => x.Contract()).ToArray();
+        }
+        public async Task<LabDerivedItemRecord?> FindLabItemByPublishRequestAsync(string ownerScope, Guid publishRequestId) =>
+            (await OwnerItemsAsync(ownerScope, x => x.PublishRequestId == publishRequestId)).SingleOrDefault(x => x.PublishRequestId == publishRequestId)?.Contract();
+        public async Task<bool> PublishedLabPromptExistsAsync(string ownerScope, string promptHash) =>
+            (await OwnerItemsAsync(ownerScope, x => x.PromptHash == promptHash)).Any(x => x.PromptHash == promptHash);
         // ADR 0046: the Lab-sources PIN. Revision is the concurrency token of the row, so a stale save fails the transaction.
         // Deletions are remembered here, not read from the change tracker: removing a row added in this transaction detaches it,
         // and removing an absent row tracks nothing, so the tracker alone can't say a PIN was deleted in this transaction.

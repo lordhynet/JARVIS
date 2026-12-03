@@ -34,7 +34,9 @@ public sealed record LabNotebookHeader(Guid Id, Guid Incarnation, long Revision,
 public sealed record LabSourceRecord(string OwnerScope, string Key, string Name, string Root, string NormalizedRoot, int State,
     int Requested, bool NeverFetch, long Revision, int NextSequence, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
     // ADR 0047: the next sequence for this source's stored versions, taken under the same revision fence.
-    int NextVersionSequence);
+    int NextVersionSequence,
+    // ADR 0049 owner answer 2: the practice topic set once per source; publishing uses it and refuses when it isn't set.
+    LearningDomain? PracticeDomain = null);
 
 public sealed record LabSourceTermsRecord(string OwnerScope, string Key, int Sequence, DateOnly CheckedOn, string TermsUrl,
     string Reviewer, string Licence, string Evidence, int Allowed, bool PrivateUseOnly, DateTimeOffset RecordedAt);
@@ -86,13 +88,25 @@ public sealed record LabDerivationRequestRecord(string OwnerScope, Guid RequestI
 public sealed record LabValidationRecord(string OwnerScope, Guid RequestId, string Check, bool Passed, int? Count, int? Position, int? Length,
     Guid? DerivedItemId = null);
 
-public enum LabDerivedItemStatus { Draft, Accepted, Rejected, Withdrawn }
+// ADR 0049 adds Published (a practice card exists), Retired (the owner took it out of practice) and Quarantined (its source no longer
+// allows it). Values are appended, so stored statuses keep their meaning.
+public enum LabDerivedItemStatus { Draft, Accepted, Rejected, Withdrawn, Published, Retired, Quarantined }
 
 // A lesson and its question that passed every check. Content is the lesson and question as JSON; ContentBytes is its UTF-8 length.
 // Withdrawal (the source was excluded or the version purged) removes the content and keeps the row. Revision advances on each change.
 public sealed record LabDerivedItemRecord(string OwnerScope, Guid Id, Guid RequestId, string SourceKey, int VersionSequence, string ContentHash,
     int TermsSequence, string Licence, string Attribution, bool PrivateUseOnly, string ModelRoute, LabDerivedItemStatus Status, string? Content,
-    long ContentBytes, DateTimeOffset CreatedAt, int Revision, DateTimeOffset? WithdrawnAt = null);
+    long ContentBytes, DateTimeOffset CreatedAt, int Revision, DateTimeOffset? WithdrawnAt = null,
+    // ADR 0049 section 3: set when published. CardId and PublishRequestId stay after removal so a replay is refused, never re-created;
+    // PromptHash (SHA-256 of the normalised prompt) is held only while Published and is unique per owner. RemovedReason is a fixed code.
+    Guid? CardId = null, Guid? PublishRequestId = null, LearningDomain? PublishedDomain = null, string? PromptHash = null,
+    DateTimeOffset? PublishedAt = null, string? RemovedReason = null);
+
+// ADR 0049 section 3: at most this many Lab cards in practice per owner (owner answer 4).
+public static class LabPracticeLimits
+{
+    public const int PublishedPerOwner = 500;
+}
 
 // ADR 0048 section 5: bounds, refused before any spend is reserved. Rows count whatever their state or status.
 public static class LabDerivationLimits

@@ -18,13 +18,16 @@ public sealed class LabSourceRow
     public long Revision { get; set; }
     public int NextSequence { get; set; }
     public int NextVersionSequence { get; set; } = 1;
+    public int? PracticeDomain { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
-    public LabSourceRecord Contract() => new(OwnerScope, Key, Name, Root, NormalizedRoot, State, Requested, NeverFetch, Revision, NextSequence, CreatedAt, UpdatedAt, NextVersionSequence);
+    public LabSourceRecord Contract() => new(OwnerScope, Key, Name, Root, NormalizedRoot, State, Requested, NeverFetch, Revision, NextSequence, CreatedAt, UpdatedAt, NextVersionSequence,
+        (LearningDomain?)PracticeDomain);
     public void Apply(LabSourceRecord s)
     {
         Name = s.Name; Root = s.Root; NormalizedRoot = s.NormalizedRoot; State = s.State; Requested = s.Requested; NeverFetch = s.NeverFetch;
         Revision = s.Revision; NextSequence = s.NextSequence; CreatedAt = s.CreatedAt; UpdatedAt = s.UpdatedAt; NextVersionSequence = s.NextVersionSequence;
+        PracticeDomain = (int?)s.PracticeDomain;
     }
     public static void Configure(ModelBuilder model) => model.Entity<LabSourceRow>(b =>
     {
