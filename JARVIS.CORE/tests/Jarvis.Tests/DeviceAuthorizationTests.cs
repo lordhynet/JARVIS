@@ -146,6 +146,7 @@ public sealed class DeviceAuthorizationTests
     [InlineData("POST", "/api/devices/phone/verify")]
     [InlineData("POST", "/api/devices/phone/credential")]
     [InlineData("POST", "/api/tools/00000000-0000-0000-0000-000000000001/confirm")]
+    [InlineData("POST", "/api/training/language-practice/remove")]                // PF-04: privacy step-up
     public async Task Sensitive_operations_require_separate_header_and_reject_query_owner_keys(string method, string path)
     {
         using var host = new JarvisApiFactory(); using var client = host.CreateClient();

@@ -52,6 +52,7 @@ async function api(path, body, method, binary = false, extraHeaders = {}) {
     verb === 'GET' && /^\/recordings\/[^/]+\/practice\/[^/]+\/audio\//.test(path) ||
     verb === 'POST' && path === '/intelligence/evaluations' ||
     verb === 'POST' && ['/privacy/erase', '/privacy/reopen', '/privacy/retention/apply'].includes(path) ||
+    verb === 'POST' && path === '/training/language-practice/remove' ||
     ['POST', 'DELETE'].includes(verb) && /^\/devices\/[^/]+\/(verify|credential)$/.test(path) ||
     verb === 'POST' && path === '/devices/pairing-codes' ||
     verb === 'POST' && (path === '/recordings' || /^\/recordings\/[^/]+\/delete$/.test(path)) ||
