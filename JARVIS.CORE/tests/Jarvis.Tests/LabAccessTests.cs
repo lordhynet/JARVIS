@@ -217,9 +217,10 @@ public sealed class LabAccessTests
         var lesson = Assert.Single(sources, e => e.RoutePattern.RawText!.EndsWith("/lesson", StringComparison.Ordinal));
         Assert.Equal([CorePolicies.LabDerive], lesson.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy));
         Assert.All(sources.Except([fetch, lesson]), e => Assert.Equal([CorePolicies.Owner], e.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy)));
-        // ADR 0048: reviewing a lesson is the owner's; a Lab device grant can't accept or reject one.
+        // ADR 0048 and ADR 0049: reviewing a lesson and putting it into practice are the owner's; a Lab device grant can do neither.
         var lessons = lab.Where(e => e.RoutePattern.RawText!.StartsWith(LabEndpoints.Prefix + "/lessons", StringComparison.OrdinalIgnoreCase)).ToArray();
-        Assert.Single(lessons);
+        Assert.Equal([LabEndpoints.Prefix + "/lessons/{id:guid}/publish", LabEndpoints.Prefix + "/lessons/{id:guid}/review"],
+            lessons.Select(e => e.RoutePattern.RawText!).Order(StringComparer.Ordinal));
         Assert.All(lessons, e => Assert.Equal([CorePolicies.Owner], e.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy)));
         // ADR 0046: the Lab-sources PIN is managed by the owner only. Reading its status needs the owner; all four changes need
         // owner step-up with the PIN scope, exactly. A Lab device grant satisfies neither, so the phone can never manage the PIN.
@@ -228,7 +229,7 @@ public sealed class LabAccessTests
         var status = Assert.Single(pin, e => e.Metadata.GetMetadata<Microsoft.AspNetCore.Routing.HttpMethodMetadata>()!.HttpMethods.Contains("GET"));
         Assert.Equal([CorePolicies.Owner], status.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy));
         Assert.All(pin.Except([status]), e => Assert.Equal([CorePolicies.LabSourcePinManage], e.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy)));
-        // Outside the source registry, the PIN and lesson review, nothing in the Lab is owner-only by this exception.
+        // Outside the source registry, the PIN, lesson review and publishing, nothing in the Lab is owner-only by this exception.
         Assert.All(lab.Except(sources).Except(pin).Except(lessons), e => Assert.Contains(e.Metadata.GetOrderedMetadata<IAuthorizeData>(), a => a.Policy == CorePolicies.LabDevice));
         Assert.DoesNotContain(endpoints, e => e.RoutePattern.RawText is { } raw &&
             (raw.Contains("pilot", StringComparison.OrdinalIgnoreCase) || raw.Contains("student", StringComparison.OrdinalIgnoreCase) ||
