@@ -307,6 +307,11 @@ async function loadLearning() {
   if (!cards.length) $('learning-list').append(node('p', 'All caught up. Add a card or come back when one is due.', 'muted'));
   for (const card of cards) { const div = node('div', '', 'list-item'); const started = Date.now(); div.append(node('small', card.domain), node('p', card.prompt));
     if (card.sourceRecordingId) div.append(button('Open private interview practice', () => recordings.open(card.sourceRecordingId)));
+    // ADR 0049 §7: a Lab card says where it came from and who checked it, never just "verified".
+    if (card.labProvenance) { const from = card.labProvenance; const label = node('p', `AI-written from ${from.sourceName}; checked by Core's rules; accepted by you.`, 'muted'); label.dataset.lab = card.id;
+      div.append(label, node('small', `${from.attribution} · ${from.licence}${from.privateUseOnly ? ' · private use only' : ''}`));
+      const page = /https?:\/\/[^\s()]+/.exec(from.attribution ?? '')?.[0];
+      if (page) { const a = document.createElement('a'); a.textContent = 'Open the page'; a.href = page; a.target = '_blank'; a.rel = 'noopener noreferrer'; div.append(a); } }
     const answer = node('p', card.answer); answer.hidden = true; const ratings = node('div', '', 'row wrap'); ratings.hidden = true; for (const rating of ['Again', 'Hard', 'Good', 'Easy']) ratings.append(button(rating, async () => { await api(`/learning/${card.id}/reviews`, { requestId: crypto.randomUUID(), rating, responseSeconds: Math.min(3600, (Date.now() - started) / 1000) }); await loadLearning(); })); div.append(button('Reveal answer', () => { answer.hidden = false; ratings.hidden = false; }), answer, ratings); $('learning-list').append(div); }
 }
 on('learning-form', 'submit', async () => { await api('/learning', { domain: $('learning-domain').value, prompt: $('learning-prompt').value, answer: $('learning-answer').value }); $('learning-prompt').value = ''; $('learning-answer').value = ''; await loadLearning(); notice('Learning card added.'); });
