@@ -324,7 +324,7 @@ test('lessons are asked for with the owner step-up and shown with their source, 
   let status = 'Draft', revision = 1;
   await page.route('**/api/lab/v1/sources/google-sre-book/lessons', route => route.fulfill({ json: { enabled: true, items: [{ id: '11111111-1111-1111-1111-111111111111',
     requestId: '22222222-2222-2222-2222-222222222222', sourceKey: 'google-sre-book', versionSequence: 1, attribution: 'Site Reliability Engineering, https://sre.google/sre-book/service-level-objectives/ (CC BY-NC-ND 4.0)',
-    privateUseOnly: true, status, revision, content }] } }));
+    privateUseOnly: true, licence: 'CC BY-NC-ND 4.0', status, revision, content }] } }));
   await page.route('**' + lessonPath, async route => { asked.push({ headers: route.request().headers(), body: route.request().postDataJSON() });
     await route.fulfill({ json: { requestId: route.request().postDataJSON().requestId, state: 'Stored', sourceKey: 'google-sre-book', versionSequence: 1 } }); });
   await page.route('**' + reviewPath, async route => { reviewed.push({ headers: route.request().headers(), body: route.request().postDataJSON() });
@@ -349,6 +349,9 @@ test('lessons are asked for with the owner step-up and shown with their source, 
   await expect(card.getByText(/CC BY-NC-ND 4\.0\) · private use only · version 1 · Draft/)).toBeVisible();
   await expect(card.locator('blockquote')).toHaveText('Service level objectives give a team a shared target for reliability.');
   await expect(card.getByText('Follow-up: Which signal?', { exact: true })).toBeVisible();
+  // LROUTE-L2: the page and the licence are links.
+  await expect(card.getByRole('link', { name: 'Open the page', exact: true })).toHaveAttribute('href', 'https://sre.google/sre-book/service-level-objectives/');
+  await expect(card.getByRole('link', { name: 'Licence: CC BY-NC-ND 4.0', exact: true })).toHaveAttribute('href', 'https://creativecommons.org/licenses/by-nc-nd/4.0/');
   await card.getByRole('button', { name: 'Accept', exact: true }).click();
   await expect.poll(() => reviewed.length).toBe(1);
   expect(reviewed[0].body).toEqual({ expectedRevision: 1, accept: true });

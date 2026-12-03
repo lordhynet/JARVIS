@@ -159,15 +159,17 @@ export function initSources({ api, node, button, notice }) {
       try {
         if (loadedEpoch === null) throw Error('Refresh the sources before asking for a lesson.');
         if (!pendingLessons.has(key)) pendingLessons.set(key, { requestId: crypto.randomUUID() });
-        const outcome = await api(`/lab/v1/sources/${encodeURIComponent(source.key)}/versions/${page.sequence}/lesson`, pendingLessons.get(key), 'POST', false,
+        const request = pendingLessons.get(key);
+        const outcome = await api(`/lab/v1/sources/${encodeURIComponent(source.key)}/versions/${page.sequence}/lesson`, request, 'POST', false,
           { 'X-Jarvis-Data-Epoch': String(loadedEpoch) });
-        pendingLessons.delete(key);
+        // LROUTE-L1: only this request's own entry is removed, never a newer one taken after a reconnect.
+        if (pendingLessons.get(key) === request) pendingLessons.delete(key);
         if (token !== generation) return;
         const why = outcome.state === 'Rejected' ? ` (failed the ${outcome.rejectedCheck} check; nothing was kept)` : outcome.reason ? `: ${outcome.reason}` : '';
         notice(`${source.name}: lesson ${String(outcome.state).toLowerCase()}${why}.`, outcome.state !== 'Stored');
         const box = document.querySelector(`[data-lessons="${CSS.escape(source.key)}"]`); if (box) await showLessons(source, box);
       } catch (error) {
-        if (error.status === 409) pendingLessons.delete(key);
+        if (error.status === 409 && token === generation) pendingLessons.delete(key);
         if (token === generation) notice(error.message, true);
       }
     });
@@ -194,6 +196,11 @@ export function initSources({ api, node, button, notice }) {
     card.append(node('strong', lesson ? (lesson.Title ?? lesson.title) : 'Withdrawn lesson'));
     card.append(node('p', 'AI-written from this page; not verified.'));
     card.append(node('p', `${item.attribution}${item.privateUseOnly ? ' · private use only' : ''} · version ${item.versionSequence} · ${item.status}`));
+    // LROUTE-L2 (ADR 0048 §8): the page and the licence as links. Only http(s) addresses become links.
+    const links = node('p', ''); const page = /https?:\/\/[^\s()]+/.exec(item.attribution ?? '')?.[0]; const licence = licenceLink(item.licence);
+    if (page) links.append(link('Open the page', page));
+    if (licence) { if (page) links.append(' · '); links.append(link(`Licence: ${item.licence}`, licence)); }
+    if (links.childNodes.length) card.append(links);
     if (lesson) {
       const points = document.createElement('ul');
       for (const point of lesson.KeyPoints ?? lesson.keyPoints ?? []) {
@@ -223,6 +230,16 @@ export function initSources({ api, node, button, notice }) {
       card.append(actions);
     }
     return card;
+  }
+
+  function link(text, href) {
+    const a = document.createElement('a'); a.textContent = text; a.href = href; a.target = '_blank'; a.rel = 'noopener noreferrer'; return a;
+  }
+
+  // The deed of a Creative Commons licence named like "CC BY-NC-ND 4.0"; null for any other licence text.
+  function licenceLink(licence) {
+    const m = /^CC (BY(?:-(?:NC|SA|ND))*) (\d\.\d)$/.exec(String(licence ?? '').trim());
+    return m ? `https://creativecommons.org/licenses/${m[1].toLowerCase()}/${m[2]}/` : null;
   }
 
   // Supplement §3: what has been fetched per source, from Core's counts. Shown only for a source with something to count.
@@ -329,5 +346,5 @@ export function initSources({ api, node, button, notice }) {
     loadedEpoch = status.epoch; render(sources, summary); renderPin(pin);
   }
 
-  return { load, clear() { generation++; loadedEpoch = null; list.replaceChildren(); pinInput.value = ''; pinState.textContent = ''; pinSubmit.textContent = 'Set PIN'; pinActions.replaceChildren(); } };
+  return { load, clear() { generation++; loadedEpoch = null; pendingLessons.clear(); list.replaceChildren(); pinInput.value = ''; pinState.textContent = ''; pinSubmit.textContent = 'Set PIN'; pinActions.replaceChildren(); } };
 }
