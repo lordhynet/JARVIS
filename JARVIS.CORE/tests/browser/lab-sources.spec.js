@@ -147,3 +147,61 @@ test('a conflict makes the fetch form take a new request id', async ({ page }) =
   expect(ids[1]).not.toBe(ids[0]);          // after the 409: a new id
   expect(ids[2]).toBe(ids[1]);              // after the 503: the same id, so a retry replays
 });
+
+// ADR 0046: the owner sets and manages the Lab-sources PIN in the browser. Every change goes out with owner step-up and the
+// data epoch the panel loaded; the PIN is cleared from the page once sent and Core never returns it.
+test('the owner sets, switches off, switches on and removes the phone approvals PIN', async ({ page }) => {
+  const headers = { 'X-Jarvis-Key': 'browser-test-only-key' };
+  const ownerKey = 'browser-test-only-owner-management-123456789';
+  const pinPath = '/api/lab/v1/source-pin';
+  const epoch = String((await (await page.request.get('/api/privacy/status', { headers })).json()).epoch);
+  // The desktop and mobile projects share one Core, so start with no PIN (404 when there is none).
+  await page.request.delete(pinPath, { headers: { ...headers, 'X-Jarvis-Owner-Key': ownerKey, 'X-Jarvis-Data-Epoch': epoch } });
+  expect((await (await page.request.get(pinPath, { headers })).json()).set).toBe(false);
+  // Without owner step-up Core refuses a change, so the shell's owner header is what makes the controls work.
+  expect((await page.request.post(pinPath, { headers: { ...headers, 'X-Jarvis-Data-Epoch': epoch }, data: { pin: '271828' } })).status()).toBe(403);
+
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill(headers['X-Jarvis-Key']);
+  await page.getByLabel('Owner key (optional)', { exact: true }).fill(ownerKey);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Lab sources', exact: true }).click();
+  const card = page.locator('[data-panel=sources] [data-pin]');
+  const state = card.locator('[data-pin-state]');
+  await expect(state).toHaveText('No PIN is set.');
+
+  const sent = [];
+  page.on('request', request => { if (new URL(request.url()).pathname.startsWith(pinPath) && request.method() !== 'GET') sent.push({ method: request.method(), path: new URL(request.url()).pathname, headers: request.headers(), body: request.postData() }); });
+  const input = card.getByLabel('New Lab sources PIN');
+
+  // A guessable PIN is refused by Core and nothing is set.
+  await input.fill('123456');
+  const refused = page.waitForResponse(response => new URL(response.url()).pathname === pinPath && response.request().method() === 'POST');
+  await card.getByRole('button', { name: 'Set PIN', exact: true }).click();
+  expect((await refused).status()).toBe(400);
+  await expect(input).toHaveValue('');
+  await expect(state).toHaveText('No PIN is set.');
+
+  await input.fill('271828');
+  await card.getByRole('button', { name: 'Set PIN', exact: true }).click();
+  await expect(state).toHaveText('A PIN is set. Phone approvals are on. Wrong guesses: 0.');
+  await expect(input).toHaveValue('');                                                                  // not kept on the page
+  await expect(card.getByRole('button', { name: 'Replace PIN', exact: true })).toBeVisible();
+  expect(sent[1].headers['x-jarvis-owner-key']).toBeTruthy();
+  expect(sent[1].headers['x-jarvis-data-epoch']).toBe(epoch);
+  expect(JSON.parse(sent[1].body)).toEqual({ pin: '271828' });
+  const status = await (await page.request.get(pinPath, { headers })).json();
+  expect(Object.keys(status).sort()).toEqual(['enabled', 'failures', 'gate', 'lockedUntil', 'set', 'setAt']);
+  expect(JSON.stringify(status)).not.toContain('271828');
+
+  await card.getByRole('button', { name: 'Turn phone approvals off', exact: true }).click();
+  await expect(state).toHaveText('A PIN is set. Phone approvals are off. Wrong guesses: 0.');
+  await expect(card.getByRole('button', { name: 'Replace PIN and turn phone approvals on', exact: true })).toBeVisible();
+  await card.getByRole('button', { name: 'Turn phone approvals on', exact: true }).click();
+  await expect(state).toHaveText('A PIN is set. Phone approvals are on. Wrong guesses: 0.');
+  await card.getByRole('button', { name: 'Remove PIN', exact: true }).click();
+  await expect(state).toHaveText('No PIN is set.');
+  await expect(card.getByRole('button', { name: 'Remove PIN', exact: true })).toHaveCount(0);
+  expect(sent.map(s => `${s.method} ${s.path.slice(pinPath.length)}`)).toEqual(['POST ', 'POST ', 'POST /disable', 'POST /reenable', 'DELETE ']);
+  expect(sent.every(s => s.headers['x-jarvis-owner-key'] && s.headers['x-jarvis-data-epoch'] === epoch)).toBe(true);
+  expect((await (await page.request.get(pinPath, { headers })).json()).set).toBe(false);
+});

@@ -11,6 +11,48 @@ export function initSources({ api, node, button, notice }) {
   const list = node('div', '', 'list'); card.append(list, button('Refresh sources', load));
   let generation = 0, loadedEpoch = null;
 
+  // ADR 0046: the PIN that will let the owner approve sources from the phone. It is set and managed here only; the shell adds
+  // owner step-up for every change, and each change carries the epoch this panel loaded. The PIN is sent once to set it and is
+  // never read back: Core returns only whether one is set, whether it is on, and the wrong-guess count.
+  const pinCard = node('div', '', 'card'); pinCard.dataset.pin = ''; panel.append(pinCard);
+  pinCard.append(node('h2', 'Phone approvals PIN'));
+  pinCard.append(node('p', 'A separate PIN for approving Lab sources from your phone, so the owner key never goes on the phone. Phone approvals are not built yet; setting a PIN now changes nothing on the phone.'));
+  const pinState = node('p', ''); pinState.dataset.pinState = ''; const pinActions = node('div', '', 'actions');
+  const pinForm = document.createElement('form'); pinForm.className = 'stack';
+  const pinWrap = node('label', 'New PIN (6 to 12 digits)'); const pinInput = document.createElement('input');
+  pinInput.type = 'password'; pinInput.inputMode = 'numeric'; pinInput.autocomplete = 'new-password'; pinInput.required = true;
+  pinInput.minLength = 6; pinInput.maxLength = 12; pinInput.pattern = '[0-9]{6,12}'; pinInput.setAttribute('aria-label', 'New Lab sources PIN');
+  pinWrap.append(pinInput); const pinSubmit = node('button', 'Set PIN'); pinForm.append(pinWrap, pinSubmit);
+  pinCard.append(pinState, pinActions, pinForm);
+
+  async function changePin(path, body, method, done) {
+    const token = generation;
+    try {
+      if (loadedEpoch === null) throw Error('Refresh the sources before changing the PIN.');
+      const status = await api(`/lab/v1/source-pin${path}`, body, method, false, { 'X-Jarvis-Data-Epoch': String(loadedEpoch) });
+      if (token !== generation) return;
+      renderPin(status); notice(done);
+    } catch (error) { if (token === generation) notice(error.message, true); }
+  }
+  pinForm.addEventListener('submit', async event => {
+    event.preventDefault(); pinSubmit.disabled = true;
+    const value = pinInput.value; pinInput.value = '';                          // the PIN leaves the page as soon as it is sent
+    try { await changePin('', { pin: value }, 'POST', 'Lab sources PIN set.'); } finally { pinSubmit.disabled = false; }
+  });
+
+  function renderPin(status) {
+    const locked = status.gate === 'Locked' && status.lockedUntil ? ` Locked until ${new Date(status.lockedUntil).toLocaleTimeString()}.` : '';
+    pinState.textContent = !status.set ? 'No PIN is set.'
+      : `A PIN is set. Phone approvals are ${status.enabled ? 'on' : 'off'}. Wrong guesses: ${status.failures}.${locked}`;
+    // Setting a new PIN always turns phone approvals on, so the button says so when they are off.
+    pinSubmit.textContent = !status.set ? 'Set PIN' : status.enabled ? 'Replace PIN' : 'Replace PIN and turn phone approvals on';
+    pinActions.replaceChildren();
+    if (!status.set) return;
+    if (status.enabled) pinActions.append(button('Turn phone approvals off', () => changePin('/disable', {}, 'POST', 'Phone approvals turned off.')));
+    else pinActions.append(button('Turn phone approvals on', () => changePin('/reenable', {}, 'POST', 'Phone approvals turned on.')));
+    pinActions.append(button('Remove PIN', () => changePin('', undefined, 'DELETE', 'Lab sources PIN removed.')));
+  }
+
   // SRC1: a change carries the data epoch of the list the owner was LOOKING AT (captured in load), never a fresh one, so a
   // click from a tab that predates an erasure is refused by Core instead of landing on re-seeded data. Returns true only when
   // the change was made and this panel is still current, so callers announce success only then.
@@ -113,10 +155,10 @@ export function initSources({ api, node, button, notice }) {
   async function load() {
     const token = generation;
     // The epoch is read with the list, and is the one every later change from this view carries.
-    const [status, sources] = await Promise.all([api('/privacy/status'), api('/lab/v1/sources')]);
+    const [status, sources, pin] = await Promise.all([api('/privacy/status'), api('/lab/v1/sources'), api('/lab/v1/source-pin')]);
     if (token !== generation) return;
-    loadedEpoch = status.epoch; render(sources);
+    loadedEpoch = status.epoch; render(sources); renderPin(pin);
   }
 
-  return { load, clear() { generation++; loadedEpoch = null; list.replaceChildren(); } };
+  return { load, clear() { generation++; loadedEpoch = null; list.replaceChildren(); pinInput.value = ''; pinState.textContent = ''; pinActions.replaceChildren(); } };
 }

@@ -28,6 +28,8 @@ public static class CorePolicies
     public const string LabDevice = "CoreLabDevice";
     // Fetching a Lab source page (ADR 0047): owner step-up, because it causes outbound network use and storage.
     public const string LabIngestionFetch = "CoreOwnerStepUp:" + Jarvis.Api.Ingestion.LabIngestionService.FetchScope;
+    // Setting, replacing, disabling, re-enabling or removing the Lab-sources PIN (ADR 0046): owner step-up in the browser only.
+    public const string LabSourcePinManage = "CoreOwnerStepUp:" + Jarvis.Orchestrator.Lab.LabSourcePin.ManageScope;
 }
 
 /// <summary>Turns the identity validated by ApiKeyMiddleware into the principal used by endpoint policies.</summary>
