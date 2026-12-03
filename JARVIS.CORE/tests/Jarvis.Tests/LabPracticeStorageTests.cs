@@ -117,6 +117,44 @@ public sealed class LabPracticeStorageTests
         AssertExport(await host.Services.GetRequiredService<IPrivacyReader>().ExportAsync(DateTimeOffset.UtcNow), ids);
     }
 
+    // LPST1: an owner action on a source rebuilds its record; the practice topic must survive it, as the version sequence does.
+    [Fact]
+    public async Task Owner_source_actions_keep_the_practice_topic()
+    {
+        using var host = new JarvisApiFactory();
+        var store = host.Services.GetRequiredService<ICoreTransaction>();
+        var service = new Jarvis.Orchestrator.Lab.LabSourceService(store, host.Services.GetRequiredService<IPrivacyStore>(), TimeProvider.System);
+        var owner = new Jarvis.Orchestrator.Lab.LabActor(true, null, null);
+        await service.ListAsync(owner);                                                                   // seeds the registry
+        await store.ExecuteAsync(async w =>
+        {
+            var source = (await w.ListLabSourcesAsync(Owner)).Single(x => x.Key == Book);
+            await w.SaveLabSourceAsync(source with { PracticeDomain = LearningDomain.ProductionDevOps });
+            return 0;
+        });
+        await service.ApplyAsync(owner, Book, new(Jarvis.Orchestrator.Lab.LabSourceAction.Approve, 1));
+        await service.ApplyAsync(owner, Book, new(Jarvis.Orchestrator.Lab.LabSourceAction.Pause, 2));
+        Assert.Equal(LearningDomain.ProductionDevOps, (await store.ExecuteAsync(async w => (await w.ListLabSourcesAsync(Owner)).Single(x => x.Key == Book))).PracticeDomain);
+    }
+
+    // LPST-L1: the in-memory store refuses a duplicate prompt hash or publish request on insert too, as the database does.
+    [Fact]
+    public async Task An_insert_with_a_taken_prompt_hash_or_publish_request_is_refused()
+    {
+        using var host = new JarvisApiFactory();
+        var store = host.Services.GetRequiredService<ICoreTransaction>();
+        var request = Guid.NewGuid();
+        await store.ExecuteAsync(async w =>
+        {
+            await w.AddLabDerivedItemAsync(LabDerivationStorageTests.Item(Guid.NewGuid(), Guid.NewGuid()) with { PromptHash = HashA, PublishRequestId = request });
+            return 0;
+        });
+        await Assert.ThrowsAnyAsync<Exception>(() => store.ExecuteAsync(async w =>
+            { await w.AddLabDerivedItemAsync(LabDerivationStorageTests.Item(Guid.NewGuid(), Guid.NewGuid()) with { PromptHash = HashA }); return 0; }));
+        await Assert.ThrowsAnyAsync<Exception>(() => store.ExecuteAsync(async w =>
+            { await w.AddLabDerivedItemAsync(LabDerivationStorageTests.Item(Guid.NewGuid(), Guid.NewGuid()) with { PublishRequestId = request }); return 0; }));
+    }
+
     [Fact]
     public void New_statuses_are_appended_and_the_limit_is_the_owners()
     {
