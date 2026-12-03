@@ -16,7 +16,7 @@ public static class LabDerivationPrompt
     public static IReadOnlyList<string> Instruction { get; } = Array.AsReadOnly(new[]
     {
         "Write one short lesson and one original practice question from the page in the block below.",
-        "The lesson has a title and three to six key points in your own words, each with a supporting quote copied exactly from the page, with the same wording and punctuation, of at least three words and at most 200 characters.",
+        "The lesson has a title and three to six key points in your own words, each with a supporting quote copied exactly from the page, with the same wording and punctuation, of at least 20 characters and three words, and at most 200 characters.",
         "Never copy twelve or more consecutive words from the page outside the supporting quotes.",
         "The question has a prompt, a reference outline of a good answer, and exactly two follow-up questions, all in your own words.",
         "Use plain text only: no markup, no code fences and no tags.",
