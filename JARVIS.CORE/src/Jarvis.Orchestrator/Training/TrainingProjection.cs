@@ -59,6 +59,7 @@ public static class TrainingProjection
         IEnumerable<TrainingReviewInput> reviews, IEnumerable<TrainingAttempt> attempts)
     {
         Guard.Require(baseline.Id == questionId, 409, "Projection baseline belongs to another question.");
+        attempts = attempts.Where(a => a.Practice is null);   // PF-04: a practice turn never feeds a card
         var current = baseline;
         var events = new List<(DateTimeOffset At, long Order, Guid Identity, ReviewRating? Rating, TrainingAssessment? Assessment)>();
         var selected = reviews.Where(r => r.Event is null || r.Event.LearningItemId == questionId && !includedReviews.Contains(r.RequestId)).ToArray();
@@ -85,9 +86,12 @@ public static class TrainingProjection
 
     public static TrainingAttemptSummary Summary(TrainingAttempt attempt) => new(attempt.Id, attempt.SessionId,
         attempt.QuestionId, attempt.Revision, attempt.Skipped, attempt.SubmittedAt,
-        attempt.CanonicalAssessment?.ContentScore, attempt.CanonicalAssessment?.Source ?? "unassessed", Origin(attempt.QuestionId));
+        attempt.CanonicalAssessment?.ContentScore, attempt.CanonicalAssessment?.Source ?? "unassessed", Origin(attempt));
     // Trusted origin: only the authored submit path (QuestionBank-enforced) and the generated-practice path write attempts, so
     // a question outside the authored bank is AI-generated and its reference unverified. Null means authored.
     public const string GeneratedOrigin = "ai-generated-unverified";
     public static string? Origin(Guid questionId) => QuestionBank.All.Any(q => q.Id == questionId) ? null : GeneratedOrigin;
+    // PF-04: a language practice turn is authored content outside the bank. It has its own label and is never called AI-generated.
+    public const string LanguagePracticeOrigin = "language-practice";
+    public static string? Origin(TrainingAttempt attempt) => attempt.Practice is not null ? LanguagePracticeOrigin : Origin(attempt.QuestionId);
 }

@@ -65,6 +65,8 @@ public sealed class AiCoach(ITextReasoningProvider reasoning, IRuntimeStore stor
         Guard.Require(request.AllowCloudProcessing && request.RequestId != Guid.Empty, 400, "A request ID and explicit cloud consent are required.");
         var attempt = await store.ReadAsync(s => s.TrainingAttempts.GetValueOrDefault(id), ct);
         Guard.Require(attempt is not null && attempt.DeletedAt is null && !attempt.Skipped, 404, "Training answer not found.");
+        // PF-04: a practice turn is never assessed. Refused first, before the generated-question check and any provider work.
+        Guard.Require(attempt.Practice is null, 409, Jarvis.Orchestrator.Training.PracticeTurns.NotAssessed, Jarvis.Orchestrator.Training.PracticeTurns.Code);
         if (attempt.CanonicalAssessmentId == request.RequestId && attempt.CanonicalAssessment?.Source.StartsWith("ai:", StringComparison.Ordinal) == true)
         {
             Guard.Require(attempt.TextRevision == request.TextRevision && attempt.Revision == request.ExpectedRevision + 1 && attempt.CanonicalAssessment.TimeZone == request.TimeZone,

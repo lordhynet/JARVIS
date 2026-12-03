@@ -40,6 +40,9 @@ public static class TrainingCorrection
             return new(current, null); // matching replay returns CURRENT state, not an old response snapshot
         }
         Guard.Require(current is not null && current.DeletedAt is null, 404, "Training attempt not found.");
+        // PF-04: a practice turn is a captured transcript and has no baseline. Refused here, so both stores refuse before any
+        // baseline or projection read.
+        Guard.Require(current.Practice is null, 409, PracticeTurns.NotCorrected, PracticeTurns.Code);
         Guard.Require(request.ExpectedRevision > 0 && current.Revision == request.ExpectedRevision, 409, "Training attempt changed. Reload before editing.");
         Guard.Require(!current.Skipped && current.Answers.Count < 5, 409, "Skipped answers cannot be corrected, and answer history is limited to five versions.");
         var updated = current with { Revision = checked(current.Revision + 1), CanonicalAssessmentId = null,

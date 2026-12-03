@@ -57,11 +57,18 @@ public sealed class VoicePracticeService(IRuntimeReader runtime, ISessionReader 
         // A repeated capture is replayed only when its receipt says so (same answer, not purged, not removed), read in one snapshot.
         // The capture is found by its own ID, as before: a replay doesn't need it to still be the latest thing said.
         var captured = session.Messages?.LastOrDefault(m => m.Role == ChatRoles.User && m.RequestId == utteranceId)?.Text;
-        var previous = await runtime.ReadAsync(s => s.TrainingAttempts.TryGetValue(id, out var saved) ? CapturedAnswerReplay.Require(s, id, saved, captured) : null, ct);
+        // PF-04: a language practice turn is never returned through this path, which has no Forge fences.
+        var previous = await runtime.ReadAsync(s =>
+        {
+            if (!s.TrainingAttempts.TryGetValue(id, out var saved)) return null;
+            Guard.Require(saved.Practice is null, 409, PracticeTurns.NotOrdinary, PracticeTurns.Code);
+            return CapturedAnswerReplay.Require(s, id, saved, captured);
+        }, ct);
         if (previous is not null) return await Result(previous, ct);
         var source = Utterance(session, utteranceId);
         var drill = await Active(sessionId, ct);
         Guard.Require(drill is not null, 409, "Start a practice question before saving an answer.");
+        Guard.Require(drill.Language is null, 409, PracticeTurns.NotOrdinary, PracticeTurns.Code);
         Guard.Require(!GeneratedDrillFlow.AwaitingQuestion(drill), 409, "No practice question has been asked yet. Ask the question before saving an answer.");
         Guard.Require(drill.Id != Operation("start", sessionId, utteranceId) && source.At >= drill.CreatedAt,
             409, "The practice-start instruction is not an answer. Ask the question and wait for the user.");

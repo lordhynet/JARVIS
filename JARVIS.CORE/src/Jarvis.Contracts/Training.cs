@@ -19,7 +19,27 @@ public sealed record TrainingDrill(Guid Id, Guid SessionId, TrainingMode Mode, G
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] GeneratedDrillState? Generated = null,
     // Present only for a drill created by consuming an explicit Forge practice request: content-free programme identity, fixed at
     // creation (VC2). Every other drill keeps exactly its existing shape.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] TrainingDrillForge? Forge = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] TrainingDrillForge? Forge = null,
+    // Present only for a language practice drill (PF-04): the locale and the content versions it was started under. Every other
+    // drill keeps exactly its existing shape.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] TrainingDrillLanguage? Language = null);
+
+// The language a practice drill is in, and the versions of the authored catalogue and profiles it was started under.
+public sealed record TrainingDrillLanguage(string Locale, string CatalogueVersion, string ProfilesVersion);
+
+// Marks a saved attempt as a language practice turn (PF-04). It is "practised", never scored: no assessment, no learning card
+// and no review schedule ever comes from it, and it is left out of interview statistics. Omitted from JSON when null, so every
+// other attempt keeps exactly its existing shape.
+public sealed record PracticeTurnRecord(string Kind, string Locale, string ItemKey, int ItemVersion, string CatalogueVersion,
+    string ProfilesVersion, string Outcome, Guid CaptureId)
+{
+    public const string Language = "language", PracticeOnly = "practice_only";
+    // Structure only. Whether the locale, item and versions exist in the current code is never checked here: stored rows must
+    // always load, whatever a later release does to the catalogue.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool WellFormed => Kind == Language && Outcome == PracticeOnly && !string.IsNullOrWhiteSpace(Locale) && !string.IsNullOrWhiteSpace(ItemKey) &&
+        ItemVersion > 0 && !string.IsNullOrWhiteSpace(CatalogueVersion) && !string.IsNullOrWhiteSpace(ProfilesVersion) && CaptureId != Guid.Empty;
+}
 
 // EndedReason: set when a Forge write found the drill no longer continuable (wrong window or changed binding) and ended it.
 public sealed record TrainingDrillForge(Guid ProgrammeId, string OwnerScope, int ConfigurationVersion,
@@ -50,7 +70,8 @@ public sealed record TrainingAssessment(Guid Id, int Version, int TextRevision, 
 public sealed record TrainingAttempt(Guid Id, Guid SessionId, Guid QuestionId, int QuestionVersion, TrainingMode Mode,
     long Sequence, int Revision, bool Skipped, DateTimeOffset SubmittedAt,
     IReadOnlyList<TrainingAnswerVersion> Answers, IReadOnlyList<TrainingAssessment> Assessments,
-    Guid? CanonicalAssessmentId = null, DateTimeOffset? DeletedAt = null, Guid? DrillId = null, int? StepIndex = null)
+    Guid? CanonicalAssessmentId = null, DateTimeOffset? DeletedAt = null, Guid? DrillId = null, int? StepIndex = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PracticeTurnRecord? Practice = null)
 {
     public string CurrentAnswer => Answers.LastOrDefault()?.Text ?? "";
     public int TextRevision => Answers.LastOrDefault()?.Revision ?? 0;

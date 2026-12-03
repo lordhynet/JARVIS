@@ -26,7 +26,7 @@ public static class PracticeOutlines
     // non-skipped answer within the window. Fixed authored questions therefore never block new coverage forever.
     public static bool AuthoredExhausted(IEnumerable<TrainingAttempt> attempts, LearningDomain topic, DateTimeOffset now, TimeSpan window)
     {
-        var recent = attempts.Where(a => a.DeletedAt is null && !a.Skipped && a.SubmittedAt >= now - window).Select(a => a.QuestionId).ToHashSet();
+        var recent = attempts.Where(a => a.Practice is null && a.DeletedAt is null && !a.Skipped && a.SubmittedAt >= now - window).Select(a => a.QuestionId).ToHashSet();
         return QuestionBank.All.Where(q => q.Domain == topic).All(q => recent.Contains(q.Id));
     }
 
