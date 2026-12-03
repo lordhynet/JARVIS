@@ -53,6 +53,11 @@ public sealed class DeviceAuthorizationTests
     [InlineData("POST", "/api/lab/v1/sources")]
     [InlineData("POST", "/api/lab/v1/sources/google-sre-book/actions")]
     [InlineData("POST", "/api/lab/v1/sources/google-sre-book/fetch")]
+    [InlineData("GET", "/api/lab/v1/source-pin")]                                 // ADR 0046: the phone never manages the PIN
+    [InlineData("POST", "/api/lab/v1/source-pin")]
+    [InlineData("POST", "/api/lab/v1/source-pin/disable")]
+    [InlineData("POST", "/api/lab/v1/source-pin/reenable")]
+    [InlineData("DELETE", "/api/lab/v1/source-pin")]
     public async Task Companion_is_denied_every_non_companion_surface(string method, string path)
     {
         using var host = new JarvisApiFactory(); var issued = await Enrol(host);

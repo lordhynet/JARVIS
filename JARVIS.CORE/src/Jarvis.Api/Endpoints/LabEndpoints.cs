@@ -68,7 +68,25 @@ public static class LabEndpoints
                 return ingestion.FetchAsync(Actor(context), request.RequestId, key, request.Url ?? "", ct);
             })
             .WithTags("Engineering Lab sources").RequireAuthorization(CorePolicies.LabIngestionFetch);
+
+        // The Lab-sources PIN (ADR 0046, option C), managed by the owner in the browser only. Reading the status needs the owner;
+        // every change needs owner step-up with its own scope and the data epoch. The PIN is only ever sent to set it; no route
+        // returns it, its hash or its salt. Checking a PIN from the phone is not here.
+        app.MapGet(SourcePin, (HttpContext context, LabSourcePinService pins, CancellationToken ct) => pins.StatusAsync(Actor(context), ct))
+            .WithTags("Engineering Lab sources").RequireAuthorization(CorePolicies.Owner);
+        var pin = app.MapGroup(SourcePin).WithTags("Engineering Lab sources").RequireAuthorization(CorePolicies.LabSourcePinManage);
+        pin.MapPost("", (SetLabSourcePinRequest request, HttpContext context, LabSourcePinService pins, CancellationToken ct) =>
+        { RequireEpoch(context); return pins.SetAsync(Actor(context), request.Pin, ct); });
+        pin.MapPost("/disable", (HttpContext context, LabSourcePinService pins, CancellationToken ct) =>
+        { RequireEpoch(context); return pins.DisableAsync(Actor(context), ct); });
+        pin.MapPost("/reenable", (HttpContext context, LabSourcePinService pins, CancellationToken ct) =>
+        { RequireEpoch(context); return pins.ReenableAsync(Actor(context), ct); });
+        pin.MapDelete("", (HttpContext context, LabSourcePinService pins, CancellationToken ct) =>
+        { RequireEpoch(context); return pins.RemoveAsync(Actor(context), ct); });
     }
+
+    public const string SourcePin = Prefix + "/source-pin";
+    public sealed record SetLabSourcePinRequest(string? Pin);
 
     // ENDPT1: wire shapes with nullable text, so an omitted or null field becomes a clear 400 here rather than a crash deeper in.
 

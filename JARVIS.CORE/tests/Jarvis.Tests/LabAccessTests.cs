@@ -200,15 +200,23 @@ public sealed class LabAccessTests
         // Every Lab route needs the LabDevice policy, or the stricter owner-only policy (ADR 0045's source registry controls: the
         // owner satisfies LabDevice too, while a Lab device grant never satisfies CoreOwner).
         Assert.All(lab, e => Assert.Contains(e.Metadata.GetOrderedMetadata<IAuthorizeData>(),
-            a => a.Policy == CorePolicies.LabDevice || a.Policy == CorePolicies.Owner || a.Policy == CorePolicies.LabIngestionFetch));
+            a => a.Policy == CorePolicies.LabDevice || a.Policy == CorePolicies.Owner || a.Policy == CorePolicies.LabIngestionFetch ||
+                a.Policy == CorePolicies.LabSourcePinManage));
         var sources = lab.Where(e => e.RoutePattern.RawText!.StartsWith(LabEndpoints.Prefix + "/sources", StringComparison.OrdinalIgnoreCase)).ToArray();
         Assert.Equal(4, sources.Length);
         // ADR 0047: the one route that causes outbound network use needs owner step-up, exactly; the registry routes stay owner-only.
         var fetch = Assert.Single(sources, e => e.RoutePattern.RawText!.EndsWith("/fetch", StringComparison.Ordinal));
         Assert.Equal([CorePolicies.LabIngestionFetch], fetch.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy));
         Assert.All(sources.Except([fetch]), e => Assert.Equal([CorePolicies.Owner], e.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy)));
-        // Outside the source registry, nothing in the Lab is owner-only by this exception.
-        Assert.All(lab.Except(sources), e => Assert.Contains(e.Metadata.GetOrderedMetadata<IAuthorizeData>(), a => a.Policy == CorePolicies.LabDevice));
+        // ADR 0046: the Lab-sources PIN is managed by the owner only. Reading its status needs the owner; all four changes need
+        // owner step-up with the PIN scope, exactly. A Lab device grant satisfies neither, so the phone can never manage the PIN.
+        var pin = lab.Where(e => e.RoutePattern.RawText!.StartsWith(LabEndpoints.SourcePin, StringComparison.OrdinalIgnoreCase)).ToArray();
+        Assert.Equal(5, pin.Length);
+        var status = Assert.Single(pin, e => e.Metadata.GetMetadata<Microsoft.AspNetCore.Routing.HttpMethodMetadata>()!.HttpMethods.Contains("GET"));
+        Assert.Equal([CorePolicies.Owner], status.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy));
+        Assert.All(pin.Except([status]), e => Assert.Equal([CorePolicies.LabSourcePinManage], e.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy)));
+        // Outside the source registry and the PIN, nothing in the Lab is owner-only by this exception.
+        Assert.All(lab.Except(sources).Except(pin), e => Assert.Contains(e.Metadata.GetOrderedMetadata<IAuthorizeData>(), a => a.Policy == CorePolicies.LabDevice));
         Assert.DoesNotContain(endpoints, e => e.RoutePattern.RawText is { } raw &&
             (raw.Contains("pilot", StringComparison.OrdinalIgnoreCase) || raw.Contains("student", StringComparison.OrdinalIgnoreCase) ||
              raw.Contains("cohort", StringComparison.OrdinalIgnoreCase)));
