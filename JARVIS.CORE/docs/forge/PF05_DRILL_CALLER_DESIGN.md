@@ -57,7 +57,7 @@ Slices 3 (languages) and 4 (Forge attribution) are **blocked** until a revised d
   - **P3:** a Core-owned capture envelope with an atomic source/privacy/programme fence immediately before persistence.
   - **P4:** practice minutes stay unknown until a reviewed per-capture measurement exists.
 
-#61 is **held** until it is revised to this realtime/canonical flow.
+#61 was revised on 3 December 2026 to answer P1 to P4, and the S3 revision at the end of this document builds on it. Both still need design review.
 
 ## Proposed resolution of S1 and S2 (design only; for review)
 Grounded in current source: `RealtimeVoiceSession.ReserveWindowAsync` (one reservation per window, made before the window's provider work), the existing successor renewal (`window_renewing`, prepared in the background and dispatched only after handoff), `UsageBudget.ReserveCoreAsync` (the Forge sub-cap is checked under the same lock as the global ceiling; unsettled charges count at their maximum), and `ForgeProgramme(Id, OwnerScope, Revision, ConfigurationVersion, …, Paused, DeletedAt)`.
@@ -393,3 +393,71 @@ This replaces R4's "increments … whenever the effective `Forge:Enabled` value 
   - committed cleanup plus refusal persists the removal;
   - a fresh explicit request after the new snapshot passes normal admission;
   - with no reload, an uninterrupted request consumes once.
+
+## S3 revision: languages as topics (3 December 2026; design only; for review)
+This answers gate S3. It depends on the revised persistence design in PR #61 (`PF04_DRILL_PERSISTENCE_DESIGN.md`) and must not be built before that is approved. **Nothing here is built, and language practice stays switched off and unactivated.** Source facts were checked against `development` at `a56f238`.
+
+### Scope
+- **French only.** `ForgeDrillCatalog` holds ten authored `fr-FR` items and nothing else. Spanish and English have profiles but no content, so they aren't offered.
+- Speaking practice in the existing realtime voice session. No new session type, provider call or transport.
+
+### Canonical mapping
+- **A language is not a `LearningDomain` and not a `QuestionBank` topic.** `LearningDomain.French` exists, but `TrainingDrillService.Topics` is built from the bank and doesn't include it. Language practice doesn't use that value and creates no card under it.
+- **The topic is a locale.** `ForgeLanguageProfiles` is the single authority for which locales exist. A locale can be practised only if it's a starter profile **and** the catalogue has items for it.
+- **The item is a catalogue item.** Its id is derived from the locale and the item key (`ForgeLanguageProfiles.ReviewItemId`), so it never collides with a bank question or a generated question.
+- **The programme is Forge, division VOICE** (`forge.voice`). Language practice is Forge-attributed practice and inherits the caller design above: one active programme, the pending start, the frozen attribution and the continuity rules.
+
+### Start
+- `core_practice_start` gains one optional argument, `language`, whose allowed values are exactly the practisable locales (today `fr-FR`). It's accepted only together with `forge: true`, and never together with `topic`.
+- Refused before anything is written when:
+  - the operator switch `Forge:LanguagePractice:Enabled` is off (the default);
+  - the Forge fences in the caller design refuse (availability, programme currency, attribution, continuity);
+  - the locale isn't practisable.
+- The drill is an ordinary `TrainingDrill` with an existing mode. It gains one optional property, omitted when null: `Language`, holding the locale and the catalogue and profiles versions. Its steps are catalogue items, each pinned by id and version.
+- **Item choice is deterministic and has no schedule:** the items of that locale ordered by how many saved practice turns each has, then by key. No due dates and no review cards.
+
+### During the drill
+- The tool result gives the voice the item's instruction, in the item's instruction language.
+- After a captured answer, the tool result gives the voice the item's authored model answer and hints. The voice may say them. It's told not to score the answer, not to judge the accent, and not to invent other corrections.
+- The answer is saved by the language branch of the Forge drill write, as PR #61 describes: derived in Core from the capture, behind the Forge fences, as a practice-marked attempt.
+- A capture with no text isn't saved, and the voice asks again.
+
+### Versions
+- Each drill and each saved turn records the locale, the item key and version, the catalogue version and the profiles version.
+- A later catalogue version never changes a saved turn. A drill in progress keeps the items and versions it started with.
+
+### Quality evidence
+- **There is none, and the design doesn't pretend otherwise.** A realtime transcript is the provider's text for what was said. It isn't evidence of pronunciation, fluency or correctness.
+- Every saved turn has the outcome `practice_only`. No score, no pass or fail, and no assessment is stored. `ForgeTurnQuality` already reports pronunciation as not assessable, and nothing here changes that.
+- What the voice says about an answer is conversation. It isn't stored as an assessment.
+
+### Accents
+- The captured text is stored exactly as captured, including accented characters. It isn't normalised, transliterated or corrected.
+- A profile's accepted regions are passed to the voice as variants that aren't errors.
+- **Open question for the reviewer:** whether the realtime session's transcription language hint should be set from the profile for the length of the drill. I haven't examined what changing it mid-session does, so this design doesn't change it.
+
+### No baseline, no review schedule, no interview statistics
+These follow from the rules table in PR #61: a practice turn creates no card, baseline or review; it's excluded from every projection, the dashboard, weak domains, practice days and the coaching summary; and it can't be assessed or corrected.
+
+### Cost
+- No new paid path. The turn happens inside a realtime window that the Forge attribution rules above have already admitted and reserved. No cap is raised.
+
+### Not in this slice
+- Spanish and English content.
+- Scoring, pronunciation assessment and review scheduling.
+- A way for the owner to choose the correction timing. Every profile uses its default.
+- Turning the switch on, and activating French. Both are the owner's.
+
+### Tests required before the language slice is built
+- `language` is refused without `forge: true`, with `topic`, for a locale with no content, and with the switch off, each with nothing written.
+- Each Forge fence refuses a language start and a language answer, with nothing written.
+- A drill's steps are catalogue items of that locale only, pinned by version, in the deterministic order.
+- The tool results contain the authored instruction, model answer and hints, and nothing generated.
+- A saved turn has the recorded versions and the captured text unchanged, including accented characters.
+- An empty capture saves nothing.
+- Every test listed in PR #61.
+- Technical practice (`topic`) behaves exactly as before, with and without the switch.
+
+### Questions for the owner (when the design is approved)
+1. Turn French speaking practice on, under the VOICE division?
+2. Ten French items is a very small set. Should more be written before it's turned on?
