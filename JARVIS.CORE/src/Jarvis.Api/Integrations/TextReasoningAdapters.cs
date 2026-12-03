@@ -31,7 +31,7 @@ public sealed class OpenAiResponsesAdapter(ManagedAi ai) : ITextReasoningAdapter
             TextCapability.JsonReasoning => new { model, store = false, max_output_tokens, instructions, input, text = new { format = new { type = "json_object" } } },
             _ => (object)new { model, store = false, max_output_tokens, instructions, input }
         };
-        var result = await ai.TextAsync(task.OperationId, task.ScopeId, task.Profile, payload, task.Lane, ct, rates, preReserved: true);
+        var result = await ai.TextAsync(task.OperationId, task.ScopeId, task.Profile, payload, task.Lane, ct, rates, preReserved: true, cacheResult: !task.DoNotCacheResult);
         var text = ManagedAi.Output(result); var citations = new List<GroundingCitation>();
         if (task.Capability == TextCapability.GroundedPublicSearch) {
             foreach (var item in result.GetProperty("output").EnumerateArray()) if (item.TryGetProperty("content", out var contents))
@@ -110,7 +110,8 @@ public sealed class AnthropicMessagesAdapter(IHttpClientFactory clients, IRuntim
             Guard.Require(!settled.ReconciliationRequired, 502, "Provider exceeded its reservation; reconcile before further paid work.");
             var raw = result.GetRawText(); Guard.Require(Encoding.UTF8.GetByteCount(raw) <= 500000, 502, "Provider response exceeded its storage bound.");
             await RequireLegacyLive(task, ct);
-            await store.UpdateAsync(s => {
+            if (task.DoNotCacheResult) await store.ReadAsync(s => { ManagedAi.RequireSourceCurrent(s, task.ScopeId); return true; }, ct);
+            else await store.UpdateAsync(s => {
                 ManagedAi.RequireSourceCurrent(s, task.ScopeId);
                 s.ProviderResults[task.OperationId] = new(task.OperationId, task.ScopeId, fingerprint, raw, clock.GetUtcNow()); return true;
             }, ct);

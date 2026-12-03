@@ -256,12 +256,17 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
             Guard.Require(row is not null && item.Revision == row.Revision + 1, 409, "That lesson changed at the same time. Reload it.");
             row!.Apply(item);
         }
-        public async Task<int> WithdrawLabDerivedItemsAsync(string ownerScope, string sourceKey, DateTimeOffset at)
+        public async Task<LabSourceVersionRecord?> ReadLabSourceVersionTextAsync(string ownerScope, string sourceKey, int sequence) =>
+            (db.LabSourceVersions.Local.SingleOrDefault(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey && x.Sequence == sequence) ??
+                await db.LabSourceVersions.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey && x.Sequence == sequence, ct))?.Contract();
+        public async Task<int> WithdrawLabDerivedItemsAsync(string ownerScope, string sourceKey, DateTimeOffset at, int? versionSequence = null)
         {
             const int withdrawn = (int)LabDerivedItemStatus.Withdrawn;
-            var rows = await db.LabDerivedItems.Where(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey && x.Status != withdrawn).ToListAsync(ct);
+            var rows = await db.LabDerivedItems.Where(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey && x.Status != withdrawn &&
+                (versionSequence == null || x.VersionSequence == versionSequence)).ToListAsync(ct);
             // The SQL filter sees committed values only, so tracked rows already withdrawn in this transaction are filtered again here.
-            rows = rows.Concat(db.LabDerivedItems.Local.Where(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey)).Distinct()
+            rows = rows.Concat(db.LabDerivedItems.Local.Where(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey &&
+                (versionSequence == null || x.VersionSequence == versionSequence))).Distinct()
                 .Where(x => x.Status != withdrawn).ToList();
             foreach (var row in rows) row.Withdraw(at);
             return rows.Count;

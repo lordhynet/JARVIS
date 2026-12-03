@@ -257,6 +257,8 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
             await writes.AddLabSourceChangeAsync(new(OwnerScope, key, sequence++, command.Action.ToString(), (int)entry.State, (int)result.State, revision, now, origin));
             // ADR 0047: excluding a source deletes its stored page text (hashes and metadata stay as tombstones).
             if (command.Action == LabSourceAction.Exclude) await writes.PurgeLabSourceTextAsync(OwnerScope, key, now);
+            // ADR 0048 (owner answer 3): excluding a source also withdraws its lessons and deletes their text.
+            if (command.Action == LabSourceAction.Exclude) await writes.WithdrawLabDerivedItemsAsync(OwnerScope, key, now);
             await writes.SaveLabSourceAsync(Record(result, revision, sequence, record.CreatedAt, now, record.NextVersionSequence));   // VERSTORE1: owner actions keep the version sequence
             return View(result, revision);
         }, ct);

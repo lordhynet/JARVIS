@@ -57,6 +57,7 @@ public static class CqrsRegistration
         services.AddSingleton<Jarvis.Api.Ingestion.HostPoliteness>();
         services.AddSingleton<Jarvis.Api.Ingestion.IngestionPipeline>();
         services.AddSingleton<Jarvis.Api.Ingestion.LabIngestionService>();
+        services.AddSingleton<Jarvis.Api.Ingestion.LabDerivationService>();
         services.AddSingleton<Jarvis.Orchestrator.Forge.VoiceWindowReservation>();
         services.AddSingleton<Jarvis.Orchestrator.Cqrs.Forge.ForgeCommands>();
         services.AddSingleton<Jarvis.Orchestrator.Cqrs.Forge.ForgeQueries>();
