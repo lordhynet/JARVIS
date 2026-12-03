@@ -31,6 +31,11 @@ public sealed class LabSourceTopicTests
         Assert.Equal((SourceState.Approved, 3L, LearningDomain.ProductionDevOps, true), (set.State, set.Revision, set.PracticeDomain!.Value, set.MayFetch));
         Assert.Equal(LearningDomain.ProductionDevOps, (await service.ListAsync(Owner)).Single(x => x.Key == Book).PracticeDomain);
 
+        // LTOP-L1: the same topic again is refused and writes nothing.
+        var same = await Assert.ThrowsAsync<DomainException>(() =>
+            service.ApplyAsync(Owner, Book, new(LabSourceAction.SetPracticeTopic, 3, PracticeDomain: LearningDomain.ProductionDevOps)));
+        Assert.Equal((409, "Nothing would change."), (same.StatusCode, same.Message));
+        Assert.Equal(3L, (await service.ListAsync(Owner)).Single(x => x.Key == Book).Revision);
         // Changing it again, then other actions, keep the latest topic.
         await service.ApplyAsync(Owner, Book, new(LabSourceAction.SetPracticeTopic, 3, PracticeDomain: LearningDomain.SystemDesign));
         var paused = await service.ApplyAsync(Owner, Book, new(LabSourceAction.Pause, 4));

@@ -257,6 +257,8 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
                 // approved); an excluded source is refused, like a change to its requested operations.
                 LabSourceAction.SetPracticeTopic => entry.State == SourceState.Excluded
                     ? SourceDecision.Refuse("An excluded source can't be given a practice topic.")
+                    // LTOP-L1: as for SetRequested (ACT2), setting the topic it already has changes nothing and writes nothing.
+                    : command.PracticeDomain == record.PracticeDomain ? SourceDecision.Refuse("Nothing would change.")
                     : new SourceDecision(entry, null),
                 _ => SourceDecision.Refuse("Unknown action."),
             };
