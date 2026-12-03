@@ -61,9 +61,25 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
     public async Task<LabSourceVersionsView> VersionsAsync(LabActor actor, string key, CancellationToken ct = default)
     {
         RequireOwner(actor);
+        return await VersionsCoreAsync(key, authority: null, ct);
+    }
+
+    /// <summary>
+    /// The same list for a granted Lab device (ADR 0047: stored versions on the phone). Read-only and manifests only; the device's
+    /// current credential, Lab grant and unlocked report are re-checked inside the transaction. No PIN is needed to read.
+    /// </summary>
+    public async Task<LabSourceVersionsView> VersionsForDeviceAsync(LabActor actor, string key, CancellationToken ct = default)
+    {
+        Guard.Require(lab is not null && actor is { Owner: false, DeviceId.Length: > 0 }, 403, "Lab access is not granted to this device.");
+        return await VersionsCoreAsync(key, writes => lab!.RequireAuthorityAsync(writes, actor), ct);
+    }
+
+    private async Task<LabSourceVersionsView> VersionsCoreAsync(string key, Func<ICoreTransactionWrites, Task>? authority, CancellationToken ct)
+    {
         Guard.Require(!Erased(await privacy.StatusAsync(ct)), 404, "There's no source with that key.");
         return await transaction.ExecuteAsync(async writes =>
         {
+            if (authority is not null) await authority(writes);
             Guard.Require((await writes.ListLabSourcesAsync(OwnerScope)).Any(x => x.Key == key), 404, "There's no source with that key.");
             var newest = await writes.ListLabSourceVersionsAsync(OwnerScope, key, MaximumVersionsListed);
             return new LabSourceVersionsView(key, await writes.CountLabSourceVersionsAsync(OwnerScope, key), newest.Select(v => new LabSourceVersionView(

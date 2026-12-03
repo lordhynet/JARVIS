@@ -167,4 +167,40 @@ public sealed class LabPhoneSourceRouteTests
         Assert.Equal(HttpStatusCode.Unauthorized, (await stranger.GetAsync(Phone)).StatusCode);
         Assert.Equal((SourceState.Proposed, 1L), ((await lab.Source()).State, (await lab.Source()).Revision));
     }
+
+    // ADR 0047 on the phone: a granted device sees what has been stored for a source, without the page text and without a PIN.
+    [Fact]
+    public async Task The_phone_lists_the_stored_pages_of_a_source_without_their_text()
+    {
+        using var host = new JarvisApiFactory(); using var lab = await Build(host, setPin: false);
+        var path = $"{Phone}/{Book}/versions";
+        var empty = (await lab.Device.GetFromJsonAsync<LabSourceVersionsView>(path, LifeScenarioTests.Json))!;
+        Assert.Equal((Book, 0, 0), (empty.Key, empty.Total, empty.Newest.Count));
+
+        await host.Services.GetRequiredService<ICoreTransaction>().ExecuteAsync(async w =>
+        {
+            await w.AddLabSourceVersionAsync(LabSourceVersionStorageTests.Version(1));
+            await w.AddLabSourceVersionAsync(LabSourceVersionStorageTests.Version(2, urlHash: "u2", status: LabSourceVersionStatus.Quarantined));
+            return 0;
+        });
+        using var response = await lab.Device.GetAsync(path);
+        var body = await response.Content.ReadAsStringAsync();
+        var view = System.Text.Json.JsonSerializer.Deserialize<LabSourceVersionsView>(body, LifeScenarioTests.Json)!;
+        Assert.Equal((HttpStatusCode.OK, 2), (response.StatusCode, view.Total));
+        Assert.Equal([(2, LabSourceVersionStatus.Quarantined), (1, LabSourceVersionStatus.Stored)], view.Newest.Select(x => (x.Sequence, x.Status)));
+        Assert.Equal(("Postmortem Culture", "CC BY-NC-ND 4.0"), (view.Newest[1].Title, view.Newest[1].Licence));
+        Assert.DoesNotContain("Blameless", body); Assert.DoesNotContain("\"text\"", body, StringComparison.OrdinalIgnoreCase);
+        // The same list as the owner sees.
+        var owner = (await lab.Owner.GetFromJsonAsync<LabSourceVersionsView>($"{LabEndpoints.Prefix}/sources/{Book}/versions", LifeScenarioTests.Json))!;
+        Assert.Equal(owner.Newest.Select(x => (x.Sequence, x.ContentHash)), view.Newest.Select(x => (x.Sequence, x.ContentHash)));
+
+        using var unknown = await lab.Device.GetAsync($"{Phone}/no-such-source/versions");
+        Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
+        // The owner's key isn't a device, and a revoked grant ends the phone's access.
+        using var asOwner = await lab.Owner.GetAsync(path);
+        Assert.Equal(HttpStatusCode.Forbidden, asOwner.StatusCode);
+        (await lab.Owner.DeleteAsync($"/api/device-grants/{lab.GrantId}")).EnsureSuccessStatusCode();
+        using var revoked = await lab.Device.GetAsync(path);
+        Assert.Equal(HttpStatusCode.Forbidden, revoked.StatusCode);
+    }
 }

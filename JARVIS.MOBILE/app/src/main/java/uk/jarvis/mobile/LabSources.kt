@@ -60,6 +60,21 @@ internal object LabSourcesPolicy {
         else -> LabSourceFailure.Retry
     }
 
+    /** One line for a stored page. The date is Core's own text up to the minute; nothing is recalculated on the phone. */
+    fun versionLine(page: LabSourceVersionDto): String {
+        val whenFetched = page.retrievedAt.take(16).replace('T', ' ')
+        val kept = if (page.status == "Stored") " · ${if (page.storedMode == "Excerpt") "excerpt" else "full text"}, ${page.textBytes} bytes" else ""
+        val reason = page.quarantineReason?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
+        return "$whenFetched · ${page.title.ifBlank { "Untitled" }} · ${page.status}$kept$reason · ${page.licence}"
+    }
+
+    /** The heading over a source's stored pages. */
+    fun versionsHeading(view: LabSourceVersionsDto): String = when {
+        view.total == 0 -> "Nothing has been fetched for this site yet."
+        view.total > view.newest.size -> "Stored pages: the newest ${view.newest.size} of ${view.total}"
+        else -> "Stored pages (${view.total})"
+    }
+
     /** One line for a source row. */
     fun summary(source: LabSourceDto): String {
         val terms = source.terms?.let { "Terms: ${it.licence}, checked ${it.checkedOn}" } ?: "No terms check recorded: link only."
@@ -68,12 +83,21 @@ internal object LabSourcesPolicy {
     }
 }
 
+/** One stored page of a source, as Core lists it: where and when it was fetched and what became of it. Never the page text. */
+data class LabSourceVersionDto(val sequence: Int = 0, val url: String = "", val title: String = "", val storedMode: String = "", val textBytes: Long = 0,
+    val retrievedAt: String = "", val licence: String = "", val status: String = "", val quarantineReason: String? = null)
+
+/** The newest stored pages of one source and how many there are in all. */
+data class LabSourceVersionsDto(val key: String = "", val total: Int = 0, val newest: List<LabSourceVersionDto> = emptyList())
+
 /** The action waiting for the PIN. Nothing here is a secret: the PIN itself is only ever in the prompt and one request body. */
 data class LabPendingAction(val key: String, val name: String, val action: LabSourceAction, val revision: Long)
 
 /** What the Lab sources panel shows. [notice] is for the list; [promptNotice] is shown inside the PIN prompt. */
 data class LabSourcesView(val shown: Boolean = false, val loading: Boolean = false, val sources: List<LabSourceDto> = emptyList(), val notice: String? = null,
-    val pending: LabPendingAction? = null, val busy: Boolean = false, val promptNotice: String? = null)
+    val pending: LabPendingAction? = null, val busy: Boolean = false, val promptNotice: String? = null,
+    /** Stored pages the owner asked to see, by source key. */
+    val versions: Map<String, LabSourceVersionsDto> = emptyMap())
 
 /** How the panel changes after a refused request. Pure, so the PIN prompt's behaviour is unit-tested. */
 internal object LabSourcesReducer {

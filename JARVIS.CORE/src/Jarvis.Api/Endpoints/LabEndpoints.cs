@@ -77,6 +77,9 @@ public static class LabEndpoints
         // the PIN. The device never becomes the owner; Core re-checks its grant, credential and unlocked report at each step.
         var phone = app.MapGroup(PhoneSources).WithTags("Engineering Lab sources").RequireAuthorization(CorePolicies.LabDevice);
         phone.MapGet("", (HttpContext context, LabSourceService sources, CancellationToken ct) => sources.ListForDeviceAsync(Actor(context), ct));
+        // What has been stored for a source (ADR 0047), for a granted phone: manifests only, never the page text. No PIN to read.
+        phone.MapGet("/{key}/versions", (string key, HttpContext context, LabSourceService sources, CancellationToken ct) =>
+            sources.VersionsForDeviceAsync(Actor(context), key, ct));
         phone.MapPost("/{key}/challenge", (string key, LabSourceActionRequest request, HttpContext context, LabPhoneSourceActions actions, CancellationToken ct) =>
         {
             RequireEpoch(context);

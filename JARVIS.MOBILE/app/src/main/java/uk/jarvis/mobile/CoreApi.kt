@@ -105,6 +105,8 @@ class CoreApi(rawUrl: String, private val token: String, certificateSha256: Stri
     suspend fun labSources(keyguardLocked: Boolean): List<LabSourceDto> =
         gson.fromJson(exchange(uk.jarvis.mobile.contracts.CoreLabProtocol.PHONE_SOURCES, null, "GET", LabRoutes.lockReport(keyguardLocked)),
             TypeToken.getParameterized(List::class.java, LabSourceDto::class.java).type)
+    suspend fun labSourceVersions(keyguardLocked: Boolean, key: String): LabSourceVersionsDto =
+        gson.fromJson(exchange(LabRoutes.sourceVersions(key), null, "GET", LabRoutes.lockReport(keyguardLocked)), LabSourceVersionsDto::class.java)
     suspend fun labSourceChallenge(keyguardLocked: Boolean, key: String, body: LabSourceChallengeBody): LabSourceChallengeDto =
         gson.fromJson(exchange(LabRoutes.sourceChallenge(key), body, "POST", LabRoutes.lockReport(keyguardLocked)), LabSourceChallengeDto::class.java)
     suspend fun labSourceAction(keyguardLocked: Boolean, key: String, body: LabSourceActionBody): LabSourceDto =

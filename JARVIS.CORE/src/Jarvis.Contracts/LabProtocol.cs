@@ -20,7 +20,8 @@ public static class LabProtocol
     // SYNC4: the phone reads at most DeviceResponseBytes per response. It uploads a canvas only if the canvas, escaped as Core
     // serialises it inside a notebook response, plus DeviceResponseHeadroom for the other fields, fits that limit.
     // The source registry for a granted phone (ADR 0045 and 0046): the list is PhoneSourcesRoute, a challenge is
-    // PhoneSourcesRoute + "/{key}/challenge" and an action PhoneSourcesRoute + "/{key}/actions". Shared with the Android Lab allowlist.
+    // PhoneSourcesRoute + "/{key}/challenge", an action PhoneSourcesRoute + "/{key}/actions" and the stored pages of a source
+    // PhoneSourcesRoute + "/{key}/versions". Shared with the Android Lab allowlist.
     public const string PhoneSourcesRoute = "/api/lab/v1/phone-sources";
     public const int DeviceResponseBytes = 1_048_576;
     public const int DeviceResponseHeadroom = 8_192;

@@ -34,7 +34,8 @@ import androidx.compose.ui.window.SecureFlagPolicy
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun LabSourcesSection(view: LabSourcesView, load: () -> Unit, ask: (LabSourceDto, LabSourceAction) -> Unit, cancel: () -> Unit, confirm: (String) -> Unit) {
+fun LabSourcesSection(view: LabSourcesView, load: () -> Unit, ask: (LabSourceDto, LabSourceAction) -> Unit, cancel: () -> Unit, confirm: (String) -> Unit,
+                      showVersions: (LabSourceDto) -> Unit = {}) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Lab sources", color = JarvisColors.Text, fontSize = 18.sp)
         OutlinedButton(onClick = load, Modifier.heightIn(min = 48.dp), enabled = !view.loading && !view.busy) {
@@ -54,6 +55,16 @@ fun LabSourcesSection(view: LabSourcesView, load: () -> Unit, ask: (LabSourceDto
                         OutlinedButton(onClick = { ask(source, action) }, Modifier.heightIn(min = 48.dp), enabled = !view.busy) {
                             Text(action.label, color = JarvisColors.Text)
                         }
+                    OutlinedButton(onClick = { showVersions(source) }, Modifier.heightIn(min = 48.dp), enabled = !view.busy && !view.loading) {
+                        Text("Stored pages", color = JarvisColors.Text)
+                    }
+                }
+                view.versions[source.key]?.let { stored ->
+                    Text(LabSourcesPolicy.versionsHeading(stored), color = JarvisColors.Text, fontSize = 13.sp)
+                    for (page in stored.newest) {
+                        Text(LabSourcesPolicy.versionLine(page), color = JarvisColors.Muted, fontSize = 12.sp)
+                        Text(page.url, color = JarvisColors.Muted, fontSize = 11.sp)
+                    }
                 }
             }
         }

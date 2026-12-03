@@ -348,6 +348,20 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /** Reads what has been stored for one source (ADR 0047). Manifests only; no PIN is needed to read. */
+    fun loadSourceVersions(source: LabSourceDto) {
+        val client = api ?: return
+        if (state.value.lab != LabStatus.Granted || locked() || sourcesState.value.loading || sourcesState.value.busy) return
+        val generation = synchronized(inkLock) { sourcesGeneration }
+        sourcesState.update { it.copy(loading = true, notice = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val view = client.labSourceVersions(locked(), source.key)
+                if (sourcesCurrent(client, generation)) sourcesState.update { it.copy(loading = false, versions = it.versions + (source.key to view)) }
+            } catch (error: Exception) { sourceFailed(client, generation, error) }
+        }
+    }
+
     /** Opens the PIN prompt for one action. Nothing is sent until the PIN is entered. */
     fun askSourceAction(source: LabSourceDto, action: LabSourceAction) {
         if (state.value.lab != LabStatus.Granted || sourcesState.value.busy) return

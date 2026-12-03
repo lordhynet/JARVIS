@@ -129,4 +129,28 @@ class LabSourcesTest {
         val fields = (LabSourcesView::class.java.declaredFields + LabPendingAction::class.java.declaredFields).map { it.name.lowercase() }
         assertTrue(fields.none { "pin" in it || "challenge" in it || "token" in it })
     }
+
+    // ADR 0047 on the phone: the stored pages of a source are readable, and shown in Core's own words.
+    @Test
+    fun theStoredPagesRouteIsReachableAndItsLinesSayWhatCoreSaid() {
+        assertTrue(LabRoutes.allowed(LabRoutes.sourceVersions("google-sre-book"), "GET"))
+        assertEquals("$list/google-sre-book/versions", LabRoutes.sourceVersions("google-sre-book"))
+        assertFalse(LabRoutes.allowed(LabRoutes.sourceVersions("google-sre-book"), "POST"))
+        assertFalse(LabRoutes.allowed("$list/../sources/versions", "GET"))
+        assertFalse(LabRoutes.allowed("/api/lab/v1/sources/google-sre-book/versions", "GET"))   // the owner's route stays unreachable
+        assertFalse(CompanionRoutes.allowed(LabRoutes.sourceVersions("google-sre-book"), "GET"))
+
+        val stored = LabSourceVersionDto(2, "https://sre.google/sre-book/postmortem-culture/", "Postmortem Culture", "Full", 1234, "2026-12-03T02:15:09.1234567+00:00", "CC BY-NC-ND 4.0", "Stored")
+        assertEquals("2026-12-03 02:15 · Postmortem Culture · Stored · full text, 1234 bytes · CC BY-NC-ND 4.0", LabSourcesPolicy.versionLine(stored))
+        assertEquals("2026-12-03 02:15 · Postmortem Culture · Stored · excerpt, 80 bytes · CC BY-NC-ND 4.0", LabSourcesPolicy.versionLine(stored.copy(storedMode = "Excerpt", textBytes = 80)))
+        assertEquals("2026-12-03 02:15 · Untitled · Quarantined · Truncated by the extractor. · CC BY 4.0",
+            LabSourcesPolicy.versionLine(stored.copy(title = "", status = "Quarantined", quarantineReason = "Truncated by the extractor.", licence = "CC BY 4.0")))
+        assertEquals("2026-12-03 02:15 · Postmortem Culture · Purged · CC BY-NC-ND 4.0", LabSourcesPolicy.versionLine(stored.copy(status = "Purged", textBytes = 0)))
+
+        assertEquals("Nothing has been fetched for this site yet.", LabSourcesPolicy.versionsHeading(LabSourceVersionsDto("k", 0)))
+        assertEquals("Stored pages (1)", LabSourcesPolicy.versionsHeading(LabSourceVersionsDto("k", 1, listOf(stored))))
+        assertEquals("Stored pages: the newest 1 of 73", LabSourcesPolicy.versionsHeading(LabSourceVersionsDto("k", 73, listOf(stored))))
+        // The phone's copy of a stored page has no field for the page text.
+        assertTrue(LabSourceVersionDto::class.java.declaredFields.none { it.name.lowercase() == "text" })
+    }
 }
