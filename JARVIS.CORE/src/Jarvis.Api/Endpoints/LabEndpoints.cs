@@ -52,6 +52,9 @@ public static class LabEndpoints
             return sources.AddAsync(Actor(context),
                 new SourceEntry(request.Key!, request.Name!, root!, SourceState.Proposed, request.Requested, request.Terms?.ToTerms()), ct);
         });
+        // What has been fetched and stored for a source (ADR 0047): manifests only, never the page text.
+        owner.MapGet("/{key}/versions", (string key, HttpContext context, LabSourceService sources, CancellationToken ct) =>
+            sources.VersionsAsync(Actor(context), key, ct));
         owner.MapPost("/{key}/actions", (string key, LabSourceActionRequest request, HttpContext context, LabSourceService sources, CancellationToken ct) =>
         {
             RequireEpoch(context);

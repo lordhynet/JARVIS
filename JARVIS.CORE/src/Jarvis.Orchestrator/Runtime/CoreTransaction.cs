@@ -45,6 +45,8 @@ public interface ICoreTransactionWrites
     // never loaded (always null here): callers decide on Status, StoredMode, ContentHash and TextBytes.
     Task<LabSourceVersionRecord?> ReadNewestLabSourceVersionAsync(string ownerScope, string sourceKey, string urlHash) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task<int> CountLabSourceVersionsAsync(string ownerScope, string sourceKey) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    // The newest versions of one source, newest first, at most `take`. Manifests only: Text is never returned.
+    Task<IReadOnlyList<LabSourceVersionRecord>> ListLabSourceVersionsAsync(string ownerScope, string sourceKey, int take) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     // The owner's stored text in UTF-8 bytes, summed from TextBytes without loading any text.
     Task<long> SumLabSourceTextBytesAsync(string ownerScope) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task AddLabSourceVersionAsync(LabSourceVersionRecord version) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
@@ -159,6 +161,9 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             Task.FromResult(Versions().Where(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey && x.UrlHash == urlHash).MaxBy(x => x.Sequence) is { } newest ? newest with { Text = null } : null);
         public Task<int> CountLabSourceVersionsAsync(string ownerScope, string sourceKey) =>
             Task.FromResult(Versions().Count(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey));
+        public Task<IReadOnlyList<LabSourceVersionRecord>> ListLabSourceVersionsAsync(string ownerScope, string sourceKey, int take) =>
+            Task.FromResult<IReadOnlyList<LabSourceVersionRecord>>(Versions().Where(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey)
+                .OrderByDescending(x => x.Sequence).Take(Math.Max(0, take)).Select(x => x with { Text = null }).ToArray());
         public Task<long> SumLabSourceTextBytesAsync(string ownerScope) =>
             Task.FromResult(Versions().Where(x => x.OwnerScope == ownerScope).Sum(x => x.TextBytes));
         public Task AddLabSourceVersionAsync(LabSourceVersionRecord version)
