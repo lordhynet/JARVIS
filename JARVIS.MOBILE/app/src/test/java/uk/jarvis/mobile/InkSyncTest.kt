@@ -21,6 +21,19 @@ class InkSyncTest {
     private fun ops(merge: InkSync.Merge) = (merge as InkSync.Merge.Ops).ops
     private fun snapshotOf(document: InkDocument) = InkSync.decode(InkSync.encode(InkSync.snapshot(document)))
 
+    /** ADR 0050 §1a: the shared canvas fixtures are exactly what this phone writes, and its reader refuses another version. Core reads the same files. */
+    @Test
+    fun theSharedCanvasFixturesAreWhatThisPhoneWritesAndReads() {
+        fun fixture(name: String) = javaClass.getResource("/lab-canvas/$name")!!.readText().trim()
+        fun owner(id: String) = InkStroke(id, InkLayer.Owner, 3f, 1, listOf(InkPoint(1f, 2f, 0.5f, 8)))
+        val document = doc(InkOp.Add(owner("a")), InkOp.Add(owner("b")), InkOp.Tombstone("b", InkLayer.Owner), InkOp.Add(owner("c")), InkOp.Removed("x"))
+        assertEquals(fixture("v1-owner-strokes.json"), InkSync.encode(InkSync.snapshot(document)))
+        assertEquals(InkSync.snapshot(document), InkSync.decode(fixture("v1-owner-strokes.json")))
+        assertEquals(InkSync.Snapshot(), InkSync.decode(fixture("empty.json")))
+        assertThrows(IllegalArgumentException::class.java) { InkSync.decode(fixture("future-version.json")) }
+        assertEquals(CoreLabProtocol.CANVAS_OWNER_LAYER, InkLayer.Owner.code)
+    }
+
     @Test
     fun snapshotsCarryVisibleStrokesAndEveryRemovedIdButNotRemovedContent() {
         val document = doc(InkOp.Add(stroke("a")), InkOp.Add(stroke("b")), InkOp.Tombstone("b", InkLayer.Owner), InkOp.Removed("x"))

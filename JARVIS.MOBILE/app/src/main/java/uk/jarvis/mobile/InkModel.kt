@@ -11,7 +11,7 @@ import java.util.UUID
  * belongs to a layer; an edit is either "add stroke" or "tombstone stroke ID", never an in-place change. Only the owner layer
  * exists in this slice. Points are in dp, so a notebook looks the same at any screen density.
  */
-enum class InkLayer(val code: Int) { Owner(0) }
+enum class InkLayer(val code: Int) { Owner(uk.jarvis.mobile.contracts.CoreLabProtocol.CANVAS_OWNER_LAYER) }
 
 data class InkPoint(val x: Float, val y: Float, val pressure: Float, val millis: Int)
 

@@ -25,4 +25,8 @@ public static class LabProtocol
     public const string PhoneSourcesRoute = "/api/lab/v1/phone-sources";
     public const int DeviceResponseBytes = 1_048_576;
     public const int DeviceResponseHeadroom = 8_192;
+    // ADR 0050 §1a: the notebook canvas format the phone writes and Core reads (read-only, to check what an ask selects). Saves stay
+    // verbatim. A canvas with another version is refused by both sides, never guessed.
+    public const int CanvasVersion = 1;
+    public const int CanvasOwnerLayer = 0;
 }
