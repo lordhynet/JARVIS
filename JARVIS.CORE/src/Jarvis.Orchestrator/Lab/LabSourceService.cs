@@ -163,7 +163,8 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
         return transaction.ExecuteAsync(async writes =>
         {
             if (authority is not null) await authority(writes);
-            await SeedAsync(writes);
+            // Only the owner seeds: a device never creates registry rows, here or when it lists the registry.
+            if (origin is null) await SeedAsync(writes);
             var record = (await writes.ListLabSourcesAsync(OwnerScope)).SingleOrDefault(x => x.Key == key);
             Guard.Require(record is not null, 404, "There's no source with that key.");
             Guard.Require(record!.Revision == command.BaseRevision, 409,
