@@ -235,7 +235,8 @@ public sealed partial class ForgePracticeStart(ICoreTransaction transaction, IFo
                 // VCALL1: only a drill this request created can be replayed. A colliding record (another session, or an ordinary
                 // or differently attributed drill) is never blessed as Forge: the request ends and the refusal is reported.
                 if (existing.SessionId != session || existing.Forge is not { } tag || tag.ProgrammeId != binding.ProgrammeId ||
-                    tag.OwnerScope != binding.OwnerScope || tag.ConfigurationVersion != binding.ConfigurationVersion)
+                    tag.OwnerScope != binding.OwnerScope || tag.ConfigurationVersion != binding.ConfigurationVersion ||
+                    existing.Language?.Locale != pending.Language)   // a technical and a language drill never alias on replay
                 {
                     await ForgeRealtimeAdmission.InvalidateAsync(writes, binding);
                     return (null, new DomainException(409, "Forge practice couldn't start because another practice used this request.",
@@ -261,6 +262,8 @@ public sealed partial class ForgePracticeStart(ICoreTransaction transaction, IFo
                         ? new DomainException(409, "That language isn't available to practise.", LanguagePracticeTurns.ContentChanged)
                         : new DomainException(409, "Language practice is switched off.", LanguagePracticeTurns.SwitchedOff));
                 }
+                // The same drill history bound every other drill writer applies. Read-only refusal, as for a technical drill.
+                Guard.Require(s.TrainingDrills.Count < TrainingDrillService.MaximumDrills, 409, "Drill history is full.");
                 drill = new TrainingDrill(pending.OperationId, session, TrainingMode.RapidDrill, null, 1, "Active", clock.GetUtcNow(), steps, [],
                     Forge: new TrainingDrillForge(programme.Id, programme.OwnerScope, programme.ConfigurationVersion),
                     Language: new TrainingDrillLanguage(locale, ForgeDrillCatalog.Version, ForgeLanguageProfiles.Version));

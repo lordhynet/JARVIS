@@ -70,7 +70,7 @@ public sealed class GeneratedPracticeService(IRuntimeStore store, PracticeGenera
             var next = PracticeOutlines.NextEntry(topic, AnsweredByEntry(s, unit, context.SessionId, topic));
             if (next is null) return null;
             GeneratedPracticeAuthority.Require(s, context, now);
-            Guard.Require(s.TrainingDrills.Count < 1000, 409, "Drill history is full.");
+            Guard.Require(s.TrainingDrills.Count < TrainingDrillService.MaximumDrills, 409, "Drill history is full.");
             var drill = GeneratedDrillFlow.Start(requestId, context.SessionId, mode, topic, next, context.Binding, now);
             s.TrainingDrills.Add(drill.Id, drill);
             return (TrainingDrill?)drill;
