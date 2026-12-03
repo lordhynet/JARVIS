@@ -45,27 +45,49 @@ Deterministic checks, each written as a validation record, and any failure rejec
 | Check | Rule |
 |---|---|
 | Schema and bounds | Every field present, within its length limit, plain text |
-| Citation | Each supporting quote appears **verbatim** in the stored text, and is at most 200 characters |
+| Citation | Each supporting quote appears in the stored text with the **same wording and punctuation**, and is at least 20 characters and three words, and at most 200 characters |
 | Originality | No run of 12 or more consecutive words from the stored text appears in the lesson's own wording, the question or the outline |
 | Frame integrity | The answer contains none of the frame's markers or instruction text |
+
+How the two text checks compare:
+- **Citation** compares after collapsing every run of whitespace (spaces, tabs, line breaks) to one space on both sides. Letters, case and punctuation must match exactly. A line break inside a quote therefore doesn't cause a false rejection, and a one-word quote can't pass.
+- **Originality** compares word tokens: text is lower-cased, punctuation and hyphens are removed, and whitespace is collapsed, on both sides, before looking for a shared run of 12 tokens. Changing capitals or punctuation in a copied sentence doesn't get past it. Text inside the supporting quotes is excluded, since quoting is the point of them.
 
 A second model's opinion isn't used in this step.
 
 ### 5. Storage
-- One new owner-scoped table, **`LabDerivedItems`**: the lesson and its question together, with the source key, version sequence, content hash, terms sequence, licence, the attribution line, the private-use flag, the model route, and a status.
-- Statuses: `Draft` (passed the checks, not yet looked at), `Accepted`, `Rejected` (by the owner) and `Withdrawn` (the source was excluded or the version purged).
-- A second table, **`LabValidationRecords`**: one row per check per derived item.
-- A content-free request row per attempt, as for fetches, so a retry with the same request id returns the first outcome and never calls the provider twice.
+Three owner-scoped tables, all additive:
+
+- **`LabDerivationRequests`**, one content-free row per request, as for fetches.
+  - It is bound to its target, `(source key, version sequence)`, and records the state and outcome: stored, rejected by a check (and which), discarded at the fence, refused, or failed.
+  - **Replay:** the same request id for the same target returns the recorded outcome and never calls the provider again.
+  - **Conflict (409), with nothing dispatched:** the same request id for a different target; or the same request id while its earlier attempt is still preparing or dispatched, or was interrupted with an unknown outcome. This is ADR 0047's request-row contract.
+- **`LabValidationRecords`**, one row per check, **keyed to the request**. Each holds the check type, pass or fail, and bounded diagnostic evidence such as a count, a position or a length. It has a nullable link to a derived item, filled only when every check passed.
+- **`LabDerivedItems`**: the lesson and its question together, with the source key, version sequence, content hash, terms sequence, licence, the attribution line, the private-use flag, the model route, and a status.
+  - A row is created **only when every check passed**.
+  - Statuses: `Draft` (passed the checks, not yet looked at), `Accepted`, `Rejected` (by the owner) and `Withdrawn` (the source was excluded or the version purged).
+
+**An answer that fails a check is never stored.** No `LabDerivedItems` row is written, and its text isn't kept anywhere, including in the validation evidence: copied or injected text must not be persisted by the very check that caught it. The rejection is recorded on the request row, with the failing check rows under that request.
+
+**Bounds, refused before any spend is reserved:**
+
+| Bound | Limit |
+|---|---|
+| Derived items per stored version | 5 |
+| Derived items per owner | 2,000 |
+| Derivation request rows per owner | 10,000 |
+
 - **The question does not enter practice.** It isn't added to `QuestionBank`, the generated-question store, review cards or drills. Moving an accepted question into practice is the validated-lifecycle work (V12-08) and needs its own record.
 
 ### 6. Spend (ADR 0044)
+- **Prerequisite:** ADR 0044 is still marked proposed. It must be accepted, before this step or together with it when the owner answers question 2, before any paid Lab adapter is written.
 - One worst-case reservation per request through the existing composite path, under the owner's existing global policy. No Lab ledger and no Lab sub-cap.
 - The adapter has its own state machine: `Preparing`, `Dispatched`, settled. A reservation is released only on proven non-dispatch. A crash or timeout after dispatch keeps the hold until reconciliation.
 - The global paid pause refuses. Nothing is queued or retried automatically.
 - A rejected answer has still been paid for. The request row records that.
 
 ### 7. Fences
-1. **Decide and record** in one transaction: authority, the switch, eligibility (section 2), bounds, and the reservation.
+1. **Decide and record** in one transaction: authority, the switch, the replay and conflict rules, eligibility (section 2), the bounds in section 5, and then the reservation.
 2. **Call the provider** outside any transaction.
 3. **Store** in one transaction that re-checks the epoch and eligibility:
    - an erasure in between: nothing is written;
@@ -82,8 +104,12 @@ A second model's opinion isn't used in this step.
 
 ## Required tests (all on fixtures; no paid call)
 - Each refusal in section 2, at request time and at the store fence.
-- Each check in section 4, with an answer built to fail only that check.
+- Each check in section 4, with an answer built to fail only that check. Each such answer creates **no** derived item, records the rejection on the request row, writes its check rows under that request id, and leaves none of the rejected text in storage.
+- Citation: a one-word quote fails; a quote split by a line break in the stored text passes; a quote with changed punctuation fails.
+- Originality: a 12-word copy with altered capitals and punctuation fails; the same words inside a supporting quote don't count.
 - A source text containing instructions: the frame holds, and an answer that follows them fails a check.
+- A request id reused for a different source or version, or while its earlier attempt is in flight or interrupted, is 409 and nothing is dispatched.
+- Each bound in section 5 refuses before any spend is reserved.
 - The ADR 0044 list: non-dispatch release, crash before and after dispatch, unknown usage held, duplicate retry, concurrent requests at the ceiling, the global pause.
 - Replay by request id never calls the provider twice.
 - Export, erasure and exclusion.
@@ -97,11 +123,11 @@ A second model's opinion isn't used in this step.
 
 ## Consequences
 - The first use of paid AI in the Lab, behind a switch that is off, a step-up, and the existing budget.
-- Two new tables and one content-free request table, all additive.
+- Three new tables (requests, validation records, derived items), all additive.
 - An accepted lesson is a private study note with its citations. It isn't yet practice content.
 
 ## Questions for the owner
-1. **Licence.** The SRE book is under CC BY-NC-ND 4.0, which doesn't permit sharing adapted material. The supplement recorded deriving exercises from it as acceptable for **private personal use only**. This design keeps every derived item private and never exports it to anyone but you. Are you content to proceed on that basis for the SRE books? This isn't legal advice.
+1. **Licence.** The SRE book is under CC BY-NC-ND 4.0, which doesn't permit sharing adapted material. The supplement recorded deriving exercises from it as acceptable for **private personal use only**. This design keeps every derived item private and never exports it to anyone but you. Are you content to proceed on that basis for the SRE books? This isn't legal advice. If you'd rather be stricter, the fallback is quotes and one original question only, with no key points in the lesson's own words.
 2. **Spend.** Each request reserves its worst-case cost from your existing budget before it runs, and a rejected answer is still paid for. The cost per request isn't known until the model route is chosen; the build would show the reservation before you confirm. Is that acceptable?
 3. **Excluding a source deletes its lessons.** The default proposed is yes, matching stored pages.
 4. **Scope of the first step.** One lesson and one question per request, shown for you to accept or reject, and not yet usable as practice. Is that the right first step, or would you rather wait and have the question enter practice in the same release?
