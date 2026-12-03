@@ -29,17 +29,27 @@ public sealed class LabSourcePinVerificationTests
         public async Task<string> Token(LabSourcePinTarget? target = null) => (await Verify.ChallengeAsync(Phone, target ?? Approve)).Token;
     }
 
-    private static async Task<LabActor> GrantedPhone(JarvisApiFactory host, string deviceId)
+    private static async Task<LabActor> GrantedPhone(JarvisApiFactory host, string deviceId) => (await GrantedPhoneWithGrant(host, deviceId)).Actor;
+
+    private static async Task<Guid> Grant(JarvisApiFactory host, string deviceId)
+    {
+        using var owner = host.CreateAuthorisedClient();
+        using var granted = await owner.PostAsJsonAsync($"/api/devices/{deviceId}/grants",
+            new GrantDeviceCapabilityRequest(LabAccess.CapabilityId, LabAccess.CapabilityVersion, "{}", DateTimeOffset.UtcNow.AddDays(30), Guid.NewGuid(), "Lab PIN"));
+        granted.EnsureSuccessStatusCode();
+        return (await granted.Content.ReadFromJsonAsync<DeviceCapabilityGrantView>(LifeScenarioTests.Json))!.Id;
+    }
+
+    private static async Task<(LabActor Actor, Guid GrantId)> GrantedPhoneWithGrant(JarvisApiFactory host, string deviceId)
     {
         using var owner = host.CreateAuthorisedClient();
         var devices = host.Services.GetRequiredService<DeviceService>();
         await devices.RegisterAsync(new(deviceId, "Lab PIN fixture", DeviceKind.AndroidCompanion, new(true, true, false, false, [])));
         await devices.VerifyAsync(deviceId);
         (await owner.PostAsJsonAsync($"/api/devices/{deviceId}/credential", new { })).EnsureSuccessStatusCode();
-        (await owner.PostAsJsonAsync($"/api/devices/{deviceId}/grants",
-            new GrantDeviceCapabilityRequest(LabAccess.CapabilityId, LabAccess.CapabilityVersion, "{}", DateTimeOffset.UtcNow.AddDays(30), Guid.NewGuid(), "Lab PIN"))).EnsureSuccessStatusCode();
+        var grant = await Grant(host, deviceId);
         var hash = await host.Services.GetRequiredService<ICoreTransaction>().ExecuteAsync(w => Task.FromResult(w.Runtime.DeviceCredentials[deviceId].SecretHash));
-        return new(false, deviceId, hash, LabProtocol.Unlocked);
+        return (new(false, deviceId, hash, LabProtocol.Unlocked), grant);
     }
 
     private static async Task<Rig> Build(JarvisApiFactory host, bool setPin = true)
@@ -200,5 +210,78 @@ public sealed class LabSourcePinVerificationTests
         await host.Services.GetRequiredService<LabSourcePinService>().DisableAsync(Owner);
         Assert.Equal(0, host.Services.GetRequiredService<LabSourcePinChallenges>().ActiveCount);
         Assert.Equal(403, (await Refused(() => host.Services.GetRequiredService<LabSourcePinVerification>().VerifyAsync(phone, token, Pin, Approve))).Status);
+    }
+
+    // PINVER1: a challenge never outlives the grant it was issued under, even when the device is granted access again.
+    [Fact]
+    public async Task Revoking_the_grant_clears_challenges_and_an_old_challenge_fails_under_a_new_grant()
+    {
+        using var host = new JarvisApiFactory();
+        var registered = host.Services.GetRequiredService<LabSourcePinChallenges>(); var verify = host.Services.GetRequiredService<LabSourcePinVerification>();
+        var (phone, first) = await GrantedPhoneWithGrant(host, "lab-pin-regrant");
+        await host.Services.GetRequiredService<LabSourcePinService>().SetAsync(Owner, Pin);
+        // A second verifier with its own store that nothing clears: it shows the grant binding alone refuses the old challenge.
+        var unwired = new LabSourcePinChallenges(TimeProvider.System);
+        var bindingOnly = new LabSourcePinVerification(host.Services.GetRequiredService<ICoreTransaction>(), host.Services.GetRequiredService<IPrivacyStore>(),
+            host.Services.GetRequiredService<LabNotebookService>(), unwired, TimeProvider.System);
+        var token = (await verify.ChallengeAsync(phone, Approve)).Token;
+        var uncleared = (await bindingOnly.ChallengeAsync(phone, Approve)).Token;
+        Assert.Equal(1, registered.ActiveCount);
+
+        Assert.True(await host.Services.GetRequiredService<DeviceGrantService>().RevokeAsync(first));
+        Assert.Equal(0, registered.ActiveCount);
+        Assert.NotEqual(first, await Grant(host, phone.DeviceId!));                                // the same device and credential, a new grant
+        Assert.Equal(403, (await Refused(() => verify.VerifyAsync(phone, token, Pin, Approve))).Status);
+        Assert.Equal(1, unwired.ActiveCount);                                                      // still held, so only the binding can refuse it
+        Assert.Equal(403, (await Refused(() => bindingOnly.VerifyAsync(phone, uncleared, Pin, Approve))).Status);
+        var stored = await host.Services.GetRequiredService<ICoreTransaction>().ExecuteAsync(w => w.ReadLabSourcePinAsync(LabSourcePinService.OwnerScope));
+        Assert.Equal(0, stored!.Failures);                                                         // no guess was counted
+        // A challenge taken under the new grant works.
+        await verify.VerifyAsync(phone, (await verify.ChallengeAsync(phone, Approve)).Token, Pin, Approve);
+    }
+
+    [Fact]
+    public async Task Rotating_or_revoking_the_credential_clears_that_devices_challenge()
+    {
+        using var host = new JarvisApiFactory();
+        var registered = host.Services.GetRequiredService<LabSourcePinChallenges>(); var verify = host.Services.GetRequiredService<LabSourcePinVerification>();
+        var phone = await GrantedPhone(host, "lab-pin-rotate"); var other = await GrantedPhone(host, "lab-pin-other");
+        await host.Services.GetRequiredService<LabSourcePinService>().SetAsync(Owner, Pin);
+        await verify.ChallengeAsync(phone, Approve); await verify.ChallengeAsync(other, Approve);
+        Assert.Equal(2, registered.ActiveCount);
+        await host.Services.GetRequiredService<DeviceCredentials>().IssueAsync(phone.DeviceId!, default);      // rotation
+        Assert.Equal(1, registered.ActiveCount);                                                               // only that device's
+        Assert.True(await host.Services.GetRequiredService<DeviceCredentials>().RevokeAsync(other.DeviceId!, default));
+        Assert.Equal(0, registered.ActiveCount);
+    }
+
+    [Fact]
+    public async Task Erasure_clears_every_challenge_and_the_issue_history()
+    {
+        using var host = new JarvisApiFactory();
+        var registered = host.Services.GetRequiredService<LabSourcePinChallenges>(); var verify = host.Services.GetRequiredService<LabSourcePinVerification>();
+        var phone = await GrantedPhone(host, "lab-pin-erase");
+        await host.Services.GetRequiredService<LabSourcePinService>().SetAsync(Owner, Pin);
+        var token = (await verify.ChallengeAsync(phone, Approve)).Token;
+        Assert.Equal((1, 1), (registered.ActiveCount, registered.TrackedDevices));
+        await LabSourceStorageTests.Erase(host.CreateAuthorisedClient());
+        Assert.Equal((0, 0), (registered.ActiveCount, registered.TrackedDevices));
+        Assert.Equal(403, (await Refused(() => verify.VerifyAsync(phone, token, Pin, Approve))).Status);
+    }
+}
+
+public sealed partial class PostgresSessionTests
+{
+    [PostgresFact]
+    public async Task Erasure_on_PostgreSQL_clears_Lab_sources_PIN_challenges()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        using var host = new PostgresApiFactory(database.ConnectionString);
+        var registered = host.Services.GetRequiredService<LabSourcePinChallenges>();
+        registered.Issue("lab-pin-pg", "hash", Guid.NewGuid(), 0, new("google-sre-book", "Approve", 1, ""));
+        Assert.Equal((1, 1), (registered.ActiveCount, registered.TrackedDevices));
+        using var owner = host.AuthorisedClient();
+        await LabSourceStorageTests.Erase(owner);
+        Assert.Equal((0, 0), (registered.ActiveCount, registered.TrackedDevices));
     }
 }

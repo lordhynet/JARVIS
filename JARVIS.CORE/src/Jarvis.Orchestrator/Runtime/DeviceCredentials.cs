@@ -33,11 +33,14 @@ public static class DeviceCredentialContext
     }
 }
 
-public sealed class DeviceCredentials(IRuntimeReader store, ICoreTransaction transaction, TimeProvider clock)
+public sealed class DeviceCredentials(IRuntimeReader store, ICoreTransaction transaction, TimeProvider clock,
+    Jarvis.Orchestrator.Lab.LabSourcePinChallenges? pinChallenges = null)
 {
     public const string Prefix = "jdv1_";
     public const string OwnerBrowserPurpose = "owner-browser";
     public Task<IssuedDeviceCredential> IssueAsync(string deviceId, CancellationToken ct) => IssueCoreAsync(deviceId, ct);
+    // ADR 0046: a Lab-sources PIN challenge must not outlive the credential it was issued to.
+    private async Task<T> ThenClearPinChallenge<T>(string deviceId, Task<T> change) { var result = await change; pinChallenges?.Clear(deviceId); return result; }
     public Task<IssuedDeviceCredential> EnrolBrowserAsync(RegisterDeviceRequest request, CancellationToken ct)
     {
         Guard.Require(CoreInvocationContext.Origin == InvocationOrigin.ManualClient, 403, "Browser enrollment requires a manual owner client.");
@@ -47,6 +50,9 @@ public sealed class DeviceCredentials(IRuntimeReader store, ICoreTransaction tra
         return IssueCoreAsync(id, ct, request);
     }
     private Task<IssuedDeviceCredential> IssueCoreAsync(string deviceId, CancellationToken ct, RegisterDeviceRequest? browser = null) =>
+        ThenClearPinChallenge(deviceId, IssueInTransactionAsync(deviceId, ct, browser));
+
+    private Task<IssuedDeviceCredential> IssueInTransactionAsync(string deviceId, CancellationToken ct, RegisterDeviceRequest? browser) =>
         transaction.ExecuteAsync(async writes =>
         {
             var state = writes.Runtime;
@@ -72,7 +78,9 @@ public sealed class DeviceCredentials(IRuntimeReader store, ICoreTransaction tra
             return new IssuedDeviceCredential(deviceId, secret);
         }, ct);
 
-    public Task<bool> RevokeAsync(string deviceId, CancellationToken ct) =>
+    public Task<bool> RevokeAsync(string deviceId, CancellationToken ct) => ThenClearPinChallenge(deviceId, RevokeInTransactionAsync(deviceId, ct));
+
+    private Task<bool> RevokeInTransactionAsync(string deviceId, CancellationToken ct) =>
         transaction.ExecuteAsync(async writes =>
         {
             var state = writes.Runtime;

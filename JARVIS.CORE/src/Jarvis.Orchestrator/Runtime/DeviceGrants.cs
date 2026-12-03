@@ -46,7 +46,7 @@ public interface IDeviceGrantStore
 }
 
 public sealed class DeviceGrantService(IRuntimeReader runtime, IDeviceCapabilityCatalog capabilities, IDeviceGrantStore grants,
-    ICoreTransaction transaction, TimeProvider clock)
+    ICoreTransaction transaction, TimeProvider clock, Jarvis.Orchestrator.Lab.LabSourcePinChallenges? pinChallenges = null)
 {
     public const string ManageScope = "device.grants";
 
@@ -112,5 +112,11 @@ public sealed class DeviceGrantService(IRuntimeReader runtime, IDeviceCapability
             grant.ConstraintsJson, grant.GrantedAt, grant.ExpiresAt, grant.RevokedAt, audit, effective, grant.PreApproved, grant.AllowWhenLocked);
     }
 
-    public Task<bool> RevokeAsync(Guid id, CancellationToken ct = default) => grants.RevokeAsync(id, clock.GetUtcNow(), ct);
+    public async Task<bool> RevokeAsync(Guid id, CancellationToken ct = default)
+    {
+        var revoked = await grants.RevokeAsync(id, clock.GetUtcNow(), ct);
+        // ADR 0046: a Lab-sources PIN challenge must not outlive the grant it was issued under.
+        pinChallenges?.Clear();
+        return revoked;
+    }
 }
