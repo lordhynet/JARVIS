@@ -249,3 +249,56 @@ test('the panel says fetching is off and the summary is read without step-up', a
   expect(sent.length).toBeGreaterThan(0);
   expect(sent[0]['x-jarvis-owner-key']).toBeUndefined();
 });
+
+// ADR 0045: the owner adds a site and chooses what it is asked for. A new site is proposed and link-only, and asking for more
+// grants nothing until a terms check permits it.
+test('the owner adds a site and changes what it is asked for', async ({ page }) => {
+  const headers = { 'X-Jarvis-Key': 'browser-test-only-key' };
+  const key = `added-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
+  const read = async () => (await (await page.request.get('/api/lab/v1/sources', { headers })).json()).find(s => s.key === key);
+  const epoch = String((await (await page.request.get('/api/privacy/status', { headers })).json()).epoch);
+
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill(headers['X-Jarvis-Key']);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Lab sources', exact: true }).click();
+  const panel = page.locator('[data-panel=sources]');
+  const form = panel.locator('[data-add-source]');
+  const sent = [];
+  page.on('request', request => { if (new URL(request.url()).pathname === '/api/lab/v1/sources' && request.method() === 'POST') sent.push({ headers: request.headers(), body: request.postDataJSON() }); });
+
+  await form.getByLabel('New site key (lower-case letters, digits and hyphens)').fill(key);
+  await form.getByLabel('New site name').fill('Added in the browser');
+  await form.getByLabel('New site address').fill(`https://${key}.example.org/docs/`);
+  await expect(form.getByLabel('Link asked for the new site')).toBeChecked();
+  await expect(form.getByLabel('Link asked for the new site')).toBeDisabled();
+  await form.getByLabel('Excerpt asked for the new site').check();
+  await form.getByRole('button', { name: 'Add site', exact: true }).click();
+
+  const row = panel.locator(`[data-source="${key}"]`);
+  await expect(row.getByText('Added in the browser · Proposed')).toBeVisible();
+  await expect(row.getByText('No terms check recorded: link only.')).toBeVisible();
+  await expect(row.getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0);            // no terms check: no approval
+  expect(sent.length).toBe(1);
+  expect(sent[0].headers['x-jarvis-data-epoch']).toBe(epoch);
+  expect(sent[0].body).toEqual({ key, name: 'Added in the browser', root: `https://${key}.example.org/docs/`, requested: 'Link, Excerpt' });
+  let stored = await read();
+  expect(stored.state).toBe('Proposed'); expect(stored.requested).toBe('Link, Excerpt'); expect(stored.permitted).toBe('Link');   // asked for, not granted
+
+  // Change what is asked for.
+  await expect(row.getByText('Now: Link, Excerpt')).toBeVisible();
+  await row.getByLabel(`Excerpt asked for ${key}`).uncheck();
+  await row.getByLabel(`StoreFull asked for ${key}`).check();
+  await row.getByRole('button', { name: 'Save what is asked for', exact: true }).click();
+  await expect(row.getByText('Now: Link, StoreFull')).toBeVisible();
+  stored = await read();
+  expect(stored.requested).toBe('Link, StoreFull'); expect(stored.revision).toBe(2); expect(stored.permitted).toBe('Link');
+
+  // The same key again is refused by Core, and nothing changes.
+  await form.getByLabel('New site key (lower-case letters, digits and hyphens)').fill(key);
+  await form.getByLabel('New site name').fill('Duplicate');
+  await form.getByLabel('New site address').fill(`https://${key}.example.org/other/`);
+  const refused = page.waitForResponse(response => new URL(response.url()).pathname === '/api/lab/v1/sources' && response.request().method() === 'POST');
+  await form.getByRole('button', { name: 'Add site', exact: true }).click();
+  expect((await refused).ok()).toBe(false);
+  expect((await read()).name).toBe('Added in the browser');
+});
