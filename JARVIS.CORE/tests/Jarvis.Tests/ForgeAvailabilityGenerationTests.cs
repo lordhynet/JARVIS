@@ -65,13 +65,49 @@ public sealed class ForgeAvailabilityGenerationTests
 
     private sealed class LegacyAvailability : IForgeAvailability { public bool Enabled => true; }
 
+    // Language practice (S3 design): off by default, never on while Forge is off, and watched like the Forge switch itself.
+    [Fact]
+    public void Language_practice_is_off_by_default_follows_Forge_and_changes_the_generation_when_it_changes()
+    {
+        var (root, settings) = Build();
+        var first = settings.Snapshot;
+        Assert.False(first.LanguagePracticeEnabled);
+        Assert.Equal("Forge:LanguagePractice:Enabled", ConfigKeys.ForgeLanguagePracticeEnabled);
+        root[ConfigKeys.ForgeLanguagePracticeEnabled] = "true";                 // an in-memory write without a reload
+        var on = settings.Snapshot;
+        Assert.True(on.LanguagePracticeEnabled); Assert.NotEqual(first.Generation, on.Generation);
+        Assert.Equal(on, settings.Snapshot);                                        // unchanged: the same snapshot
+        root[ConfigKeys.ForgeLanguagePracticeEnabled] = "false";
+        var off = settings.Snapshot;
+        Assert.False(off.LanguagePracticeEnabled); Assert.NotEqual(on.Generation, off.Generation);
+        // Never on while Forge itself is off, whatever the key says.
+        root[ConfigKeys.ForgeLanguagePracticeEnabled] = "true"; root[ConfigKeys.ForgeEnabled] = "false";
+        var forgeOff = settings.Snapshot;
+        Assert.Equal((false, false), (forgeOff.Enabled, forgeOff.LanguagePracticeEnabled));
+        // A malformed value is off, and an implementation that says nothing about it reports off.
+        root[ConfigKeys.ForgeEnabled] = "true";
+        foreach (var malformed in new[] { "", " ", "yes", "1", "enabled" })
+        {
+            root[ConfigKeys.ForgeLanguagePracticeEnabled] = malformed;
+            Assert.False(settings.Snapshot.LanguagePracticeEnabled);
+        }
+        root[ConfigKeys.ForgeLanguagePracticeEnabled] = "True";
+        Assert.True(settings.Snapshot.LanguagePracticeEnabled);
+        Assert.False(((IForgeAvailability)new LegacyAvailability()).Snapshot.LanguagePracticeEnabled);
+    }
+
     [Fact]
     public void No_production_code_writes_Forge_availability_at_runtime()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null && !Directory.Exists(Path.Combine(directory.FullName, "src"))) directory = directory.Parent;
         Assert.NotNull(directory);
-        var writer = new Regex(@"\[\s*(ConfigKeys\.ForgeEnabled|""Forge:Enabled"")\s*\]\s*=(?!=)|\.Set\(\s*(ConfigKeys\.ForgeEnabled|""Forge:Enabled"")", RegexOptions.CultureInvariant);
+        const string keys = @"(ConfigKeys\.ForgeEnabled|""Forge:Enabled""|ConfigKeys\.ForgeLanguagePracticeEnabled|""Forge:LanguagePractice:Enabled"")";
+        var writer = new Regex(@"\[\s*" + keys + @"\s*\]\s*=(?!=)|\.Set\(\s*" + keys, RegexOptions.CultureInvariant);
+        // The pattern itself catches a write to either key.
+        Assert.Matches(writer, "configuration[ConfigKeys.ForgeLanguagePracticeEnabled] = \"true\";");
+        Assert.Matches(writer, "root[\"Forge:Enabled\"] = \"false\";");
+        Assert.DoesNotMatch(writer, "if (configuration[ConfigKeys.ForgeLanguagePracticeEnabled] == \"true\")");
         var offenders = Directory.EnumerateFiles(Path.Combine(directory.FullName, "src"), "*.cs", SearchOption.AllDirectories)
             .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") && writer.IsMatch(File.ReadAllText(f))).ToArray();
         Assert.Empty(offenders);

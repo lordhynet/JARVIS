@@ -7,7 +7,9 @@ namespace Jarvis.Orchestrator.Forge;
 // Availability plus a continuity proof: HostInstance is fresh per process and Generation increments on every configuration
 // reload and on any read-observed change, so an unchanged (HostInstance, Generation) means no availability change can have
 // happened in between on a supported path. An empty HostInstance proves nothing and continuity checks must fail closed.
-public sealed record ForgeAvailabilitySnapshot(bool Enabled, Guid HostInstance, long Generation);
+// LanguagePracticeEnabled: the operator switch for language speaking practice, read in the same snapshot as the rest of Forge
+// availability so one generation covers both. False for every implementation that doesn't say otherwise.
+public sealed record ForgeAvailabilitySnapshot(bool Enabled, Guid HostInstance, long Generation, bool LanguagePracticeEnabled = false);
 public interface IForgeAvailability
 {
     bool Enabled { get; }
