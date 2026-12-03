@@ -76,7 +76,7 @@ public sealed class LabPracticeRemovalTests
         Assert.Equal(403, (await Refusal(() => lab.Practice.RetireAsync(new(false, "lab-phone", "hash", "unlocked"), item, 2))).Item1);
         Assert.Equal(404, (await Refusal(() => lab.Practice.RetireAsync(Owner, Guid.NewGuid(), 2))).Item1);
         Assert.Equal((409, "That lesson changed. Reload it."), await Refusal(() => lab.Practice.RetireAsync(Owner, item, 1)));
-        Assert.True((await lab.Export()).Learning!.Any(x => x.Id == card.Id));                    // nothing removed by a refusal
+        Assert.Contains((await lab.Export()).Learning!, x => x.Id == card.Id);                  // nothing removed by a refusal
         await lab.Practice.RetireAsync(Owner, item, 2);
         Assert.Equal((409, "That lesson isn't in practice."), await Refusal(() => lab.Practice.RetireAsync(Owner, item, 3)));
     }
