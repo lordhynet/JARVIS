@@ -95,6 +95,14 @@ public static class LabEndpoints
                 return lessons.ReviewAsync(Actor(context), id, request.ExpectedRevision, request.Accept, ct);
             })
             .WithTags("Engineering Lab sources").RequireAuthorization(CorePolicies.Owner);
+        // ADR 0049 §3: put an accepted lesson's question into practice. Owner, no step-up (it spends nothing), with the epoch.
+        app.MapPost(Prefix + "/lessons/{id:guid}/publish", (Guid id, PublishLabLessonRequest request, HttpContext context,
+                Jarvis.Api.Ingestion.LabPracticeService practice, CancellationToken ct) =>
+            {
+                RequireEpoch(context);
+                return practice.PublishAsync(Actor(context), id, request.RequestId, request.ExpectedRevision, ct);
+            })
+            .WithTags("Engineering Lab sources").RequireAuthorization(CorePolicies.Owner);
 
         // The source registry on the phone (ADR 0045 and 0046): a granted Lab device may read it, and may apply one owner action
         // per verified PIN. Two requests per action: a challenge for the exact action, then the action with that challenge and
@@ -154,6 +162,7 @@ public static class LabEndpoints
 
     /// <summary>The owner accepts (true) or rejects (false) a lesson, against the revision last seen.</summary>
     public sealed record ReviewLabLessonRequest(int ExpectedRevision, bool Accept);
+    public sealed record PublishLabLessonRequest(Guid RequestId, int ExpectedRevision);
 
     /// <summary>One owner action on a source, against the revision the owner last saw.</summary>
     public sealed record LabSourceActionRequest(LabSourceAction Action, long BaseRevision, TermsCheckRequest? Terms = null, SourceOperation? Requested = null,

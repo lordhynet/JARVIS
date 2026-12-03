@@ -187,6 +187,10 @@ public sealed class LabDerivationService(ICoreTransaction transaction, IPrivacyR
             var item = await writes.ReadLabDerivedItemAsync(OwnerScope, id);
             Guard.Require(item is not null, 404, "There's no lesson with that ID.");
             Guard.Require(item!.Status != LabDerivedItemStatus.Withdrawn, 409, "That lesson was withdrawn with its source.");
+            // ADR 0049 §2: accept and reject move only between Draft, Accepted and Rejected; a lesson in practice, retired or quarantined
+            // is changed only by its own actions.
+            Guard.Require(item.Status is LabDerivedItemStatus.Draft or LabDerivedItemStatus.Accepted or LabDerivedItemStatus.Rejected, 409,
+                "That lesson is in practice or was taken out of it, so it can't be accepted or rejected now.");
             Guard.Require(item.Revision == expectedRevision, 409, "That lesson changed. Reload it.");
             var reviewed = item with { Status = accept ? LabDerivedItemStatus.Accepted : LabDerivedItemStatus.Rejected, Revision = item.Revision + 1 };
             await writes.SaveLabDerivedItemAsync(reviewed);
