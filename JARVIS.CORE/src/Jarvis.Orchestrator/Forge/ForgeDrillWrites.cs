@@ -28,6 +28,22 @@ public sealed class ForgeDrillWrites(ICoreTransaction transaction, IForgeAvailab
     // ID is VoicePracticeService.Operation("answer", session, utterance) (one capture, one answer), the text is the captured turn's
     // text, the question is the drill's current step, and the consumed start or any speech from before the drill existed is
     // refused as an answer (the same eligibility as ordinary voice practice).
+    // Resume (PF-04, PF-05): ends an active language drill of this conversation whose content no longer exists in the running
+    // code, with the recorded reason language_content_changed, committed. It re-checks inside the transaction and changes nothing
+    // for any other drill, so it never ends a drill that can still run. Returns whether it ended one.
+    public Task<bool> EndChangedLanguageDrillAsync(Guid sessionId, Guid drillId, CancellationToken ct = default) =>
+        transaction.ExecuteAsync(writes =>
+        {
+            var s = writes.Runtime;
+            if (!s.TrainingDrills.TryGetValue(drillId, out var drill) || drill.SessionId != sessionId || drill.Status != "Active" ||
+                drill.Language is null || drill.Forge is not { } forge || drill.AttemptIds.Count >= drill.Steps.Count ||
+                LanguagePracticeTurns.CurrentItem(drill, drill.Steps[drill.AttemptIds.Count]) is not null)
+                return Task.FromResult(false);
+            s.TrainingDrills[drill.Id] = drill with { Status = "Cancelled", Revision = checked(drill.Revision + 1),
+                Forge = forge with { EndedReason = LanguagePracticeTurns.ContentChanged } };
+            return Task.FromResult(true);
+        }, ct);
+
     public async Task<TrainingAttempt> SubmitAnswerAsync(ForgeVoiceContext context, Guid reservationId, Guid drillId, Guid utteranceId,
         CancellationToken ct = default)
     {
