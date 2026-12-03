@@ -89,7 +89,8 @@ public sealed class ManagedAi(IHttpClientFactory clients, IConfiguration config,
             profile == "Voice" ? CompanionVoiceProtocol.Version : 0); }
     }
     public static Guid Operation(string kind, Guid scope, Guid request) => new(SHA256.HashData(Encoding.UTF8.GetBytes($"{kind}:{scope}:{request}"))[..16]);
-    public async Task<JsonElement> TextAsync(Guid id, Guid scope, string profile, object payload, UsageLane lane, CancellationToken ct, ReviewedTextRates? reviewed = null, bool preReserved = false)
+    public async Task<JsonElement> TextAsync(Guid id, Guid scope, string profile, object payload, UsageLane lane, CancellationToken ct, ReviewedTextRates? reviewed = null, bool preReserved = false,
+        bool cacheResult = true)
     {
         reviewed ??= rateCards.ReadText(profile, profile == "Research" ? TextCapability.GroundedPublicSearch : TextCapability.JsonReasoning,
             profile == "Research" ? ReasoningDataClass.Public : ReasoningDataClass.Personal);
@@ -132,11 +133,13 @@ public sealed class ManagedAi(IHttpClientFactory clients, IConfiguration config,
             Guard.Require(!settled.ReconciliationRequired, 502, "Provider usage exceeded the reserved bound; reconcile before further paid work.");
         }
         var raw = result.GetRawText(); Guard.Require(Encoding.UTF8.GetByteCount(raw) <= 500000, 502, "AI response exceeded the storage bound.");
-        await store.UpdateAsync(s =>
+        // The source must still be current either way; only a caller that keeps no record of its own has the raw reply cached.
+        if (cacheResult) await store.UpdateAsync(s =>
         {
             RequireSourceCurrent(s, scope, clock.GetUtcNow());
             s.ProviderResults[id] = new(id, scope, fingerprint, raw, clock.GetUtcNow()); return true;
         }, ct);
+        else await store.ReadAsync(s => { RequireSourceCurrent(s, scope, clock.GetUtcNow()); return true; }, ct);
         return result;
     }
     internal static void RequireSourceCurrent(RuntimeState s, Guid scope, DateTimeOffset? at = null)
