@@ -50,7 +50,8 @@ public sealed class GeneratedPracticeAnswerTests
             foreach (var q in QuestionBank.All.Where(q => q.Domain == LearningDomain.SystemDesign))
             {
                 var a = Guid.NewGuid();
-                s.TrainingAttempts[a] = new(a, Guid.NewGuid(), q.Id, q.Version, TrainingMode.RapidDrill, 1, 1, false, now.AddDays(-1), [new(1, "answer", "voice", now)], []);
+                // Sequence 0: these older fixture attempts sort after every real attempt, however many authored questions the topic has.
+                s.TrainingAttempts[a] = new(a, Guid.NewGuid(), q.Id, q.Version, TrainingMode.RapidDrill, 0, 1, false, now.AddDays(-1), [new(1, "answer", "voice", now)], []);
             }
             return true;
         });
