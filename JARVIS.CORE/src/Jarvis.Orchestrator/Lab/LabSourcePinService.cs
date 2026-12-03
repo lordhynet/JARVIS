@@ -19,7 +19,8 @@ public sealed record LabSourcePinStatus(bool Set, bool Enabled, int Failures, Da
 /// </list>
 /// Checking a PIN from the phone is not here; it belongs to the challenge and verify step.
 /// </summary>
-public sealed class LabSourcePinService(ICoreTransaction transaction, IPrivacyReader privacy, TimeProvider clock)
+public sealed class LabSourcePinService(ICoreTransaction transaction, IPrivacyReader privacy, TimeProvider clock,
+    LabSourcePinChallenges? challenges = null)
 {
     public const string OwnerScope = LabNotebookService.OwnerScope;
     private static readonly LabSourcePinStatus NotSet = new(false, false, 0, null, null, LabSourcePinGate.NotSet);
@@ -37,34 +38,41 @@ public sealed class LabSourcePinService(ICoreTransaction transaction, IPrivacyRe
         return await transaction.ExecuteAsync(async writes => Status(await writes.ReadLabSourcePinAsync(OwnerScope)), ct);
     }
 
+    // A challenge issued before the PIN was replaced, switched off or removed must not outlive that change.
+    private async Task<LabSourcePinStatus> ThenClearChallenges(Task<LabSourcePinStatus> change)
+    {
+        var status = await change; challenges?.Clear(); return status;
+    }
+
     public Task<LabSourcePinStatus> SetAsync(LabActor actor, string? pin, CancellationToken ct = default)
     {
         RequireOwner(actor);
         var problem = LabSourcePin.Problem(pin);
         Guard.Require(problem is null, 400, problem ?? "");
         var created = LabSourcePin.Create(pin!, clock.GetUtcNow());
-        return transaction.ExecuteAsync(async writes =>
+        return ThenClearChallenges(transaction.ExecuteAsync(async writes =>
         {
             var current = await writes.ReadLabSourcePinAsync(OwnerScope);
             var record = Record(created, (current?.Revision ?? 0) + 1);
             await writes.SaveLabSourcePinAsync(record);
             return Status(record);
-        }, ct);
+        }, ct));
     }
 
-    public Task<LabSourcePinStatus> DisableAsync(LabActor actor, CancellationToken ct = default) => ChangeAsync(actor, LabSourcePin.Disable, ct);
+    public Task<LabSourcePinStatus> DisableAsync(LabActor actor, CancellationToken ct = default) =>
+        ThenClearChallenges(ChangeAsync(actor, LabSourcePin.Disable, ct));
 
     public Task<LabSourcePinStatus> ReenableAsync(LabActor actor, CancellationToken ct = default) => ChangeAsync(actor, LabSourcePin.Reenable, ct);
 
     public Task<LabSourcePinStatus> RemoveAsync(LabActor actor, CancellationToken ct = default)
     {
         RequireOwner(actor);
-        return transaction.ExecuteAsync(async writes =>
+        return ThenClearChallenges(transaction.ExecuteAsync(async writes =>
         {
             Guard.Require(await writes.ReadLabSourcePinAsync(OwnerScope) is not null, 404, "No Lab-sources PIN is set.");
             await writes.DeleteLabSourcePinAsync(OwnerScope);
             return NotSet;
-        }, ct);
+        }, ct));
     }
 
     private Task<LabSourcePinStatus> ChangeAsync(LabActor actor, Func<LabSourcePinState, LabSourcePinState> change, CancellationToken ct)

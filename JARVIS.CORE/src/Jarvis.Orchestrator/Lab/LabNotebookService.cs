@@ -135,7 +135,7 @@ public sealed class LabNotebookService(ICoreTransaction transaction, IDeviceGran
     }
 
     // Effect-time authority, inside the transaction: the device's current credential and an active Lab grant bound to it.
-    private async Task RequireAuthorityAsync(ICoreTransactionWrites writes, LabActor actor)
+    public async Task RequireAuthorityAsync(ICoreTransactionWrites writes, LabActor actor)
     {
         if (actor.Owner) return;
         var now = clock.GetUtcNow();
