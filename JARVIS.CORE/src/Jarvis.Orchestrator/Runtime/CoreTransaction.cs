@@ -54,6 +54,8 @@ public interface ICoreTransactionWrites
     Task<int> PurgeLabSourceTextAsync(string ownerScope, string sourceKey, DateTimeOffset at) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task<LabIngestionRequestRecord?> ReadLabIngestionRequestAsync(string ownerScope, Guid requestId) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task<int> CountLabIngestionRequestsAsync(string ownerScope) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    // One tally per source that has any stored version or fetch request, counted from committed rows. Read-only reporting.
+    Task<IReadOnlyList<LabSourceIngestionTally>> TallyLabIngestionAsync(string ownerScope) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task SaveLabIngestionRequestAsync(LabIngestionRequestRecord request) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     // The Lab-sources PIN (ADR 0046): one record per owner, or none. No permissive default. Each save must advance Revision by
     // exactly one; a stale save fails the transaction, so a counted wrong PIN is never overwritten.
@@ -185,6 +187,10 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
         public Task<int> CountLabIngestionRequestsAsync(string ownerScope) => Task.FromResult(
             boundary.LabIngestionRequests.Where(p => !stagedRequests.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedRequests.Values).Count(x => x.OwnerScope == ownerScope));
         public Task SaveLabIngestionRequestAsync(LabIngestionRequestRecord request) { stagedRequests[(request.OwnerScope, request.RequestId)] = request; return Task.CompletedTask; }
+        public Task<IReadOnlyList<LabSourceIngestionTally>> TallyLabIngestionAsync(string ownerScope) =>
+            Task.FromResult(LabIngestionTallies.From(boundary.LabSourceVersions.Values.Where(x => x.OwnerScope == ownerScope)
+                    .Select(x => (x.SourceKey, x.Status, x.TextBytes, x.RetrievedAt)),
+                boundary.LabIngestionRequests.Values.Where(x => x.OwnerScope == ownerScope).Select(x => (x.SourceKey, x.State, x.StartedAt))));
         // ADR 0046. A staged null means the PIN was deleted in this transaction.
         private readonly Dictionary<string, LabSourcePinRecord?> stagedPins = [];
         public Task<LabSourcePinRecord?> ReadLabSourcePinAsync(string ownerScope) =>
@@ -358,5 +364,32 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
         }
 
         private Dictionary<Guid, DeviceGrant> Grants() => stagedGrants ??= new(boundary.DeviceGrants);
+    }
+}
+
+/// <summary>Builds per-source ingestion tallies from version and request facts. Shared by both stores so they count the same way.</summary>
+public static class LabIngestionTallies
+{
+    public static IReadOnlyList<LabSourceIngestionTally> From(IEnumerable<(string SourceKey, LabSourceVersionStatus Status, long TextBytes, DateTimeOffset RetrievedAt)> versions,
+        IEnumerable<(string SourceKey, LabIngestionState State, DateTimeOffset StartedAt)> requests) =>
+        FromGroups(versions.GroupBy(v => (v.SourceKey, v.Status)).Select(g => (g.Key.SourceKey, g.Key.Status, g.Count(), g.Sum(v => v.TextBytes), g.Max(v => v.RetrievedAt))),
+            requests.GroupBy(r => (r.SourceKey, r.State)).Select(g => (g.Key.SourceKey, g.Key.State, g.Count(), g.Max(r => r.StartedAt))));
+
+    /// <summary>From rows already grouped by source and status (as a database returns them).</summary>
+    public static IReadOnlyList<LabSourceIngestionTally> FromGroups(
+        IEnumerable<(string SourceKey, LabSourceVersionStatus Status, int Count, long TextBytes, DateTimeOffset LastRetrievedAt)> versions,
+        IEnumerable<(string SourceKey, LabIngestionState State, int Count, DateTimeOffset LastStartedAt)> requests)
+    {
+        var v = versions.ToLookup(x => x.SourceKey); var r = requests.ToLookup(x => x.SourceKey);
+        return v.Select(x => x.Key).Union(r.Select(x => x.Key)).Order(StringComparer.Ordinal).Select(key =>
+        {
+            int Versions(LabSourceVersionStatus status) => v[key].Where(x => x.Status == status).Sum(x => x.Count);
+            int Requests(LabIngestionState state) => r[key].Where(x => x.State == state).Sum(x => x.Count);
+            return new LabSourceIngestionTally(key, Versions(LabSourceVersionStatus.Stored), Versions(LabSourceVersionStatus.Quarantined), Versions(LabSourceVersionStatus.Purged),
+                v[key].Where(x => x.Status == LabSourceVersionStatus.Stored).Sum(x => x.TextBytes),
+                v[key].Any() ? v[key].Max(x => x.LastRetrievedAt) : null,
+                r[key].Sum(x => x.Count), Requests(LabIngestionState.Refused), Requests(LabIngestionState.Discarded), Requests(LabIngestionState.Started),
+                r[key].Any() ? r[key].Max(x => x.LastStartedAt) : null);
+        }).ToArray();
     }
 }

@@ -146,8 +146,18 @@ export function initSources({ api, node, button, notice }) {
     } catch (error) { if (token === generation) notice(error.message, true); }
   }
 
-  function render(sources) {
+  // Supplement §3: what has been fetched per source, from Core's counts. Shown only for a source with something to count.
+  function fetchedLine(tally) {
+    const last = tally.lastRetrievedAt ? ` · last stored ${new Date(tally.lastRetrievedAt).toLocaleString()}` : '';
+    const trouble = [[tally.refused, 'refused'], [tally.discarded, 'discarded'], [tally.unfinished, 'unfinished']].filter(([count]) => count > 0).map(([count, word]) => `${count} ${word}`).join(', ');
+    return `Fetched: ${tally.stored} stored, ${tally.quarantined} quarantined, ${tally.purged} removed · ${tally.requests} requests${trouble ? ` (${trouble})` : ''}${last}`;
+  }
+
+  function render(sources, summary = { fetchingEnabled: false, sources: [] }) {
     list.replaceChildren();
+    const fetching = node('p', summary.fetchingEnabled ? 'Fetching is switched on for this Core.' : 'Fetching is switched off on this Core. Sites can be approved, but no page is requested.');
+    fetching.dataset.fetching = String(summary.fetchingEnabled); list.append(fetching);
+    const tallies = new Map(summary.sources.map(tally => [tally.sourceKey, tally]));
     for (const source of sources) {
       const row = node('div', '', 'list-item'); row.dataset.source = source.key;
       row.append(node('strong', `${source.name} · ${source.state}`), node('p', source.root));
@@ -155,6 +165,7 @@ export function initSources({ api, node, button, notice }) {
         ? `Terms: ${source.terms.licence}, checked ${source.terms.checkedOn} by ${source.terms.reviewer}${source.terms.privateUseOnly ? ' · private use only' : ''}`
         : 'No terms check recorded: link only.'));
       row.append(node('p', `Allowed now: ${source.permitted || 'nothing'}${source.mayFetch ? ' · may be fetched' : ''}${source.neverFetch ? ' · never fetched' : ''}`));
+      if (tallies.has(source.key)) { const fetched = node('p', fetchedLine(tallies.get(source.key))); fetched.dataset.fetched = source.key; row.append(fetched); }
       const actions = node('div', '', 'actions');
       const action = (label, name) => actions.append(button(label, async () => { if (await act(source.key, { action: name, baseRevision: source.revision })) notice(`${source.name}: ${label.toLowerCase()} done.`); }));
       if ((source.state === 'Proposed' || source.state === 'Paused') && source.terms && !source.neverFetch) action('Approve', 'Approve');
@@ -175,9 +186,9 @@ export function initSources({ api, node, button, notice }) {
   async function load() {
     const token = generation;
     // The epoch is read with the list, and is the one every later change from this view carries.
-    const [status, sources, pin] = await Promise.all([api('/privacy/status'), api('/lab/v1/sources'), api('/lab/v1/source-pin')]);
+    const [status, sources, pin, summary] = await Promise.all([api('/privacy/status'), api('/lab/v1/sources'), api('/lab/v1/source-pin'), api('/lab/v1/sources/summary')]);
     if (token !== generation) return;
-    loadedEpoch = status.epoch; render(sources); renderPin(pin);
+    loadedEpoch = status.epoch; render(sources, summary); renderPin(pin);
   }
 
   return { load, clear() { generation++; loadedEpoch = null; list.replaceChildren(); pinInput.value = ''; pinState.textContent = ''; pinActions.replaceChildren(); } };

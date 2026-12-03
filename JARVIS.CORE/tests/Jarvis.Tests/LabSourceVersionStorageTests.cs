@@ -92,6 +92,31 @@ public sealed class LabSourceVersionStorageTests
         });
     }
 
+    // After the scenario: versions 1, 2, 4 and 5 purged, version 3 quarantined, one request stored. Counted from committed rows.
+    internal static async Task AssertTally(ICoreTransaction store)
+    {
+        var tally = Assert.Single(await store.ExecuteAsync(w => w.TallyLabIngestionAsync(Owner)));
+        Assert.Equal((Book, 0, 1, 4, 0L, At.AddMinutes(5)), (tally.SourceKey, tally.Stored, tally.Quarantined, tally.Purged, tally.StoredBytes, tally.LastRetrievedAt));
+        Assert.Equal((1, 0, 0, 0, At), (tally.Requests, tally.Refused, tally.Discarded, tally.Unfinished, tally.LastRequestAt));
+        Assert.Empty(await store.ExecuteAsync(w => w.TallyLabIngestionAsync("someone-else")));
+        // More requests for the same and another source: refused, discarded and unfinished are counted apart.
+        await store.ExecuteAsync(async w =>
+        {
+            await w.SaveLabIngestionRequestAsync(Request(Guid.NewGuid(), LabIngestionState.Refused) with { StartedAt = At.AddMinutes(20) });
+            await w.SaveLabIngestionRequestAsync(Request(Guid.NewGuid(), LabIngestionState.Discarded) with { StartedAt = At.AddMinutes(10) });
+            await w.SaveLabIngestionRequestAsync(Request(Guid.NewGuid()) with { SourceKey = "aws-builders-library", StartedAt = At.AddMinutes(30) });
+            await w.AddLabSourceVersionAsync(Version(6, text: "kept"));
+            return 0;
+        });
+        var after = await store.ExecuteAsync(w => w.TallyLabIngestionAsync(Owner));
+        Assert.Equal(["aws-builders-library", Book], after.Select(x => x.SourceKey));
+        Assert.Equal((0, 0, 0, 1, 0, 0, 1, At.AddMinutes(30)), (after[0].Stored, after[0].Quarantined, after[0].Purged, after[0].Requests, after[0].Refused, after[0].Discarded,
+            after[0].Unfinished, after[0].LastRequestAt));
+        Assert.Null(after[0].LastRetrievedAt);
+        Assert.Equal((1, 1, 4, 4L, At.AddMinutes(6), 3, 1, 1, 0, At.AddMinutes(20)), (after[1].Stored, after[1].Quarantined, after[1].Purged, after[1].StoredBytes,
+            after[1].LastRetrievedAt, after[1].Requests, after[1].Refused, after[1].Discarded, after[1].Unfinished, after[1].LastRequestAt));
+    }
+
     internal static void AssertExport(CoreDataExport export, Guid requestId)
     {
         Assert.Equal([1, 2, 3, 4, 5], export.LabSourceVersions!.Select(x => x.Sequence));
@@ -106,6 +131,7 @@ public sealed class LabSourceVersionStorageTests
     {
         using var host = new JarvisApiFactory();
         await Scenario(host.Services.GetRequiredService<ICoreTransaction>(), Guid.NewGuid());
+        await AssertTally(host.Services.GetRequiredService<ICoreTransaction>());
     }
 
     [Fact]
@@ -140,6 +166,8 @@ public sealed partial class PostgresSessionTests
             await LabSourceVersionStorageTests.Scenario(first.Services.GetRequiredService<ICoreTransaction>(), id);
         using var restarted = new PostgresApiFactory(database.ConnectionString);
         LabSourceVersionStorageTests.AssertExport(await restarted.Services.GetRequiredService<IPrivacyReader>().ExportAsync(DateTimeOffset.UtcNow), id);
+        using (var counted = new PostgresApiFactory(database.ConnectionString))
+            await LabSourceVersionStorageTests.AssertTally(counted.Services.GetRequiredService<ICoreTransaction>());
         using var owner = restarted.AuthorisedClient();
         await LabSourceStorageTests.Erase(owner);
         var after = await restarted.Services.GetRequiredService<IPrivacyReader>().ExportAsync(DateTimeOffset.UtcNow);

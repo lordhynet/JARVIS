@@ -52,6 +52,17 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
         }, ct);
     }
 
+    /// <summary>
+    /// What has been fetched, per source (supplement §3: sources, last run, quarantined items and failures). Owner only, read-only,
+    /// counted from committed rows, and only for sources that have any stored version or fetch request. No page text is read.
+    /// </summary>
+    public async Task<IReadOnlyList<LabSourceIngestionTally>> IngestionSummaryAsync(LabActor actor, CancellationToken ct = default)
+    {
+        RequireOwner(actor);
+        if (Erased(await privacy.StatusAsync(ct))) return [];
+        return await transaction.ExecuteAsync(writes => writes.TallyLabIngestionAsync(OwnerScope), ct);
+    }
+
     public const int MaximumVersionsListed = 50;
 
     /// <summary>

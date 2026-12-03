@@ -229,3 +229,23 @@ test('the stored pages list is read without step-up and says when nothing is sto
   expect(sent[0]['x-jarvis-owner-key']).toBeUndefined();
   expect(sent[0]['x-jarvis-owner-elevation']).toBeUndefined();
 });
+
+// Supplement §3: the panel says whether fetching is switched on and shows Core's counts. This test Core has fetching off.
+test('the panel says fetching is off and the summary is read without step-up', async ({ page }) => {
+  const headers = { 'X-Jarvis-Key': 'browser-test-only-key' };
+  const direct = await (await page.request.get('/api/lab/v1/sources/summary', { headers })).json();
+  expect(direct.fetchingEnabled).toBe(false);
+  expect(Array.isArray(direct.sources)).toBe(true);
+  expect(direct.sources.every(tally => tally.stored === 0 && tally.quarantined === 0)).toBe(true);   // nothing can be stored while fetching is off
+
+  const sent = [];
+  page.on('request', request => { if (new URL(request.url()).pathname === '/api/lab/v1/sources/summary') sent.push(request.headers()); });
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill(headers['X-Jarvis-Key']);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Lab sources', exact: true }).click();
+  const panel = page.locator('[data-panel=sources]');
+  await expect(panel.locator('[data-fetching="false"]')).toHaveText('Fetching is switched off on this Core. Sites can be approved, but no page is requested.');
+  await expect(panel.locator('[data-source="google-sre-book"]')).toBeVisible();
+  expect(sent.length).toBeGreaterThan(0);
+  expect(sent[0]['x-jarvis-owner-key']).toBeUndefined();
+});

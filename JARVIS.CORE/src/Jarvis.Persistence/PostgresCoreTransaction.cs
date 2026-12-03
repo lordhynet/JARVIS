@@ -171,6 +171,17 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
         public async Task<LabIngestionRequestRecord?> ReadLabIngestionRequestAsync(string ownerScope, Guid requestId) =>
             (db.LabIngestionRequests.Local.SingleOrDefault(x => x.OwnerScope == ownerScope && x.RequestId == requestId) ??
                 await db.LabIngestionRequests.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope && x.RequestId == requestId, ct))?.Contract();
+        // Committed rows only, grouped in SQL; the text column is never read.
+        public async Task<IReadOnlyList<LabSourceIngestionTally>> TallyLabIngestionAsync(string ownerScope)
+        {
+            var versions = await db.LabSourceVersions.AsNoTracking().Where(x => x.OwnerScope == ownerScope).GroupBy(x => new { x.SourceKey, x.Status })
+                .Select(g => new { g.Key.SourceKey, g.Key.Status, Count = g.Count(), Bytes = g.Sum(x => x.TextBytes), Last = g.Max(x => x.RetrievedAt) }).ToListAsync(ct);
+            var requests = await db.LabIngestionRequests.AsNoTracking().Where(x => x.OwnerScope == ownerScope).GroupBy(x => new { x.SourceKey, x.State })
+                .Select(g => new { g.Key.SourceKey, g.Key.State, Count = g.Count(), Last = g.Max(x => x.StartedAt) }).ToListAsync(ct);
+            return LabIngestionTallies.FromGroups(
+                versions.Select(x => (x.SourceKey, (LabSourceVersionStatus)x.Status, x.Count, x.Bytes, x.Last)),
+                requests.Select(x => (x.SourceKey, (LabIngestionState)x.State, x.Count, x.Last)));
+        }
         public async Task<int> CountLabIngestionRequestsAsync(string ownerScope) =>
             await db.LabIngestionRequests.CountAsync(x => x.OwnerScope == ownerScope, ct) +
             db.ChangeTracker.Entries<LabIngestionRequestRow>().Count(e => e.State == EntityState.Added && e.Entity.OwnerScope == ownerScope);
