@@ -243,6 +243,7 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             Guard.Require(!boundary.LabDerivedItems.ContainsKey(id) && !stagedDerived.ContainsKey(id), 409, "That derived item was already recorded.");
             Guard.Require(item.Revision == 1 && !DerivedItems().Any(x => x.OwnerScope == item.OwnerScope && x.RequestId == item.RequestId), 409,
                 "That request already stored its item.");
+            RequirePublishingUnique(item);
             stagedDerived[id] = item; return Task.CompletedTask;
         }
         public Task<LabDerivedItemRecord?> ReadLabDerivedItemAsync(string ownerScope, Guid id) =>
@@ -255,12 +256,16 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             var id = (item.OwnerScope, item.Id);
             var current = stagedDerived.GetValueOrDefault(id) ?? boundary.LabDerivedItems.GetValueOrDefault(id);
             Guard.Require(current is not null && item.Revision == current.Revision + 1, 409, "That lesson changed at the same time. Reload it.");
-            // The same uniqueness the database enforces with its filtered indexes.
+            RequirePublishingUnique(item);
+            stagedDerived[id] = item; return Task.CompletedTask;
+        }
+        // The same uniqueness the database's filtered indexes enforce, on insert and update alike (LPST-L1).
+        private void RequirePublishingUnique(LabDerivedItemRecord item)
+        {
             Guard.Require(item.PromptHash is null || !DerivedItems().Any(x => x.OwnerScope == item.OwnerScope && x.Id != item.Id && x.PromptHash == item.PromptHash), 409,
                 "That question is already in practice.");
             Guard.Require(item.PublishRequestId is null || !DerivedItems().Any(x => x.OwnerScope == item.OwnerScope && x.Id != item.Id && x.PublishRequestId == item.PublishRequestId), 409,
                 "That publish request was already used.");
-            stagedDerived[id] = item; return Task.CompletedTask;
         }
         public Task<LabSourceVersionRecord?> ReadLabSourceVersionTextAsync(string ownerScope, string sourceKey, int sequence) =>
             Task.FromResult(Versions().SingleOrDefault(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey && x.Sequence == sequence));

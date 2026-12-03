@@ -259,7 +259,8 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
             if (command.Action == LabSourceAction.Exclude) await writes.PurgeLabSourceTextAsync(OwnerScope, key, now);
             // ADR 0048 (owner answer 3): excluding a source also withdraws its lessons and deletes their text.
             if (command.Action == LabSourceAction.Exclude) await writes.WithdrawLabDerivedItemsAsync(OwnerScope, key, now);
-            await writes.SaveLabSourceAsync(Record(result, revision, sequence, record.CreatedAt, now, record.NextVersionSequence));   // VERSTORE1: owner actions keep the version sequence
+            // VERSTORE1: owner actions keep the version sequence. LPST1: and the source's practice topic (ADR 0049).
+            await writes.SaveLabSourceAsync(Record(result, revision, sequence, record.CreatedAt, now, record.NextVersionSequence) with { PracticeDomain = record.PracticeDomain });
             return View(result, revision);
         }, ct);
     }
