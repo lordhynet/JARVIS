@@ -108,6 +108,8 @@ public sealed class TrainingService(IRuntimeStore store, ISessionReader sessions
             var kind = source == "self" ? "assessment" : "assessment:" + source;
             if (Replay(state, request.RequestId, kind, id, fingerprint) is { } replay) return replay;
             var attempt = Current(state, id, request.ExpectedRevision);
+            // PF-04: a practice turn is never assessed. Checked first, so the refusal names the real reason.
+            Guard.Require(attempt.Practice is null, 409, PracticeTurns.NotAssessed, PracticeTurns.Code);
             Guard.Require(!attempt.Skipped && request.TextRevision == attempt.TextRevision, 409, "Only the current non-skipped answer can be assessed.");
             Guard.Require(attempt.Assessments.Count < 5, 409, "Assessment history is full. Start a fresh practice attempt.");
             foreach (var score in scores)

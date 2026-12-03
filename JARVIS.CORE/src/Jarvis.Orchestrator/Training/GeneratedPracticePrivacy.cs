@@ -45,7 +45,8 @@ public static class GeneratedPracticePrivacy
 
         // Answers and assessments are cleared and tombstoned; content-derived receipt fingerprints are purged so a replay
         // can neither match old text nor restore it (existing purged-operation refusal).
-        var attempts = state.TrainingAttempts.Values.Where(a => questionIds.Contains(a.QuestionId)).ToArray();
+        // PF-04: a language practice turn or drill is authored content and is never purged here, whatever IDs a caller passes.
+        var attempts = state.TrainingAttempts.Values.Where(a => a.Practice is null && questionIds.Contains(a.QuestionId)).ToArray();
         foreach (var attempt in attempts)
         {
             var changed = attempt.DeletedAt is null || attempt.Answers.Count != 0 || attempt.Assessments.Count != 0 || attempt.CanonicalAssessmentId is not null;
@@ -61,6 +62,7 @@ public static class GeneratedPracticePrivacy
         // unanswered step was purged can no longer be answered, so an active one is cancelled rather than left pointing at it.
         foreach (var drill in state.TrainingDrills.Values.ToArray())
         {
+            if (drill.Language is not null) continue;
             if (!drill.Steps.Any(step => Purgeable(step) && !IsTombstone(step))) continue;   // idempotent: already purged
             var steps = drill.Steps.Select(step => Purgeable(step) && !IsTombstone(step) ? Tombstone(step) : step).ToArray();
             var pendingPurged = drill.Status == "Active" && drill.AttemptIds.Count < drill.Steps.Count && Purgeable(drill.Steps[drill.AttemptIds.Count]);

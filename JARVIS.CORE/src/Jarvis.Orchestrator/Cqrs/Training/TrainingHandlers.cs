@@ -38,14 +38,15 @@ public sealed class TrainingQueryHandlers(IRuntimeReader reader, TimeProvider cl
     }, ct);
     public Task<IReadOnlyList<TrainingAttemptSummary>> HandleAsync(ListTraining q, CancellationToken ct = default) =>
         reader.ReadAsync<IReadOnlyList<TrainingAttemptSummary>>(s => s.TrainingAttempts.Values
-            .Where(x => x.DeletedAt is null && x.SessionId == q.SessionId).OrderByDescending(x => x.Sequence)
+            .Where(x => x.DeletedAt is null && x.Practice is null && x.SessionId == q.SessionId).OrderByDescending(x => x.Sequence)
             .Take(50).Select(TrainingProjection.Summary).ToList(), ct);
     public Task<TrainingDashboard> HandleAsync(GetTrainingDashboard q, CancellationToken ct = default)
     {
         var zone = TrainingProjection.Zone(q.TimeZone);
         return reader.ReadAsync(s =>
         {
-            var attempts = s.TrainingAttempts.Values.Where(x => x.DeletedAt is null).ToList();
+            // PF-04: language practice turns are left out of every interview statistic.
+            var attempts = s.TrainingAttempts.Values.Where(x => x.DeletedAt is null && x.Practice is null).ToList();
             var ids = QuestionBank.All.Select(x => x.Id).ToHashSet();
             var cards = s.Learning.Values.Where(x => ids.Contains(x.Id) || x.GeneratedQuestionId == x.Id).ToList();
             // A domain mean that includes AI-generated questions says so in its source label.

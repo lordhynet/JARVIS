@@ -109,6 +109,8 @@ internal sealed class RuntimeTrainingSnapshot
         if (id == Guid.Empty || value is null || id != value.Id || value.SessionId == Guid.Empty || value.QuestionId == Guid.Empty ||
             !Enum.IsDefined(value.Mode) || value.Answers is null || value.Assessments is null || value.Answers.Any(a => a is null) ||
             value.Assessments.Any(a => a is null || a.Scores is null || a.Scores.Any(s => s is null))) throw Invalid();
+        // PF-04: a practice turn is checked for structure only, never against the live catalogue or profiles.
+        if (value.Practice is { WellFormed: false }) throw Invalid();
     }
     private static void Validate(Guid id, TrainingOperation? value)
     {

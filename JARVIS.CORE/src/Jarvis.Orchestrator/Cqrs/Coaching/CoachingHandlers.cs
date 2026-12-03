@@ -59,7 +59,7 @@ public sealed class CoachingQueryHandlers(IRuntimeReader reader, ISessionReader 
         Guard.Require(session is not null, 404, "Session not found.");
         return await reader.ReadAsync(s =>
         {
-            var technical = s.TrainingAttempts.Values.Where(x => x.SessionId == q.SessionId && x.DeletedAt is null).OrderBy(x => x.Sequence).ToList();
+            var technical = s.TrainingAttempts.Values.Where(x => x.SessionId == q.SessionId && x.DeletedAt is null && x.Practice is null).OrderBy(x => x.Sequence).ToList();
             var coaching = s.CoachingAttempts.Values.Where(x => x.SessionId == q.SessionId && x.DeletedAt is null).OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToList();
             var analyses = coaching.Select(x => CoachingService.View(s, x).Analysis).ToList();
             var rated = technical.Where(x => !x.Skipped && x.CanonicalAssessment?.ContentScore is not null)
