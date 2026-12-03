@@ -784,6 +784,9 @@ namespace Jarvis.Persistence.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
 
+                    b.Property<Guid?>("CardId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Content")
                         .HasColumnType("text");
 
@@ -811,6 +814,23 @@ namespace Jarvis.Persistence.Migrations
                     b.Property<bool>("PrivateUseOnly")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("PromptHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid?>("PublishRequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("PublishedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("PublishedDomain")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("RemovedReason")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
                     b.Property<Guid>("RequestId")
                         .HasColumnType("uuid");
 
@@ -836,6 +856,14 @@ namespace Jarvis.Persistence.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("OwnerScope", "Id");
+
+                    b.HasIndex("OwnerScope", "PromptHash")
+                        .IsUnique()
+                        .HasFilter("\"PromptHash\" IS NOT NULL");
+
+                    b.HasIndex("OwnerScope", "PublishRequestId")
+                        .IsUnique()
+                        .HasFilter("\"PublishRequestId\" IS NOT NULL");
 
                     b.HasIndex("OwnerScope", "RequestId")
                         .IsUnique();
@@ -1087,6 +1115,9 @@ namespace Jarvis.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(2048)
                         .HasColumnType("character varying(2048)");
+
+                    b.Property<int?>("PracticeDomain")
+                        .HasColumnType("integer");
 
                     b.Property<int>("Requested")
                         .HasColumnType("integer");

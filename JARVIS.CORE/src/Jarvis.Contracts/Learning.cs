@@ -31,7 +31,13 @@ public sealed record LearningItem(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? SourceRecordingId = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? RecordedQuestionId = null,
     // Set when the card comes from an AI-generated, unverified practice question; purge finds every copy through it.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? GeneratedQuestionId = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? GeneratedQuestionId = null,
+    // ADR 0049: set only on a card published from an accepted Lab lesson; carries the practice label and links. Removal finds every
+    // copy through LabProvenance.ItemId. Omitted when null, so every other card serialises exactly as before.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] LabProvenance? LabProvenance = null);
+
+/// <summary>Where a Lab card came from (ADR 0049 section 7), copied from the lesson when it was published.</summary>
+public sealed record LabProvenance(Guid ItemId, string SourceName, string Attribution, string Licence, bool PrivateUseOnly);
 
 /// <summary>How well a review went, on the standard 4-point scale used by FSRS/Anki.</summary>
 public enum ReviewRating

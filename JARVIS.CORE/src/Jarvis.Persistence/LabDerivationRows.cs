@@ -79,17 +79,27 @@ public sealed class LabDerivedItemRow
     public DateTimeOffset CreatedAt { get; set; }
     public int Revision { get; set; }
     public DateTimeOffset? WithdrawnAt { get; set; }
+    public Guid? CardId { get; set; }
+    public Guid? PublishRequestId { get; set; }
+    public int? PublishedDomain { get; set; }
+    public string? PromptHash { get; set; }
+    public DateTimeOffset? PublishedAt { get; set; }
+    public string? RemovedReason { get; set; }
     public LabDerivedItemRecord Contract() => new(OwnerScope, Id, RequestId, SourceKey, VersionSequence, ContentHash, TermsSequence, Licence, Attribution,
-        PrivateUseOnly, ModelRoute, (LabDerivedItemStatus)Status, Content, ContentBytes, CreatedAt, Revision, WithdrawnAt);
+        PrivateUseOnly, ModelRoute, (LabDerivedItemStatus)Status, Content, ContentBytes, CreatedAt, Revision, WithdrawnAt,
+        CardId, PublishRequestId, (LearningDomain?)PublishedDomain, PromptHash, PublishedAt, RemovedReason);
     public void Apply(LabDerivedItemRecord r)
     {
         RequestId = r.RequestId; SourceKey = r.SourceKey; VersionSequence = r.VersionSequence; ContentHash = r.ContentHash; TermsSequence = r.TermsSequence;
         Licence = r.Licence; Attribution = r.Attribution; PrivateUseOnly = r.PrivateUseOnly; ModelRoute = r.ModelRoute; Status = (int)r.Status;
         Content = r.Content; ContentBytes = r.ContentBytes; CreatedAt = r.CreatedAt; Revision = r.Revision; WithdrawnAt = r.WithdrawnAt;
+        CardId = r.CardId; PublishRequestId = r.PublishRequestId; PublishedDomain = (int?)r.PublishedDomain; PromptHash = r.PromptHash;
+        PublishedAt = r.PublishedAt; RemovedReason = r.RemovedReason;
     }
     public void Withdraw(DateTimeOffset at)
     {
-        Status = (int)LabDerivedItemStatus.Withdrawn; Content = null; ContentBytes = 0; WithdrawnAt = at; Revision = checked(Revision + 1);
+        Status = (int)LabDerivedItemStatus.Withdrawn; Content = null; ContentBytes = 0; WithdrawnAt = at; PromptHash = null;
+        Revision = checked(Revision + 1);
     }
     public static void Configure(ModelBuilder model) => model.Entity<LabDerivedItemRow>(b =>
     {
@@ -100,5 +110,9 @@ public sealed class LabDerivedItemRow
         b.Property(x => x.Revision).IsConcurrencyToken();
         b.HasIndex(x => new { x.OwnerScope, x.SourceKey, x.VersionSequence });
         b.HasIndex(x => new { x.OwnerScope, x.RequestId }).IsUnique();
+        // ADR 0049: a prompt hash is held only while Published, so this enforces one published card per normalised prompt.
+        b.Property(x => x.PromptHash).HasMaxLength(64); b.Property(x => x.RemovedReason).HasMaxLength(40);
+        b.HasIndex(x => new { x.OwnerScope, x.PromptHash }).IsUnique().HasFilter("\"PromptHash\" IS NOT NULL");
+        b.HasIndex(x => new { x.OwnerScope, x.PublishRequestId }).IsUnique().HasFilter("\"PublishRequestId\" IS NOT NULL");
     });
 }

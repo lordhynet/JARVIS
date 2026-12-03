@@ -74,6 +74,11 @@ public interface ICoreTransactionWrites
     Task SaveLabDerivedItemAsync(LabDerivedItemRecord item) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     // With a version, only that version's items (a single-version purge); without, the whole source's (an exclusion).
     Task<int> WithdrawLabDerivedItemsAsync(string ownerScope, string sourceKey, DateTimeOffset at, int? versionSequence = null) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    // ADR 0049: published items. Counted across sources; listed per source (optionally one version) for quarantine; found by publish request or prompt hash.
+    Task<int> CountPublishedLabItemsAsync(string ownerScope) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task<IReadOnlyList<LabDerivedItemRecord>> ListPublishedLabItemsAsync(string ownerScope, string sourceKey, int? versionSequence = null) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task<LabDerivedItemRecord?> FindLabItemByPublishRequestAsync(string ownerScope, Guid publishRequestId) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task<bool> PublishedLabPromptExistsAsync(string ownerScope, string promptHash) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     // ADR 0048: one stored version with its text, for a lesson request. The only read that returns stored text.
     Task<LabSourceVersionRecord?> ReadLabSourceVersionTextAsync(string ownerScope, string sourceKey, int sequence) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     // The Lab-sources PIN (ADR 0046): one record per owner, or none. No permissive default. Each save must advance Revision by
@@ -238,6 +243,7 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             Guard.Require(!boundary.LabDerivedItems.ContainsKey(id) && !stagedDerived.ContainsKey(id), 409, "That derived item was already recorded.");
             Guard.Require(item.Revision == 1 && !DerivedItems().Any(x => x.OwnerScope == item.OwnerScope && x.RequestId == item.RequestId), 409,
                 "That request already stored its item.");
+            RequirePublishingUnique(item);
             stagedDerived[id] = item; return Task.CompletedTask;
         }
         public Task<LabDerivedItemRecord?> ReadLabDerivedItemAsync(string ownerScope, Guid id) =>
@@ -250,7 +256,16 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             var id = (item.OwnerScope, item.Id);
             var current = stagedDerived.GetValueOrDefault(id) ?? boundary.LabDerivedItems.GetValueOrDefault(id);
             Guard.Require(current is not null && item.Revision == current.Revision + 1, 409, "That lesson changed at the same time. Reload it.");
+            RequirePublishingUnique(item);
             stagedDerived[id] = item; return Task.CompletedTask;
+        }
+        // The same uniqueness the database's filtered indexes enforce, on insert and update alike (LPST-L1).
+        private void RequirePublishingUnique(LabDerivedItemRecord item)
+        {
+            Guard.Require(item.PromptHash is null || !DerivedItems().Any(x => x.OwnerScope == item.OwnerScope && x.Id != item.Id && x.PromptHash == item.PromptHash), 409,
+                "That question is already in practice.");
+            Guard.Require(item.PublishRequestId is null || !DerivedItems().Any(x => x.OwnerScope == item.OwnerScope && x.Id != item.Id && x.PublishRequestId == item.PublishRequestId), 409,
+                "That publish request was already used.");
         }
         public Task<LabSourceVersionRecord?> ReadLabSourceVersionTextAsync(string ownerScope, string sourceKey, int sequence) =>
             Task.FromResult(Versions().SingleOrDefault(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey && x.Sequence == sequence));
@@ -260,9 +275,18 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
                 (versionSequence is null || x.VersionSequence == versionSequence)).ToList();
             foreach (var item in live)
                 stagedDerived[(item.OwnerScope, item.Id)] = item with { Status = LabDerivedItemStatus.Withdrawn, Content = null, ContentBytes = 0, WithdrawnAt = at,
-                    Revision = checked(item.Revision + 1) };
+                    PromptHash = null, Revision = checked(item.Revision + 1) };
             return Task.FromResult(live.Count);
         }
+        public Task<int> CountPublishedLabItemsAsync(string ownerScope) =>
+            Task.FromResult(DerivedItems().Count(x => x.OwnerScope == ownerScope && x.Status == LabDerivedItemStatus.Published));
+        public Task<IReadOnlyList<LabDerivedItemRecord>> ListPublishedLabItemsAsync(string ownerScope, string sourceKey, int? versionSequence = null) =>
+            Task.FromResult<IReadOnlyList<LabDerivedItemRecord>>(DerivedItems().Where(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey &&
+                x.Status == LabDerivedItemStatus.Published && (versionSequence is null || x.VersionSequence == versionSequence)).OrderBy(x => x.Id).ToArray());
+        public Task<LabDerivedItemRecord?> FindLabItemByPublishRequestAsync(string ownerScope, Guid publishRequestId) =>
+            Task.FromResult(DerivedItems().SingleOrDefault(x => x.OwnerScope == ownerScope && x.PublishRequestId == publishRequestId));
+        public Task<bool> PublishedLabPromptExistsAsync(string ownerScope, string promptHash) =>
+            Task.FromResult(DerivedItems().Any(x => x.OwnerScope == ownerScope && x.PromptHash == promptHash));
         public Task<IReadOnlyList<LabSourceIngestionTally>> TallyLabIngestionAsync(string ownerScope) =>
             Task.FromResult(LabIngestionTallies.From(boundary.LabSourceVersions.Values.Where(x => x.OwnerScope == ownerScope)
                     .Select(x => (x.SourceKey, x.Status, x.TextBytes, x.RetrievedAt)),
