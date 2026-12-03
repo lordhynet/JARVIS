@@ -67,9 +67,13 @@ public sealed class ForgeVoiceCallerTests
         }
     }
 
-    private static async Task<World> Build(ProviderFactory root)
+    private static async Task<World> Build(ProviderFactory root, bool languagePractice = false)
     {
-        var services = root.WithWebHostBuilder(b => b.UseSetting(ConfigKeys.ForgeEnabled, "true")).Services;
+        var services = root.WithWebHostBuilder(b =>
+        {
+            b.UseSetting(ConfigKeys.ForgeEnabled, "true");
+            if (languagePractice) b.UseSetting(ConfigKeys.ForgeLanguagePracticeEnabled, "true");
+        }).Services;
         var ticket = await LockedVoiceBoundaryTests.StartAsync(services, locked: false);
         var programme = await services.GetRequiredService<ForgeProgrammeService>().CreateAsync(new(Guid.NewGuid(),
             ForgeCalendar.DefaultStart.ToString("yyyy-MM-dd"), ForgeCalendar.DefaultGraduation.ToString("yyyy-MM-dd"), ForgeCalendar.DefaultTimeZone));
@@ -279,5 +283,117 @@ public sealed class ForgeVoiceCallerTests
         Assert.True((await w.Call("core_practice_stop", new { utterance_id = stop }, stop, turn)).GetProperty("ok").GetBoolean());
         Assert.Equal((false, false, 1, 0, 0), await w.State());
         Assert.False(turn.BoundaryRequested);
+    }
+
+    // ---- Language practice through the voice tools (S3-2). ----
+
+    private static object French(Guid utterance, bool forge = true, string mode = "RapidDrill", string? topic = null, string? language = "fr-FR") =>
+        new { utterance_id = utterance, mode, topic, forge, language };
+
+    private static readonly Jarvis.Orchestrator.Forge.ForgeDrillItem[] FirstThree =
+        [.. Jarvis.Orchestrator.Forge.ForgeDrillCatalog.For("fr-FR").OrderBy(i => i.Key, StringComparer.Ordinal).Take(3)];
+
+    [Fact]
+    public async Task Forge_practice_French_runs_through_the_tools_and_never_reveals_a_model_answer_before_the_answer()
+    {
+        using var root = Root();
+        var w = await Build(root, languagePractice: true);
+        var turn = await w.Window(3);
+        var request = await w.Say("Forge practice French");
+        var pending = await w.Call("core_practice_start", French(request), request, turn);
+        Assert.True(pending.GetProperty("ok").GetBoolean(), pending.ToString());
+        Assert.Equal(("forge_admission_pending", "fr-FR", JsonValueKind.Null),
+            (pending.GetProperty("result").GetProperty("status").GetString(), pending.GetProperty("result").GetProperty("language").GetString(),
+             pending.GetProperty("result").GetProperty("topic").ValueKind));
+
+        var next = await w.Window(4);
+        var note = await w.Tools.StartPendingForgeAsync(w.Session, next, default);
+        Assert.StartsWith(LanguagePracticeToolResults.StartNote, note);
+        // The start note carries the instruction, and no model answer or hint of any of the drill's items.
+        Assert.Contains(JsonEncodedText.Encode(FirstThree[0].Instruction).ToString(), note);
+        foreach (var item in FirstThree)
+        {
+            Assert.DoesNotContain(JsonEncodedText.Encode(item.ModelAnswer).ToString(), note);
+            foreach (var hint in item.Hints) Assert.DoesNotContain(JsonEncodedText.Encode(hint).ToString(), note);
+        }
+
+        var current = await w.Call("core_practice_current", new { }, null, next);
+        var shown = current.GetProperty("result");
+        Assert.Equal(("fr-FR", 1, 3, FirstThree[0].Instruction, FirstThree[0].InstructionLocale, "practice_only"),
+            (shown.GetProperty("language").GetString(), shown.GetProperty("step").GetInt32(), shown.GetProperty("steps").GetInt32(),
+             shown.GetProperty("instruction").GetString(), shown.GetProperty("instructionLocale").GetString(), shown.GetProperty("outcome").GetString()));
+        Assert.True(shown.GetProperty("acceptedRegions").GetArrayLength() > 0);
+        Assert.Equal(["acceptedRegions", "drillId", "instruction", "instructionLocale", "language", "outcome", "step", "steps"],
+            shown.EnumerateObject().Select(x => x.Name).Order(StringComparer.Ordinal));
+
+        // An answer returns the model answer and hints of the answered item only, the progress and the next instruction.
+        var said = await w.Say("Bonjour, je m'appelle Paul et j'habite à Londres.");
+        var answered = await w.Call("core_practice_answer", new { utterance_id = said }, said, next);
+        Assert.True(answered.GetProperty("ok").GetBoolean(), answered.ToString());
+        var saved = answered.GetProperty("result");
+        Assert.Equal(("Bonjour, je m'appelle Paul et j'habite à Londres.", FirstThree[0].ModelAnswer, "practice_only", 1, 3, false, FirstThree[1].Instruction,
+                LanguagePracticeToolResults.Assessment),
+            (saved.GetProperty("capturedAnswer").GetString(), saved.GetProperty("modelAnswer").GetString(), saved.GetProperty("outcome").GetString(),
+             saved.GetProperty("answered").GetInt32(), saved.GetProperty("total").GetInt32(), saved.GetProperty("completed").GetBoolean(),
+             saved.GetProperty("nextInstruction").GetString(), saved.GetProperty("assessment").GetString()));
+        Assert.Equal(FirstThree[0].Hints, saved.GetProperty("hints").EnumerateArray().Select(x => x.GetString()!));
+        Assert.DoesNotContain(JsonEncodedText.Encode(FirstThree[1].ModelAnswer).ToString(), answered.GetRawText());
+        Assert.False(saved.TryGetProperty("reference", out _));
+
+        foreach (var words in new[] { "Je travaille comme ingénieur logiciel.", "J'habite ici depuis cinq ans." })
+        {
+            var id = await w.Say(words);
+            saved = (await w.Call("core_practice_answer", new { utterance_id = id }, id, next)).GetProperty("result");
+        }
+        Assert.Equal((3, true, JsonValueKind.Null), (saved.GetProperty("answered").GetInt32(), saved.GetProperty("completed").GetBoolean(), saved.GetProperty("nextInstruction").ValueKind));
+        Assert.Equal(JsonValueKind.Null, (await w.Call("core_practice_current", new { }, null, next)).GetProperty("result").ValueKind);
+        Assert.Equal((3, 0), await w.Store.ReadAsync(s => (s.TrainingAttempts.Values.Count(a => a.Practice is not null), s.Learning.Count)));
+    }
+
+    [Fact]
+    public async Task A_language_is_refused_without_Forge_with_a_topic_another_mode_an_unknown_locale_or_the_switch_off()
+    {
+        using var root = Root();
+        var w = await Build(root, languagePractice: true);
+        var turn = await w.Window(3);
+        var request = await w.Say("Forge practice French");
+        var refusals = new object[]
+        {
+            French(request, forge: false),                       // language practice is Forge practice
+            French(request, topic: "SystemDesign"),
+            French(request, mode: "DeepDive"),
+            French(request, language: "es-ES"),
+            French(request, language: "fr-fr"),
+            new { utterance_id = request, mode = "RapidDrill", topic = (string?)null, forge = true, language = 7 },
+            new { utterance_id = request, mode = "RapidDrill", topic = (string?)null, forge = true, language = "fr-FR", extra = 1 },
+        };
+        foreach (var args in refusals)
+        {
+            var refused = await w.Call("core_practice_start", args, request, turn);
+            Assert.False(refused.GetProperty("ok").GetBoolean(), JsonSerializer.Serialize(args));
+        }
+        Assert.Equal((false, false, 0, 0, 0), await w.State());
+        Assert.False(turn.BoundaryRequested);
+        // A call with a null language, or without the argument at all, is technical practice as before.
+        var technical = await w.Call("core_practice_start", new { utterance_id = request, mode = "RapidDrill", topic = "SystemDesign", forge = true, language = (string?)null }, request, turn);
+        Assert.True(technical.GetProperty("ok").GetBoolean(), technical.ToString());
+        Assert.Equal(JsonValueKind.Null, technical.GetProperty("result").GetProperty("language").ValueKind);
+
+        using var offRoot = Root();
+        var off = await Build(offRoot);
+        var offTurn = await off.Window(3);
+        var offRequest = await off.Say("Forge practice French");
+        Assert.False((await off.Call("core_practice_start", French(offRequest), offRequest, offTurn)).GetProperty("ok").GetBoolean());
+        Assert.Equal((false, false, 0, 0, 0), await off.State());
+        Assert.False(offTurn.BoundaryRequested);
+    }
+
+    [Fact]
+    public void The_start_tool_offers_exactly_the_practisable_locales()
+    {
+        var start = CoreVoiceTools.Definitions.Select(d => JsonSerializer.SerializeToElement(d)).Single(d => d.GetProperty("name").GetString() == "core_practice_start");
+        var language = start.GetProperty("parameters").GetProperty("properties").GetProperty("language");
+        Assert.Equal(["fr-FR", null], language.GetProperty("enum").EnumerateArray().Select(x => x.GetString()));
+        Assert.Contains("language", start.GetProperty("parameters").GetProperty("required").EnumerateArray().Select(x => x.GetString()));
     }
 }
