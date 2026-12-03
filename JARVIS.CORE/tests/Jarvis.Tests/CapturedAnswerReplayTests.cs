@@ -70,8 +70,20 @@ public sealed class CapturedAnswerReplayTests
     {
         var none = new RuntimeState(); none.TrainingAttempts[Operation] = Attempt();
         Assert.Equal(409, Refused(none).StatusCode);
-        var removed = State("submit", Authored(), attempt: Attempt(deletedAt: At));
-        Assert.Equal(409, Refused(removed).StatusCode);
+        // Removed but not purged: the receipt still has its fingerprint, so the refusal is the plain one.
+        var removed = Refused(State("submit", Authored(), attempt: Attempt(deletedAt: At)));
+        Assert.Equal((409, null, "That saved answer was removed; it cannot be replayed."), (removed.StatusCode, removed.Code, removed.Message));
+    }
+
+    // REPLAY1: every real purge removes the answer AND clears the fingerprint. The caller must be told it was purged.
+    [Fact]
+    public void A_purged_answer_refuses_as_purged_although_it_is_also_removed()
+    {
+        foreach (var kind in new[] { "submit", GeneratedPracticeService.SubmitKind })
+        {
+            var purged = Refused(State(kind, "", attempt: Attempt(deletedAt: At) with { Answers = [] }));
+            Assert.Equal((409, CapturedAnswerReplay.Purged), (purged.StatusCode, purged.Code));
+        }
     }
 
     [Fact]
