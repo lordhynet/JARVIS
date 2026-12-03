@@ -271,8 +271,14 @@ public sealed class LabSourceService(ICoreTransaction transaction, IPrivacyReade
             await writes.AddLabSourceChangeAsync(new(OwnerScope, key, sequence++, command.Action.ToString(), (int)entry.State, (int)result.State, revision, now, origin));
             // ADR 0047: excluding a source deletes its stored page text (hashes and metadata stay as tombstones).
             if (command.Action == LabSourceAction.Exclude) await writes.PurgeLabSourceTextAsync(OwnerScope, key, now);
-            // ADR 0048 (owner answer 3): excluding a source also withdraws its lessons and deletes their text.
-            if (command.Action == LabSourceAction.Exclude) await writes.WithdrawLabDerivedItemsAsync(OwnerScope, key, now);
+            // ADR 0048 (owner answer 3): excluding a source also withdraws its lessons and deletes their text; ADR 0049 §6: and removes
+            // every copy of the practice cards made from them.
+            if (command.Action == LabSourceAction.Exclude) await LabPracticeRemoval.WithdrawAsync(writes, OwnerScope, key, now);
+            // ADR 0049 §5: any other action after which the source can't give lessons (not approved, or not permitted to derive exercises,
+            // which covers pause, restore to proposed, a material terms change, narrowing the operations and never-fetch) quarantines
+            // its published lessons and removes their cards. An immaterial terms change keeps the source approved, so nothing moves.
+            else if (!(result.State == SourceState.Approved && (SourceRegistryPolicy.Permitted(result) & SourceOperation.DeriveExercise) != 0))
+                await LabPracticeRemoval.QuarantineAsync(writes, OwnerScope, key, LabPracticeRemoval.ReasonFor(command.Action), now);
             // VERSTORE1: owner actions keep the version sequence. LPST1: every action but SetPracticeTopic keeps the practice topic.
             var topic = command.Action == LabSourceAction.SetPracticeTopic ? command.PracticeDomain : record.PracticeDomain;
             await writes.SaveLabSourceAsync(Record(result, revision, sequence, record.CreatedAt, now, record.NextVersionSequence) with { PracticeDomain = topic });

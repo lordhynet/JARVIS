@@ -18,11 +18,11 @@ namespace Jarvis.Tests;
 // restriction, and the two readers that must never see a Lab card unlabelled.
 public sealed class LabPracticeServiceTests
 {
-    private static readonly LabActor Owner = new(true, null, null);
+    internal static readonly LabActor Owner = new(true, null, null);
     private const string Book = "google-sre-book";
-    private const string Prompt = "How would you set a first reliability target?";
+    internal const string Prompt = "How would you set a first reliability target?";
 
-    private sealed record Lab(JarvisApiFactory Host, LabSourceService Sources, LabPracticeService Practice, ICoreTransaction Store, long Epoch) : IDisposable
+    internal sealed record Lab(JarvisApiFactory Host, LabSourceService Sources, LabPracticeService Practice, ICoreTransaction Store, long Epoch) : IDisposable
     {
         public void Dispose() => Host.Dispose();
         public Task<CoreDataExport> Export() => Host.Services.GetRequiredService<IPrivacyStore>().ExportAsync(DateTimeOffset.UtcNow);
@@ -34,7 +34,7 @@ public sealed class LabPracticeServiceTests
     }
 
     // An approved source with a stored page under the current terms, a practice topic, and accepted lessons on that page.
-    private static async Task<(Lab Lab, Guid[] Items)> Build(int items = 1, bool topic = true, string prompt = Prompt)
+    internal static async Task<(Lab Lab, Guid[] Items)> Build(int items = 1, bool topic = true, string prompt = Prompt)
     {
         var host = new JarvisApiFactory();
         var store = host.Services.GetRequiredService<ICoreTransaction>(); var privacy = host.Services.GetRequiredService<IPrivacyStore>();
@@ -245,7 +245,7 @@ public sealed class LabPracticeServiceTests
         Assert.Equal([plain.Id], after.GetProperty("result").EnumerateArray().Select(x => x.GetProperty("id").GetGuid()));
     }
 
-    private static async Task<Guid> Say(IServiceProvider services, Guid session, string text)
+    internal static async Task<Guid> Say(IServiceProvider services, Guid session, string text)
     {
         var id = Guid.NewGuid();
         await services.GetRequiredService<VoiceTranscriptService>().RecordAsync(session, id, ChatRoles.User, text, 30, default,

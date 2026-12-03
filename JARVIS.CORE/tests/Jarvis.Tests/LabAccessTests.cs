@@ -219,7 +219,7 @@ public sealed class LabAccessTests
         Assert.All(sources.Except([fetch, lesson]), e => Assert.Equal([CorePolicies.Owner], e.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy)));
         // ADR 0048 and ADR 0049: reviewing a lesson and putting it into practice are the owner's; a Lab device grant can do neither.
         var lessons = lab.Where(e => e.RoutePattern.RawText!.StartsWith(LabEndpoints.Prefix + "/lessons", StringComparison.OrdinalIgnoreCase)).ToArray();
-        Assert.Equal([LabEndpoints.Prefix + "/lessons/{id:guid}/publish", LabEndpoints.Prefix + "/lessons/{id:guid}/review"],
+        Assert.Equal([LabEndpoints.Prefix + "/lessons/{id:guid}/publish", LabEndpoints.Prefix + "/lessons/{id:guid}/retire", LabEndpoints.Prefix + "/lessons/{id:guid}/review"],
             lessons.Select(e => e.RoutePattern.RawText!).Order(StringComparer.Ordinal));
         Assert.All(lessons, e => Assert.Equal([CorePolicies.Owner], e.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy)));
         // ADR 0046: the Lab-sources PIN is managed by the owner only. Reading its status needs the owner; all four changes need

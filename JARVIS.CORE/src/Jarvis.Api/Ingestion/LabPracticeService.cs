@@ -83,6 +83,26 @@ public sealed class LabPracticeService(ICoreTransaction transaction, TimeProvide
         }, ct);
     }
 
+    /// <summary>
+    /// ADR 0049 §2 and §6: the owner takes a lesson out of practice. Published only, at the expected revision. Every copy of its card
+    /// is removed in the same transaction (owner answer 3: its review history too), and it can't be published again.
+    /// </summary>
+    public Task<LabDerivedItemRecord> RetireAsync(LabActor actor, Guid itemId, int expectedRevision, CancellationToken ct = default)
+    {
+        Guard.Require(actor.Owner, 403, "Only the owner can take a lesson out of practice.");
+        return transaction.ExecuteAsync(async writes =>
+        {
+            var item = await writes.ReadLabDerivedItemAsync(OwnerScope, itemId);
+            Guard.Require(item is not null, 404, "There's no lesson with that ID.");
+            Guard.Require(item!.Status == LabDerivedItemStatus.Published, 409, "That lesson isn't in practice.");
+            Guard.Require(item.Revision == expectedRevision, 409, "That lesson changed. Reload it.");
+            LabPracticeRemoval.RemoveCards(writes.Runtime, new HashSet<Guid> { item.Id }, clock.GetUtcNow());
+            var retired = item with { Status = LabDerivedItemStatus.Retired, Revision = item.Revision + 1, PromptHash = null, RemovedReason = LabPracticeRemoval.OwnerRetired };
+            await writes.SaveLabDerivedItemAsync(retired);
+            return retired;
+        }, ct);
+    }
+
     /// <summary>The SHA-256 (lower-case hex) of the prompt normalised as the originality check tokenises it.</summary>
     public static string PromptHash(string prompt) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join(' ', LabDerivationChecks.Tokens(prompt))))).ToLowerInvariant();
