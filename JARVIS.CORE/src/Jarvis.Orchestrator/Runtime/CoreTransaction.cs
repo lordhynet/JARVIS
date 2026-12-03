@@ -72,7 +72,10 @@ public interface ICoreTransactionWrites
     // Newest first, at most `take`, for one source.
     Task<IReadOnlyList<LabDerivedItemRecord>> ListLabDerivedItemsAsync(string ownerScope, string sourceKey, int take) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task SaveLabDerivedItemAsync(LabDerivedItemRecord item) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
-    Task<int> WithdrawLabDerivedItemsAsync(string ownerScope, string sourceKey, DateTimeOffset at) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    // With a version, only that version's items (a single-version purge); without, the whole source's (an exclusion).
+    Task<int> WithdrawLabDerivedItemsAsync(string ownerScope, string sourceKey, DateTimeOffset at, int? versionSequence = null) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    // ADR 0048: one stored version with its text, for a lesson request. The only read that returns stored text.
+    Task<LabSourceVersionRecord?> ReadLabSourceVersionTextAsync(string ownerScope, string sourceKey, int sequence) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     // The Lab-sources PIN (ADR 0046): one record per owner, or none. No permissive default. Each save must advance Revision by
     // exactly one; a stale save fails the transaction, so a counted wrong PIN is never overwritten.
     Task<LabSourcePinRecord?> ReadLabSourcePinAsync(string ownerScope) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
@@ -249,9 +252,12 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             Guard.Require(current is not null && item.Revision == current.Revision + 1, 409, "That lesson changed at the same time. Reload it.");
             stagedDerived[id] = item; return Task.CompletedTask;
         }
-        public Task<int> WithdrawLabDerivedItemsAsync(string ownerScope, string sourceKey, DateTimeOffset at)
+        public Task<LabSourceVersionRecord?> ReadLabSourceVersionTextAsync(string ownerScope, string sourceKey, int sequence) =>
+            Task.FromResult(Versions().SingleOrDefault(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey && x.Sequence == sequence));
+        public Task<int> WithdrawLabDerivedItemsAsync(string ownerScope, string sourceKey, DateTimeOffset at, int? versionSequence = null)
         {
-            var live = DerivedItems().Where(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey && x.Status != LabDerivedItemStatus.Withdrawn).ToList();
+            var live = DerivedItems().Where(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey && x.Status != LabDerivedItemStatus.Withdrawn &&
+                (versionSequence is null || x.VersionSequence == versionSequence)).ToList();
             foreach (var item in live)
                 stagedDerived[(item.OwnerScope, item.Id)] = item with { Status = LabDerivedItemStatus.Withdrawn, Content = null, ContentBytes = 0, WithdrawnAt = at,
                     Revision = checked(item.Revision + 1) };

@@ -143,6 +143,43 @@ public sealed class LabDerivationStorageTests
         AssertErased(await host.Services.GetRequiredService<IPrivacyStore>().ExportAsync(DateTimeOffset.UtcNow));
     }
 
+    // A version's text is read only one version at a time; withdrawal can be limited to one version (LDS-L1).
+    internal static async Task TextAndVersionWithdrawal(ICoreTransaction store)
+    {
+        await store.ExecuteAsync(async w =>
+        {
+            await w.AddLabSourceVersionAsync(LabSourceVersionStorageTests.Version(1, text: "Version one text."));
+            await w.AddLabSourceVersionAsync(LabSourceVersionStorageTests.Version(2, text: "Version two text."));
+            Assert.Equal("Version two text.", (await w.ReadLabSourceVersionTextAsync(Owner, Book, 2))!.Text);   // staged rows are read too
+            foreach (var (version, minute) in new[] { (1, 1), (2, 2), (2, 3) })
+                await w.AddLabDerivedItemAsync(Item(Guid.NewGuid(), Guid.NewGuid(), version: version, minute: minute));
+            return 0;
+        });
+        await store.ExecuteAsync(async w =>
+        {
+            Assert.Equal(("Version one text.", LabSourceVersionStatus.Stored), ((await w.ReadLabSourceVersionTextAsync(Owner, Book, 1))!.Text, (await w.ReadLabSourceVersionTextAsync(Owner, Book, 1))!.Status));
+            Assert.Null(await w.ReadLabSourceVersionTextAsync(Owner, Book, 9));
+            Assert.Null(await w.ReadLabSourceVersionTextAsync("someone-else", Book, 1));
+            Assert.Equal(2, await w.WithdrawLabDerivedItemsAsync(Owner, Book, At, versionSequence: 2));
+            Assert.Equal(0, await w.WithdrawLabDerivedItemsAsync(Owner, Book, At, versionSequence: 2));
+            return 0;
+        });
+        await store.ExecuteAsync(async w =>
+        {
+            var items = await w.ListLabDerivedItemsAsync(Owner, Book, 10);
+            Assert.Equal([(2, LabDerivedItemStatus.Withdrawn), (2, LabDerivedItemStatus.Withdrawn), (1, LabDerivedItemStatus.Draft)], items.Select(x => (x.VersionSequence, x.Status)));
+            Assert.Equal(1, await w.WithdrawLabDerivedItemsAsync(Owner, Book, At));   // the whole source: only version 1 is left
+            return 0;
+        });
+    }
+
+    [Fact]
+    public async Task A_version_text_read_and_a_version_scoped_withdrawal()
+    {
+        using var host = new JarvisApiFactory();
+        await TextAndVersionWithdrawal(host.Services.GetRequiredService<ICoreTransaction>());
+    }
+
     [Fact]
     public void The_bounds_are_the_ones_the_design_sets()
     {
@@ -152,6 +189,14 @@ public sealed class LabDerivationStorageTests
 
 public sealed partial class PostgresSessionTests
 {
+    [PostgresFact]
+    public async Task Lab_version_text_and_version_scoped_withdrawal_on_postgres()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        using var host = new PostgresApiFactory(database.ConnectionString);
+        await LabDerivationStorageTests.TextAndVersionWithdrawal(host.Services.GetRequiredService<ICoreTransaction>());
+    }
+
     [PostgresFact]
     public async Task Lab_derivations_are_stored_relationally_survive_restart_and_are_erased()
     {
