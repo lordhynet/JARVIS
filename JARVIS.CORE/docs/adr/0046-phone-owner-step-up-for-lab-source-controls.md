@@ -1,6 +1,6 @@
 # ADR 0046: owner step-up on the phone for Lab source controls
 
-Status: accepted, option C (Engineering Lab Phase 2). Date: 2 December 2026. **The owner chose option C on 2 December 2026 ("Phone approval choice c").** Nothing is built yet.
+Status: accepted, option C (Engineering Lab Phase 2). Date: 2 December 2026. **The owner chose option C on 2 December 2026 ("Phone approval choice c").** Implemented in #117 to #124 and #129, in Core, the browser and the Android app. Not deployed, and not yet used on a device.
 
 ## Context
 ADR 0045 records the owner's decision that the source registry controls (approve, pause, exclude and the rest) are offered on the phone in Lab mode as well as in the browser. It also sets the limits:

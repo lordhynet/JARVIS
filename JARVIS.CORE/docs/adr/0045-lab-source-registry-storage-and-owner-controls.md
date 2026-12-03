@@ -1,6 +1,6 @@
 # ADR 0045: Lab source registry storage and owner controls
 
-Status: proposed (Engineering Lab Phase 2). Date: 2 December 2026.
+Status: accepted (Engineering Lab Phase 2). Date: 2 December 2026. The owner's two decisions of 2 December 2026 are recorded below. Implemented in #103 to #109 and #135. Not deployed.
 
 ## Context
 The source registry's rules (`SourceRegistryPolicy`, #98) and the ingestion pipeline (#101) are merged, but the registry exists only in code: the seed list is a static array and nothing records the owner's approvals. Supplement §3 needs owner-scoped storage with these properties:
