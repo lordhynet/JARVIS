@@ -22,10 +22,20 @@ Status: **proposed** (Engineering Lab Phase 2, V12-02 and V12-03). Date: 3 Decem
   - the device's Lab grant, its unlocked report, and the epoch;
   - the notebook exists, isn't deleted, and has this incarnation;
   - the revision is the current one, or the request is refused as stale;
-  - every selected stroke exists on the owner layer at that revision;
+  - every selected stroke exists on the owner layer at that revision, read through the canvas inspection contract (§1a);
   - the switch `Lab:Ask:Enabled` (off by default);
   - the bounds (§5);
   - then the reservation through the shared path.
+
+### 1a. Canvas inspection contract (ADR50-2)
+Core stores the canvas verbatim and never interprets it, and that stays true for saves. Asking needs one **read-only** check, so this record defines the canvas format both sides share.
+- **The format is the phone's v1 snapshot**, `{"v":1,"strokes":[{"id","layer",…}],"removed":[…]}`, written down as a contract in `Jarvis.Contracts` and pinned by `check-mobile-contracts.ps1` against `InkSync.kt`.
+- **Core's inspector only extracts visible owner stroke IDs:** strokes with `layer` 0 (owner) whose ID isn't in `removed`. It never rewrites, normalises or validates the canvas on save.
+- **Refusals:**
+  - an ask on a canvas that is empty (`{}`), has no strokes, or isn't JSON gets 409 ("nothing to ask about");
+  - an unknown `v` gets 409 ("this notebook was saved by a newer app"), never a guess;
+  - a selected ID that isn't a visible owner stroke gets 400.
+- **Tests on both sides** use the same fixture snapshots: Kotlin writes them, and Core reads them.
 
 ### 2. What the model receives (owner question 1)
 A model can't usefully read raw pen coordinates. There are two choices:
@@ -33,6 +43,11 @@ A model can't usefully read raw pen coordinates. There are two choices:
 - **(b) Text only.** The owner's typed question plus a plain description of the selection (counts, size, how many strokes). The model can't see the drawing, so its answers are general. No new capability is needed, but it's of little use for diagrams.
 
 Either way, the model gets nothing from other notebooks, conversations or memory, and no tools.
+
+**Personal data (ADR50-4).** A notebook and its question are the owner's private data, unlike ADR 0048's public pages, so:
+- the request is `ReasoningDataClass.Personal`, allowed only on providers the route lists for personal data, under the existing cloud-processing consent;
+- `DoNotCacheResult` is true;
+- under 2(a), the PNG and the raw reply are never written to `ProviderResults`, logs, the request row or disk, on success, failure or discard. Only the parsed note is stored, and only in §3's case.
 
 ### 3. The answer becomes an AI note: an overlay, never ink
 - **The reply is a short note** (at most 1,000 characters, plain text, with the same plain-text rule as ADR 0048 §4), optionally anchored to the selection's bounding box.
@@ -42,11 +57,12 @@ Either way, the model gets nothing from other notebooks, conversations or memory
   - status `Proposed`, `Accepted`, `Rejected` or `Stale`, and its own revision.
 
   It is **not** written into the canvas string, so owner ink and AI notes never share a stroke list.
-- **A note proposed against revision R becomes `Stale` when R is no longer current.** That happens when the owner keeps drawing, when the phone loads the notebook, and when the owner tries to accept it. A stale note is shown greyed with "your drawing changed since this was written". It can't be accepted, and is never merged or moved.
-- **Accept and reject are owner mutations with receipts,** under the same fences as a notebook save, each advancing the note's revision:
-  - an accepted note stays visible as an AI layer, labelled "AI note, not verified";
-  - a rejected note's text is deleted and only a content-free row stays;
-  - **undo** returns an accepted or rejected note to `Proposed` once, if it isn't stale.
+- **The reply must arrive against the same revision (ADR50-3).** When the reply comes back, Core re-checks, in the storing transaction, that the notebook's revision is still the one asked about. If the owner saved a newer revision during the call, the reply is **discarded**: no text is stored, and the request is recorded as `Discarded` (as ADR 0048 §7). It is never stored as a note that could never be accepted.
+- **Only a `Proposed` note goes stale.** A `Proposed` note becomes `Stale` once the notebook's revision is past its `proposedAgainstRevision`. Core marks it so when the notebook is next saved or loaded, and refuses an accept with 409. A stale note is shown greyed with "your drawing changed since this was written". It can't be accepted, and is never merged or moved. **An `Accepted` note stays accepted** when the owner keeps drawing.
+- **Note decisions never change the notebook's revision.** Accept, reject and undo advance only the note's own revision, each with its own receipt, under the same device, epoch and deletion fences as a notebook save. Deciding one note never stales its siblings.
+  - **Accept** (`Proposed` to `Accepted`, only while not stale): the note stays visible as an AI layer, labelled "AI note, not verified".
+  - **Reject** (`Proposed` or `Accepted` to `Rejected`) **is final (ADR50-1):** the note's text is deleted at once and can't be undone.
+  - **Undo** applies only to an accepted note. It returns it to `Proposed`, once, and only while the notebook's revision still equals its `proposedAgainstRevision`.
 - **Deleting the notebook** deletes its notes. Erasure removes them. A reply that arrives after a delete, an erasure or an incarnation change is dropped, never resurrected (C5).
 
 ### 4. The request record
@@ -66,7 +82,10 @@ A content-free `LabAskRequests` row, as for ADR 0048 requests. It records the ta
 
 ### 6. Spend from the phone (owner question 2)
 Asking spends money, and today a Lab grant lets the phone read and write notebooks but spend nothing. The choices:
-- **(a) The Lab-sources PIN for each ask (recommended).** The same PIN as ADR 0046, one challenge per request.
+- **(a) The Lab PIN for each ask (recommended).** The same PIN the owner set for ADR 0046, with its own challenge (ADR50-4):
+  - a distinct scope, `lab.ask`, never satisfied by a `lab.sources.manage` challenge, nor the reverse;
+  - a target bound to the exact ask: the notebook id, incarnation and revision, the SHA-256 of the sorted stroke IDs, the question, and, under 2(a), the PNG's SHA-256. A challenge for one ask can't approve another;
+  - one PIN, one lockout: disabling the PIN or a lockout stops both source approvals and asks. The browser's PIN text is renamed from "Phone approvals PIN" for sources to cover both.
 - **(b) The Lab grant alone,** with the global budget and pause as the only limits.
 - **(c) Browser only** for now: the phone can't ask.
 
@@ -84,9 +103,14 @@ The owner layer stays the only one the pen can draw or erase.
 - **Replay, conflict, and uncertain outcomes,** through the real paid path with a fixture provider.
 - **Overlays:**
   - never written into the canvas;
-  - stale on a newer revision and refused on accept;
-  - accept, reject and undo with receipts and revisions;
-  - a rejected note's text gone.
+  - a `Proposed` note goes stale on a newer revision and is refused on accept; an `Accepted` note stays accepted;
+  - accept, reject and undo with receipts; they advance only the note's revision, never the notebook's, and deciding one note doesn't stale another;
+  - reject is final: the text is gone, and undo of a rejected note is refused;
+  - undo of an accepted note works once, and is refused after the notebook's revision moves on;
+  - a reply arriving after a save moved the revision on is discarded: no text, request `Discarded`.
+- **Canvas inspection contract:** shared fixture snapshots; visible owner strokes only (removed and non-owner strokes refused); `{}`, no strokes, non-JSON and unknown `v` refused; saves still stored verbatim.
+- **Personal data:** `Personal` data class; nothing cached; under 2(a) neither the PNG nor the raw reply is in `ProviderResults`, logs, the request row or files, on success, failure or discard.
+- **PIN (under 6(a)):** a `lab.sources.manage` challenge can't approve an ask, nor the reverse; a challenge for one ask can't approve another with a different selection, question or image; one lockout stops both.
 - **Delete, erasure and an incarnation change during the call:** nothing is written, and nothing is resurrected afterwards.
 - **Export and erasure;** PostgreSQL round trip and migration.
 - **With option 2(a):** image size and type limits, the image never stored, and the route's image capability required.
@@ -106,5 +130,5 @@ The owner layer stays the only one the pen can draw or erase.
 ## Questions for the owner
 1. **What the model sees:** (a) an image of the selected strokes (recommended; needs an image-capable route reviewed first), or (b) text only (no new route, but the model can't see your drawing)?
 2. **Spending from the phone:** (a) the Lab-sources PIN for each ask (recommended), (b) the Lab grant alone, or (c) the browser only for now?
-3. **Rejected notes:** delete their text and keep only a content-free record (proposed), or delete the row entirely?
+3. **Rejected notes:** rejecting is final either way. Should a rejected note keep a content-free record (proposed, so the count and the receipt stay), or be deleted entirely?
 4. **Limits:** 20 open notes and 200 in all per notebook. Are those right?
