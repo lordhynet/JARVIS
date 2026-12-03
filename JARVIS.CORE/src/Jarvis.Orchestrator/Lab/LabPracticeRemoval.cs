@@ -15,7 +15,7 @@ public static class LabPracticeRemoval
 {
     /// <summary>Reasons recorded on a lesson taken out of practice (ADR 0049 §5). Fixed codes, never text from a source.</summary>
     public const string OwnerRetired = "owner-retired", SourcePaused = "source-paused", SourceNotApproved = "source-not-approved",
-        PermissionRemoved = "permission-removed";
+        PermissionRemoved = "permission-removed", TermsChanged = "terms-changed";
 
     /// <summary>Removes every copy of the cards made from <paramref name="itemIds"/>; returns the card IDs removed.</summary>
     public static IReadOnlySet<Guid> RemoveCards(RuntimeState state, IReadOnlySet<Guid> itemIds, DateTimeOffset at)
@@ -69,6 +69,8 @@ public static class LabPracticeRemoval
     {
         LabSourceAction.Pause => SourcePaused,
         LabSourceAction.SetRequested or LabSourceAction.SetNeverFetch => PermissionRemoved,
+        // LREM-L1: a terms check only quarantines when it is material (it returns the source to proposed).
+        LabSourceAction.RecordTerms => TermsChanged,
         _ => SourceNotApproved,
     };
 }

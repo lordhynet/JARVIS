@@ -103,6 +103,7 @@ public sealed class LabPracticeRemovalTests
         {
             "Pause" => LabPracticeRemoval.SourcePaused,
             "SetRequested" or "SetNeverFetch" => LabPracticeRemoval.PermissionRemoved,
+            "MaterialTerms" => LabPracticeRemoval.TermsChanged,
             _ => LabPracticeRemoval.SourceNotApproved,
         };
         Assert.Equal((LabDerivedItemStatus.Quarantined, 3, (string?)null, reason), (quarantined.Status, quarantined.Revision, quarantined.PromptHash, quarantined.RemovedReason));
