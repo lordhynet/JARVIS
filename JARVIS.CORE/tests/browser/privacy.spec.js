@@ -64,3 +64,25 @@ test('confirmed erasure clears private browser drafts and renders the reopen flo
   await expect(page.locator('#session-title')).toHaveValue('');
   await expect(page.locator('#session-list')).toBeEmpty();
 });
+
+test('removing language practice history needs the exact phrase and the owner credential', async ({ page }) => {
+  // Mocked: the shared test server keeps its data. Core itself enforces the privacy step-up and the switch.
+  const calls = [];
+  await page.route('**/api/training/language-practice/remove', async route => {
+    calls.push(route.request().headers()['x-jarvis-owner-key']);
+    await route.fulfill({ json: { turns: 4, receipts: 4, drills: 2, pendingStarts: 1, bindings: 1 } });
+  });
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill('browser-test-only-key');
+  await page.getByLabel('Owner key (optional)', { exact: true }).fill('browser-test-only-owner-management-123456789');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Privacy & data', exact: true }).click();
+  const panel = page.locator('[data-panel=privacy]'); await expect(panel).toContainText('Language practice history');
+  await panel.getByLabel('Type REMOVE LANGUAGE PRACTICE', { exact: true }).fill('yes');
+  await panel.getByRole('button', { name: 'Remove language practice history', exact: true }).click();
+  await expect(page.locator('#notice')).toContainText('Type REMOVE LANGUAGE PRACTICE exactly.');
+  expect(calls).toEqual([]);
+  await panel.getByLabel('Type REMOVE LANGUAGE PRACTICE', { exact: true }).fill('REMOVE LANGUAGE PRACTICE');
+  await panel.getByRole('button', { name: 'Remove language practice history', exact: true }).click();
+  await expect(page.locator('#notice')).toContainText('Language practice history removed: 4 turns, 2 drills, 1 pending starts.');
+  expect(calls).toEqual(['browser-test-only-owner-management-123456789']);
+});
