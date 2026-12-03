@@ -89,6 +89,13 @@ public sealed class LabIngestionRouteTests
             (stored.Sequence, stored.Url, stored.Title, stored.Status, stored.Licence, stored.PrivateUseOnly));
         Assert.True(stored.TextBytes > 0); Assert.Equal(64, stored.ContentHash.Length);
         Assert.DoesNotContain("Blameless", body); Assert.DoesNotContain("\"text\"", body, StringComparison.OrdinalIgnoreCase);
+        // The summary counts it, and says fetching is on for this Core.
+        var summary = (await owner.GetFromJsonAsync<LabEndpoints.LabIngestionSummaryView>(LabEndpoints.Prefix + "/sources/summary", LifeScenarioTests.Json))!;
+        Assert.True(summary.FetchingEnabled);
+        var counted = Assert.Single(summary.Sources);
+        Assert.Equal(("google-sre-book", 1, 0, 0, 0), (counted.SourceKey, counted.Stored, counted.Quarantined, counted.Refused, counted.Unfinished));
+        Assert.Equal(1, counted.Requests);   // the replay reused its request, and the malformed one was refused before being recorded
+        Assert.True(counted.StoredBytes > 0 && counted.LastRetrievedAt is not null && counted.LastRequestAt is not null);
         // No step-up is needed to read the list, a source with nothing stored has an empty list, and an unknown key is not found.
         using var plain = await Owner(host, stepUp: false);
         (await plain.GetAsync(LabEndpoints.Prefix + "/sources/google-sre-book/versions")).EnsureSuccessStatusCode();
@@ -123,6 +130,9 @@ public sealed class LabIngestionRouteTests
         Assert.Equal(HttpStatusCode.Unauthorized, (await stranger.PostAsJsonAsync(Fetch, new LabEndpoints.FetchLabSourceRequest(Guid.NewGuid(), Chapter))).StatusCode);
         Assert.Empty(transport.Requests);
         Assert.Null((await on.Services.GetRequiredService<IPrivacyStore>().ExportAsync(DateTimeOffset.UtcNow)).LabIngestionRequests);
+        // With the switch off the summary says so, and has nothing to count.
+        var offSummary = (await owner.GetFromJsonAsync<LabEndpoints.LabIngestionSummaryView>(LabEndpoints.Prefix + "/sources/summary", LifeScenarioTests.Json))!;
+        Assert.False(offSummary.FetchingEnabled); Assert.Empty(offSummary.Sources);
     }
 
     // ROUTE1: the web app elevates with every installed scope at once, so that must keep working however many scopes exist,

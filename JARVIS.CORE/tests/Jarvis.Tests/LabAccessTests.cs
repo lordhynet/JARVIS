@@ -209,7 +209,7 @@ public sealed class LabAccessTests
             a => a.Policy == CorePolicies.LabDevice || a.Policy == CorePolicies.Owner || a.Policy == CorePolicies.LabIngestionFetch ||
                 a.Policy == CorePolicies.LabSourcePinManage));
         var sources = lab.Where(e => e.RoutePattern.RawText!.StartsWith(LabEndpoints.Prefix + "/sources", StringComparison.OrdinalIgnoreCase)).ToArray();
-        Assert.Equal(5, sources.Length);   // list, add, actions, versions (all owner-only) and fetch (step-up)
+        Assert.Equal(6, sources.Length);   // list, add, actions, versions, summary (all owner-only) and fetch (step-up)
         // ADR 0047: the one route that causes outbound network use needs owner step-up, exactly; the registry routes stay owner-only.
         var fetch = Assert.Single(sources, e => e.RoutePattern.RawText!.EndsWith("/fetch", StringComparison.Ordinal));
         Assert.Equal([CorePolicies.LabIngestionFetch], fetch.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy));

@@ -52,6 +52,11 @@ public static class LabEndpoints
             return sources.AddAsync(Actor(context),
                 new SourceEntry(request.Key!, request.Name!, root!, SourceState.Proposed, request.Requested, request.Terms?.ToTerms()), ct);
         });
+        // What has been fetched, per source, and whether fetching is switched on (supplement §3). Counts only.
+        owner.MapGet("/summary", async (HttpContext context, LabSourceService sources, IConfiguration configuration, CancellationToken ct) =>
+            new LabIngestionSummaryView(
+                bool.TryParse(configuration[Jarvis.Api.Ingestion.LabIngestionService.EnabledKey], out var enabled) && enabled,
+                await sources.IngestionSummaryAsync(Actor(context), ct)));
         // What has been fetched and stored for a source (ADR 0047): manifests only, never the page text.
         owner.MapGet("/{key}/versions", (string key, HttpContext context, LabSourceService sources, CancellationToken ct) =>
             sources.VersionsAsync(Actor(context), key, ct));
@@ -112,6 +117,8 @@ public static class LabEndpoints
     /// <summary>A source action from the phone with its one-time challenge and the PIN. The PIN is used once and never stored or echoed.</summary>
     public sealed record PhoneSourceActionRequest(LabSourceAction Action, long BaseRevision, TermsCheckRequest? Terms = null, SourceOperation? Requested = null,
         string? Challenge = null, string? Pin = null);
+    /// <summary>Whether real fetching is switched on for this Core, and the per-source tallies.</summary>
+    public sealed record LabIngestionSummaryView(bool FetchingEnabled, IReadOnlyList<LabSourceIngestionTally> Sources);
     public const string SourcePin = Prefix + "/source-pin";
     public sealed record SetLabSourcePinRequest(string? Pin);
 

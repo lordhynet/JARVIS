@@ -62,6 +62,11 @@ public sealed record LabSourceVersionRecord(string OwnerScope, string SourceKey,
     string Title, LabStoredMode StoredMode, string? Text, long TextBytes, DateTimeOffset RetrievedAt, int TermsSequence, string Licence,
     bool PrivateUseOnly, LabSourceVersionStatus Status, string? QuarantineReason = null, DateTimeOffset? TextPurgedAt = null);
 
+// What has been fetched for one source, counted from committed rows: stored versions by status, and fetch requests by outcome.
+// Unfinished counts requests still marked Started (in flight, or interrupted before an outcome was recorded).
+public sealed record LabSourceIngestionTally(string SourceKey, int Stored, int Quarantined, int Purged, long StoredBytes, DateTimeOffset? LastRetrievedAt,
+    int Requests, int Refused, int Discarded, int Unfinished, DateTimeOffset? LastRequestAt);
+
 // One owner fetch request (content-free). StorageMode, TermsSequence and Epoch are the snapshot the request started with.
 public sealed record LabIngestionRequestRecord(string OwnerScope, Guid RequestId, string SourceKey, string RequestedUrl, LabIngestionState State,
     LabStoredMode StorageMode, int TermsSequence, long Epoch, DateTimeOffset StartedAt, string? Reason = null, DateTimeOffset? CompletedAt = null);
