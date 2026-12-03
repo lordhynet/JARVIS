@@ -1,6 +1,6 @@
 # Practice persistence design (proposed, revised 3 December 2026)
 
-Status: **design approved on 3 December 2026; not built.** Each implementation slice still needs its own reviewed pull request. It accompanies the all-purpose realtime voice practice design (PR #58). This revision answers the design reviews of 28 November 2026 (P1 to P4) and 3 December 2026 (PF04-1 to PF04-3). Nothing in it is built, and **language practice stays switched off and unactivated** until this is approved and the owner turns it on.
+Status: **design approved and built on 3 December 2026**, through reviewed pull requests: the receipt-based replay fix (#141), the practice-turn and language-drill records with a rule for every reader (#142), the switch and the practice-turn write (#143), the fenced Forge write with receipt clearing on deletion and retention (#144), "Remove language practice history" (#145), and the PostgreSQL, migration, export and erasure tests (#148). **Language practice stays switched off** (`Forge:LanguagePractice:Enabled` is off by default) until the owner turns it on. It accompanies the all-purpose realtime voice practice design (PR #58). This revision answers the design reviews of 28 November 2026 (P1 to P4) and 3 December 2026 (PF04-1 to PF04-3).
 
 Source facts below were checked against `development` at `a56f238` (3 December 2026).
 

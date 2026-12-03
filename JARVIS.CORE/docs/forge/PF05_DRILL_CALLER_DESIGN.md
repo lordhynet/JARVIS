@@ -1,6 +1,6 @@
 # All-purpose realtime voice practice design (proposed, revised 28 November 2026)
 
-Status on 3 December 2026: **the technical slices are built** (topic-aware start, content breadth, AI-generated questions, Forge attribution and the Forge voice caller, each through its own reviewed pull request). **The languages section at the end is approved at design level and not built.** This replaces the earlier turn-based French drill-caller proposal in this file.
+Status on 3 December 2026: **the technical slices are built** (topic-aware start, content breadth, AI-generated questions, Forge attribution and the Forge voice caller, each through its own reviewed pull request). **The languages section at the end is built too** (3 December 2026): starting a French drill (#146) and the voice tools (#147), on the records and writes of the practice persistence design. It runs only where the operator switch `Forge:LanguagePractice:Enabled` is on, and that switch is off by default. Turning it on, and whether to write more than ten French items, are the owner's questions at the end of this file. This replaces the earlier turn-based French drill-caller proposal in this file.
 
 ## Owner decisions (27–28 November 2026)
 - **JARVIS is the engine:** practice is built once in the core engine for any topic; Forge is a programme on it.
