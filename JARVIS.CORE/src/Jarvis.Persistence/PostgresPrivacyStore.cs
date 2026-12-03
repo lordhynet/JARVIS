@@ -9,7 +9,8 @@ using Jarvis.Orchestrator.Forge;
 namespace Jarvis.Persistence;
 
 public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> factory, AudioFenceChanges audioChanges,
-    IRecordingAudioFiles? recordingFiles = null, IProtectedRecordProtector? protectedRecords = null) : IPrivacyStore
+    IRecordingAudioFiles? recordingFiles = null, IProtectedRecordProtector? protectedRecords = null,
+    Jarvis.Orchestrator.Lab.LabSourcePinChallenges? pinChallenges = null) : IPrivacyStore
 {
     public async Task<PrivacyStatus> StatusAsync(CancellationToken ct = default)
     {
@@ -146,6 +147,7 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
         control.ErasureRequestId = request.RequestId; control.ErasureKeyFingerprint = keyFingerprint;
         db.PrivacyJobs.Add(new() { Id = request.RequestId, Kind = "erasure", Fingerprint = PrivacyData.Hash("erasure:" + control.Epoch), CompletedAt = now, CountsJson = JsonSerializer.Serialize(counts) });
         await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+        pinChallenges?.ClearAll();   // ADR 0046: no challenge or issue history from before the erasure stays in memory
         audioChanges.LeaseChanged(state.AudioLease, null);
         return control.Status();
     }

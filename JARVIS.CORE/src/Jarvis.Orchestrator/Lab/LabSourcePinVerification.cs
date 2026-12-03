@@ -22,8 +22,9 @@ public sealed record LabPhoneStepUp(string DeviceId, string Scope, LabSourcePinT
 
 /// <summary>
 /// The in-memory one-time challenges (ADR 0046): at most one active per device, valid for two minutes, issuance rate-limited,
-/// gone on restart. A challenge is bound to the device, its credential, the privacy epoch and the target; presenting its token
-/// consumes it whatever happens next, so each challenge allows exactly one PIN guess.
+/// gone on restart. A challenge is bound to the device, its credential, its Lab grant, the privacy epoch and the target;
+/// presenting its token consumes it whatever happens next, so each challenge allows exactly one PIN guess. Challenges are also
+/// dropped when the PIN changes, when a grant is revoked, when a device's credential is rotated or revoked, and on erasure.
 /// </summary>
 public sealed class LabSourcePinChallenges(TimeProvider clock)
 {
@@ -31,7 +32,7 @@ public sealed class LabSourcePinChallenges(TimeProvider clock)
     public static readonly TimeSpan IssueWindow = TimeSpan.FromMinutes(1);
     public const int MaximumIssuesPerWindow = 6, MaximumDevices = 64;
 
-    public sealed record Bound(string CredentialHash, long Epoch, LabSourcePinTarget Target, DateTimeOffset ExpiresAt);
+    public sealed record Bound(string CredentialHash, Guid GrantId, long Epoch, LabSourcePinTarget Target, DateTimeOffset ExpiresAt);
     private sealed record Entry(byte[] TokenHash, Bound Bound);
 
     private readonly Lock gate = new();
@@ -39,7 +40,7 @@ public sealed class LabSourcePinChallenges(TimeProvider clock)
     private readonly Dictionary<string, Queue<DateTimeOffset>> issued = new(StringComparer.Ordinal);
 
     /// <summary>Issues a challenge, replacing the device's earlier one. Refuses (429) past the rate limit.</summary>
-    public LabSourcePinChallenge Issue(string deviceId, string credentialHash, long epoch, LabSourcePinTarget target)
+    public LabSourcePinChallenge Issue(string deviceId, string credentialHash, Guid grantId, long epoch, LabSourcePinTarget target)
     {
         var now = clock.GetUtcNow();
         lock (gate)
@@ -60,7 +61,7 @@ public sealed class LabSourcePinChallenges(TimeProvider clock)
             recent.Enqueue(now);
             var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
             var expires = now + Lifetime;
-            active[deviceId] = new(Hash(token), new(credentialHash, epoch, target, expires));
+            active[deviceId] = new(Hash(token), new(credentialHash, grantId, epoch, target, expires));
             return new(token, expires);
         }
     }
@@ -80,8 +81,16 @@ public sealed class LabSourcePinChallenges(TimeProvider clock)
         }
     }
 
-    /// <summary>Drops every active challenge: the PIN was replaced, switched off or removed.</summary>
+    /// <summary>Drops every active challenge: the PIN was replaced, switched off or removed, or a grant was revoked.</summary>
     public void Clear() { lock (gate) active.Clear(); }
+
+    /// <summary>Drops one device's active challenge: its credential was rotated or revoked.</summary>
+    public void Clear(string deviceId) { lock (gate) active.Remove(deviceId); }
+
+    /// <summary>Whole-Core erasure: drops every challenge and the issue history, so nothing from before the erasure stays in memory.</summary>
+    public void ClearAll() { lock (gate) { active.Clear(); issued.Clear(); } }
+
+    public int TrackedDevices { get { lock (gate) return issued.Count; } }
 
     public int ActiveCount { get { lock (gate) return active.Count; } }
 
@@ -93,8 +102,9 @@ public sealed class LabSourcePinChallenges(TimeProvider clock)
 /// <list type="number">
 /// <item>Only a Lab device asks: its current credential, an active Lab grant and its unlocked report are re-checked inside each
 /// transaction. The owner in the browser never needs a PIN.</item>
-/// <item>A challenge is issued only while a PIN is set, enabled and not locked, and is bound to the device, its credential, the
-/// privacy epoch and the target.</item>
+/// <item>A challenge is issued only while a PIN is set, enabled and not locked, and is bound to the device, its credential, its
+/// Lab grant, the privacy epoch and the target. A challenge taken under a grant that was later revoked is refused even if the
+/// device has been granted access again.</item>
 /// <item>Verifying consumes the challenge first, whatever follows, so there is one guess per challenge.</item>
 /// <item>The PIN check and its count are one committed transaction. The result is returned from that transaction and any refusal
 /// is raised only after it has committed, so a wrong PIN can never roll back its own count.</item>
@@ -113,12 +123,13 @@ public sealed class LabSourcePinVerification(ICoreTransaction transaction, IPriv
         var status = await privacy.StatusAsync(ct);
         var gate = await transaction.ExecuteAsync(async writes =>
         {
-            await lab.RequireAuthorityAsync(writes, actor);
+            var grant = await lab.RequireAuthorityAsync(writes, actor);
             var record = await writes.ReadLabSourcePinAsync(OwnerScope);
-            return (Gate: LabSourcePin.Gate(record is null ? null : LabSourcePinService.State(record), clock.GetUtcNow()), record?.LockedUntil);
+            return (Gate: LabSourcePin.Gate(record is null ? null : LabSourcePinService.State(record), clock.GetUtcNow()), record?.LockedUntil, Grant: grant);
         }, ct);
         RequireOpen(gate.Gate, gate.LockedUntil);
-        return challenges.Issue(actor.DeviceId!, actor.CredentialHash!, status.Epoch, target);
+        Guard.Require(gate.Grant is not null, 403, "Lab access is not granted to this device.");
+        return challenges.Issue(actor.DeviceId!, actor.CredentialHash!, gate.Grant.Value, status.Epoch, target);
     }
 
     public async Task<LabPhoneStepUp> VerifyAsync(LabActor actor, string? token, string? pin, LabSourcePinTarget target, CancellationToken ct = default)
@@ -134,7 +145,9 @@ public sealed class LabSourcePinVerification(ICoreTransaction transaction, IPriv
         var candidate = pin is { Length: <= LabSourcePin.MaximumDigits } ? pin : "";
         var outcome = await transaction.ExecuteAsync(async writes =>
         {
-            await lab.RequireAuthorityAsync(writes, actor);
+            // The grant in force now must be the one the challenge was issued under; otherwise nothing is checked or counted.
+            var grant = await lab.RequireAuthorityAsync(writes, actor);
+            Guard.Require(grant == bound.GrantId, 403, "That PIN challenge doesn't match this request. Ask for a new one.");
             var record = await writes.ReadLabSourcePinAsync(OwnerScope);
             var now = clock.GetUtcNow();
             var state = record is null ? null : LabSourcePinService.State(record);
@@ -157,7 +170,7 @@ public sealed class LabSourcePinVerification(ICoreTransaction transaction, IPriv
     {
         Guard.Require(gate != LabSourcePinGate.NotSet, 409, "No Lab-sources PIN is set. Set one in the browser.");
         Guard.Require(gate != LabSourcePinGate.Disabled, 409, "Phone approvals are switched off. Turn them on in the browser.");
-        Guard.Require(gate != LabSourcePinGate.Locked, 429, $"Too many wrong PINs. Phone approvals are locked until {lockedUntil:HH:mm} UTC.");
+        Guard.Require(gate != LabSourcePinGate.Locked, 429, $"Too many wrong PINs. Phone approvals are locked until {lockedUntil?.ToUniversalTime():HH:mm} UTC.");
     }
 
     private static void RequireDevice(LabActor actor) =>
@@ -165,7 +178,8 @@ public sealed class LabSourcePinVerification(ICoreTransaction transaction, IPriv
 
     private static void RequireTarget(LabSourcePinTarget target)
     {
-        Guard.Require(target is { Key.Length: > 0 and <= 64, Action.Length: > 0 and <= 40, BaseRevision: >= 0 }, 400, "Say which source action this is for.");
+        Guard.Require(target is { Key.Length: <= 64, Action.Length: <= 40, BaseRevision: >= 0 } && !string.IsNullOrWhiteSpace(target.Key) &&
+            !string.IsNullOrWhiteSpace(target.Action), 400, "Say which source action this is for.");
         Guard.Require(target.PayloadHash is { Length: 0 } || target.PayloadHash is { Length: 64 } hash && hash.All(char.IsAsciiHexDigitUpper), 400,
             "The payload hash must be empty or 64 upper-case hex characters.");
     }
