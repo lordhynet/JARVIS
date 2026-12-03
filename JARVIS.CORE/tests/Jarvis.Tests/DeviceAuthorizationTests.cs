@@ -57,6 +57,7 @@ public sealed class DeviceAuthorizationTests
     [InlineData("GET", "/api/lab/v1/phone-sources")]                              // ADR 0046: no Lab grant, no phone registry
     [InlineData("POST", "/api/lab/v1/phone-sources/google-sre-book/challenge")]
     [InlineData("POST", "/api/lab/v1/phone-sources/google-sre-book/actions")]
+    [InlineData("GET", "/api/lab/v1/phone-sources/google-sre-book/versions")]
     [InlineData("GET", "/api/lab/v1/source-pin")]                                 // ADR 0046: the phone never manages the PIN
     [InlineData("POST", "/api/lab/v1/source-pin")]
     [InlineData("POST", "/api/lab/v1/source-pin/disable")]
