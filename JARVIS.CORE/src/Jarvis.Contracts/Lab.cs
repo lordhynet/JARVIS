@@ -70,3 +70,32 @@ public sealed record LabSourceIngestionTally(string SourceKey, int Stored, int Q
 // One owner fetch request (content-free). StorageMode, TermsSequence and Epoch are the snapshot the request started with.
 public sealed record LabIngestionRequestRecord(string OwnerScope, Guid RequestId, string SourceKey, string RequestedUrl, LabIngestionState State,
     LabStoredMode StorageMode, int TermsSequence, long Epoch, DateTimeOffset StartedAt, string? Reason = null, DateTimeOffset? CompletedAt = null);
+
+// Engineering Lab derived lessons (ADR 0048). Preparing and Dispatched are in flight (Dispatched with no outcome is an interrupted
+// request whose cost stays held); the rest are outcomes.
+public enum LabDerivationState { Preparing, Dispatched, Stored, Rejected, Discarded, Refused, Failed }
+
+// One owner request for a lesson from one stored version (content-free). Its target is (SourceKey, VersionSequence). Paid records that
+// the provider was called, so a rejected answer was still paid for. RejectedCheck names the first failed check.
+public sealed record LabDerivationRequestRecord(string OwnerScope, Guid RequestId, string SourceKey, int VersionSequence, LabDerivationState State,
+    long Epoch, DateTimeOffset StartedAt, Guid? ReservationId = null, string? ModelRoute = null, bool Paid = false, string? RejectedCheck = null,
+    string? Reason = null, DateTimeOffset? CompletedAt = null);
+
+// One deterministic check of one request's answer (ADR 0048 section 4). Numbers only, never text. DerivedItemId is set only when every
+// check passed and an item was stored.
+public sealed record LabValidationRecord(string OwnerScope, Guid RequestId, string Check, bool Passed, int? Count, int? Position, int? Length,
+    Guid? DerivedItemId = null);
+
+public enum LabDerivedItemStatus { Draft, Accepted, Rejected, Withdrawn }
+
+// A lesson and its question that passed every check. Content is the lesson and question as JSON; ContentBytes is its UTF-8 length.
+// Withdrawal (the source was excluded or the version purged) removes the content and keeps the row. Revision advances on each change.
+public sealed record LabDerivedItemRecord(string OwnerScope, Guid Id, Guid RequestId, string SourceKey, int VersionSequence, string ContentHash,
+    int TermsSequence, string Licence, string Attribution, bool PrivateUseOnly, string ModelRoute, LabDerivedItemStatus Status, string? Content,
+    long ContentBytes, DateTimeOffset CreatedAt, int Revision, DateTimeOffset? WithdrawnAt = null);
+
+// ADR 0048 section 5: bounds, refused before any spend is reserved. Rows count whatever their state or status.
+public static class LabDerivationLimits
+{
+    public const int ItemsPerVersion = 5, ItemsPerOwner = 2_000, RequestsPerOwner = 10_000;
+}

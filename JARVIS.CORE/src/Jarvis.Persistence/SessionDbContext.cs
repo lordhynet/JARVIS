@@ -16,6 +16,9 @@ public sealed class SessionDbContext(DbContextOptions<SessionDbContext> options)
     public DbSet<LabSourceVersionRow> LabSourceVersions => Set<LabSourceVersionRow>();
     public DbSet<LabIngestionRequestRow> LabIngestionRequests => Set<LabIngestionRequestRow>();
     public DbSet<LabSourcePinRow> LabSourcePins => Set<LabSourcePinRow>();
+    public DbSet<LabDerivationRequestRow> LabDerivationRequests => Set<LabDerivationRequestRow>();
+    public DbSet<LabValidationRecordRow> LabValidationRecords => Set<LabValidationRecordRow>();
+    public DbSet<LabDerivedItemRow> LabDerivedItems => Set<LabDerivedItemRow>();
     public DbSet<ForgeProtectedRow> ForgeCheckIns => Set<ForgeProtectedRow>(nameof(ForgeCheckIns));
     public DbSet<ForgeProtectedRow> ForgeCapacity => Set<ForgeProtectedRow>(nameof(ForgeCapacity));
     public DbSet<RuntimeLearningRow> RuntimeLearningRows => Set<RuntimeLearningRow>();
@@ -58,6 +61,9 @@ public sealed class SessionDbContext(DbContextOptions<SessionDbContext> options)
         LabSourceVersionRow.Configure(model);
         LabIngestionRequestRow.Configure(model);
         LabSourcePinRow.Configure(model);
+        LabDerivationRequestRow.Configure(model);
+        LabValidationRecordRow.Configure(model);
+        LabDerivedItemRow.Configure(model);
         ForgeProtectedRow.Configure(model);
         RuntimeLearningModel.Configure(model);
         RuntimeTrainingModel.Configure(model);

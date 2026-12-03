@@ -25,6 +25,9 @@ public sealed class MemoryPrivacyBoundary
     internal Dictionary<(string Owner, string Key, int Sequence), LabSourceChangeRecord> LabSourceChanges { get; } = [];
     internal Dictionary<(string Owner, string Key, int Sequence), LabSourceVersionRecord> LabSourceVersions { get; } = [];
     internal Dictionary<(string Owner, Guid Id), LabIngestionRequestRecord> LabIngestionRequests { get; } = [];
+    internal Dictionary<(string Owner, Guid Id), LabDerivationRequestRecord> LabDerivationRequests { get; } = [];
+    internal Dictionary<(string Owner, Guid Request, string Check), LabValidationRecord> LabValidationRecords { get; } = [];
+    internal Dictionary<(string Owner, Guid Id), LabDerivedItemRecord> LabDerivedItems { get; } = [];
     internal Dictionary<string, LabSourcePinRecord> LabSourcePins { get; } = [];
     internal List<Jarvis.Orchestrator.Forge.ForgeProtectedRecord> ForgeProtectedRecords { get; } = [];
     public Jarvis.Orchestrator.Travel.TravelState Travel { get; internal set; } = new();
@@ -160,6 +163,9 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
                 // ADR 0047: manifests only; stored text is never exported.
                 LabSourceVersions = boundary.LabSourceVersions.Count == 0 ? null : boundary.LabSourceVersions.Values.OrderBy(x => x.OwnerScope, StringComparer.Ordinal).ThenBy(x => x.SourceKey, StringComparer.Ordinal).ThenBy(x => x.Sequence).Select(x => x with { Text = null }).ToArray(),
                 LabIngestionRequests = boundary.LabIngestionRequests.Count == 0 ? null : boundary.LabIngestionRequests.Values.OrderBy(x => x.StartedAt).ThenBy(x => x.RequestId).ToArray(),
+                LabDerivationRequests = boundary.LabDerivationRequests.Count == 0 ? null : boundary.LabDerivationRequests.Values.OrderBy(x => x.StartedAt).ThenBy(x => x.RequestId).ToArray(),
+                LabValidationRecords = boundary.LabValidationRecords.Count == 0 ? null : boundary.LabValidationRecords.Values.OrderBy(x => x.RequestId).ThenBy(x => x.Check, StringComparer.Ordinal).ToArray(),
+                LabDerivedItems = boundary.LabDerivedItems.Count == 0 ? null : boundary.LabDerivedItems.Values.OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToArray(),
                 ForgeProtectedRecords = protectedExport,
                 ExportSensitivity = protectedExport is null ? null : ForgeProtectedRevisionExport.Sensitivity,
                 ExportStorageAdvice = protectedExport is null ? null : ForgeProtectedRevisionExport.StorageAdvice });
@@ -223,6 +229,9 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
             boundary.LabSourceChanges.Clear();
             boundary.LabSourceVersions.Clear();
             boundary.LabIngestionRequests.Clear();
+            boundary.LabDerivationRequests.Clear();
+            boundary.LabValidationRecords.Clear();
+            boundary.LabDerivedItems.Clear();
             boundary.LabSourcePins.Clear();   // ADR 0046: erasure removes the PIN; phone approvals stay off until it is set again
             pinChallenges?.ClearAll();        // and any challenge, with its issue history, held in memory
             boundary.ForgeProtectedRecords.Clear();
