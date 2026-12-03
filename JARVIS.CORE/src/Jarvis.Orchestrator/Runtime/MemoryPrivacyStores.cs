@@ -139,7 +139,7 @@ public sealed class InMemoryDeviceReceiptStore(MemoryPrivacyBoundary boundary) :
 
 public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemorySessionStore sessions, InMemoryWorkflowStore workflows,
     MemoryPrivacyBoundary boundary, InMemoryDeviceGrantStore deviceGrants, IRecordingAudioFiles? recordingFiles = null,
-    IProtectedRecordProtector? protectedRecords = null) : IPrivacyStore
+    IProtectedRecordProtector? protectedRecords = null, Jarvis.Orchestrator.Lab.LabSourcePinChallenges? pinChallenges = null) : IPrivacyStore
 {
     private RuntimeState State() => runtime.ReadAsync(x => x).GetAwaiter().GetResult();
     private List<ConversationSession> Sessions() => sessions.ListAsync().GetAwaiter().GetResult().ToList();
@@ -224,6 +224,7 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
             boundary.LabSourceVersions.Clear();
             boundary.LabIngestionRequests.Clear();
             boundary.LabSourcePins.Clear();   // ADR 0046: erasure removes the PIN; phone approvals stay off until it is set again
+            pinChallenges?.ClearAll();        // and any challenge, with its issue history, held in memory
             boundary.ForgeProtectedRecords.Clear();
             boundary.Status = new(boundary.Status.Epoch + 1, boundary.Status.Revision + 1, true, now, request.RequestId); boundary.ErasureKeyFingerprint = fingerprint;
             boundary.Jobs[request.RequestId] = new(request.RequestId, "erasure", PrivacyData.Hash("erasure:" + boundary.Status.Epoch), now, removed);

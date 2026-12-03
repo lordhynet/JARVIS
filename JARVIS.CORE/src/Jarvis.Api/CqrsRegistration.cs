@@ -46,7 +46,9 @@ public static class CqrsRegistration
         services.AddSingleton<Jarvis.Orchestrator.Forge.ForgeDrillWrites>();
         services.AddSingleton<Jarvis.Orchestrator.Lab.LabNotebookService>();
         services.AddSingleton<Jarvis.Orchestrator.Lab.LabSourceService>();
+        services.AddSingleton<Jarvis.Orchestrator.Lab.LabSourcePinChallenges>();
         services.AddSingleton<Jarvis.Orchestrator.Lab.LabSourcePinService>();
+        services.AddSingleton<Jarvis.Orchestrator.Lab.LabSourcePinVerification>();
         // ADR 0047: the fetch path. LabIngestionService refuses before any network use unless Lab:Ingestion:Enabled is true (default off).
         services.AddSingleton<Jarvis.Api.Ingestion.IIngestionResolver, Jarvis.Api.Ingestion.SystemIngestionResolver>();
         services.AddSingleton<Jarvis.Api.Ingestion.IIngestionTransport, Jarvis.Api.Ingestion.PinnedIngestionTransport>();

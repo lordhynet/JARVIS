@@ -135,9 +135,10 @@ public sealed class LabNotebookService(ICoreTransaction transaction, IDeviceGran
     }
 
     // Effect-time authority, inside the transaction: the device's current credential and an active Lab grant bound to it.
-    private async Task RequireAuthorityAsync(ICoreTransactionWrites writes, LabActor actor)
+    // Returns the id of that grant, or null for the owner.
+    public async Task<Guid?> RequireAuthorityAsync(ICoreTransactionWrites writes, LabActor actor)
     {
-        if (actor.Owner) return;
+        if (actor.Owner) return null;
         var now = clock.GetUtcNow();
         // NB1: the request's explicit unlocked report, and no current same-device lease reporting it locked, re-checked here
         // against transactional state (a lock committed after the policy check refuses the effect).
@@ -150,6 +151,7 @@ public sealed class LabNotebookService(ICoreTransaction transaction, IDeviceGran
         var grant = await grants.FindActiveAsync(actor.DeviceId!, LabAccess.CapabilityId, LabAccess.CapabilityVersion, actor.CredentialHash!, now);
         Guard.Require(grant is not null && await writes.ReadDeviceGrantAsync(grant.Id) is { RevokedAt: null } locked && locked.ExpiresAt > now &&
             locked.CredentialHash == actor.CredentialHash && locked.DeviceId == actor.DeviceId, 403, "Lab access is not granted to this device.");
+        return grant!.Id;
     }
 
     public static LabNotebookView View(LabNotebook n) => new(n.Id, n.Incarnation, n.Revision, n.Title, n.Canvas, n.CanvasChecksum, n.UpdatedAt);
