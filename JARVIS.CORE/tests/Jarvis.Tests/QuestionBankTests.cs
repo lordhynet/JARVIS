@@ -31,12 +31,12 @@ public sealed class QuestionBankTests
     }
 
     [Fact]
-    public void Every_practice_topic_has_at_least_six_questions()
+    public void Every_practice_topic_has_at_least_eight_questions()
     {
         var perTopic = QuestionBank.All.GroupBy(q => q.Domain).ToDictionary(g => g.Key, g => g.Count());
         Assert.Equal(new[] { LearningDomain.ApiSecurity, LearningDomain.CSharpDotNet, LearningDomain.Databases, LearningDomain.DistributedSystems,
             LearningDomain.LeetCode, LearningDomain.PaymentsFintech, LearningDomain.ProductionDevOps, LearningDomain.SystemDesign }.Order(), perTopic.Keys.Order());
-        Assert.All(perTopic, topic => Assert.True(topic.Value >= 6, $"{topic.Key} has {topic.Value}"));
+        Assert.All(perTopic, topic => Assert.True(topic.Value >= 8, $"{topic.Key} has {topic.Value}"));
         // The product catalogue states the bank's real size, so the two can't drift apart.
         Assert.Contains($"{QuestionBank.All.Count} questions across eight domains", Jarvis.Orchestrator.Coaching.ProductModules.All.Single(m => m.Id == "technical").Available);
         Assert.Equal(perTopic.Keys.ToHashSet(), TrainingDrillService.Topics.ToHashSet());
@@ -46,7 +46,7 @@ public sealed class QuestionBankTests
     [Fact]
     public void Adding_questions_never_moves_or_renames_an_earlier_one()
     {
-        Assert.True(QuestionBank.All.Count >= 48);
+        Assert.True(QuestionBank.All.Count >= 64);
         for (var number = 1; number <= QuestionBank.All.Count; number++) Assert.Equal(Id(number), QuestionBank.All[number - 1].Id);
         Assert.Equal(("Async without extra threads", LearningDomain.CSharpDotNet), (QuestionBank.All[0].Title, QuestionBank.All[0].Domain));
         Assert.Equal(("Binary search invariant", LearningDomain.LeetCode), (QuestionBank.All[15].Title, QuestionBank.All[15].Domain));
@@ -56,5 +56,6 @@ public sealed class QuestionBankTests
         Assert.Same(QuestionBank.All[16], QuestionBank.Get(Id(17)));
         // The first set (17 to 32) is fixed too, now that it has been released to development.
         Assert.Equal(("Cancellation that actually cancels", "Fewest steps through a grid"), (QuestionBank.All[16].Title, QuestionBank.All[31].Title));
+        Assert.Equal(("Disposing what you own", "The k most frequent values"), (QuestionBank.All[32].Title, QuestionBank.All[47].Title));
     }
 }

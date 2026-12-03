@@ -41,7 +41,7 @@ projects on port 5432; change `Database.ExposedPort` in `appsettings.json` if ne
 | Devices | Registration, heartbeat, capability verification, online status |
 | Handoff | Checkpoint → target ready → source audio release → target ownership; timeout recovery |
 | Learning | Shared due queue, four manual review ratings, persistent history and retry-safe reviews |
-| Technical practice | 48 questions across eight domains (six per domain), Core-owned authored drills with browser and voice interfaces, saved answers, explicit self assessments, corrections and 1/3/7/14-day review scheduling; [scope](docs/TRAINING.md) |
+| Technical practice | 64 questions across eight domains (eight per domain), Core-owned authored drills with browser and voice interfaces, saved answers, explicit self assessments, corrections and 1/3/7/14-day review scheduling; [scope](docs/TRAINING.md) |
 | Communication/interview coaching | 24 structured exercises, real-story/CV-claim prompts, versioned answers and explicit text observations; [scope](docs/COACHING.md) |
 | Session reviews & programme | Current cross-module reviews, local browser export, twelve-week focus plans and weekly self check-ins |
 | Browser modules | Story editor, technical practice, coaching, programme, workflow controls and module status; [coverage](docs/IMPLEMENTATION_STATUS.md) |
