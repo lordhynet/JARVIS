@@ -24,10 +24,15 @@ public sealed class TrainingService(IRuntimeStore store, ISessionReader sessions
         Guard.Require(question.Version == request.QuestionVersion, 409, "Question version changed. Reload the question.");
         var text = request.Skipped ? "" : Guard.Text(request.Text, "Answer", 20000);
         Guard.Require(!request.Skipped || string.IsNullOrWhiteSpace(request.Text), 400, "A skipped attempt cannot include an answer.");
-        var fingerprint = Hash(new { request.SessionId, question.Id, question.Version, request.Mode, text, request.Skipped });
-        if (request.DrillId.HasValue) fingerprint = Hash(new { request.SessionId, question.Id, question.Version, request.Mode, text, request.Skipped, request.DrillId, request.StepIndex });
-        return new(request, question, text, fingerprint);
+        return new(request, question, text, SubmitFingerprint(request.SessionId, question.Id, question.Version, request.Mode, text, request.Skipped, request.DrillId, request.StepIndex));
     }
+
+    // The fingerprint stored on a "submit" receipt. The property names and their order are part of stored data: receipts written
+    // by earlier builds must keep matching, so this shape must never change.
+    public static string SubmitFingerprint(Guid sessionId, Guid questionId, int questionVersion, TrainingMode mode, string text, bool skipped,
+        Guid? drillId, int? stepIndex) => drillId.HasValue
+        ? Hash(new { SessionId = sessionId, Id = questionId, Version = questionVersion, Mode = mode, text, Skipped = skipped, DrillId = drillId, StepIndex = stepIndex })
+        : Hash(new { SessionId = sessionId, Id = questionId, Version = questionVersion, Mode = mode, text, Skipped = skipped });
 
     public async Task<TrainingAttempt> SubmitAsync(SubmitTrainingAnswerRequest request, CancellationToken ct)
     {

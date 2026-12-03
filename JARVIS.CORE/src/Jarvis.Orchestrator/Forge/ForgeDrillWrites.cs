@@ -60,11 +60,9 @@ public sealed class ForgeDrillWrites(ICoreTransaction transaction, IForgeAvailab
 
             // Replay after current authority: this capture's answer, if already saved, is returned (a removed answer refuses), so
             // the same capture can never answer another step, whatever the caller proposes.
+            // The replay is decided from the operation's receipt (same answer, not purged), not from finding the attempt alone.
             if (s.TrainingAttempts.TryGetValue(operation, out var previous))
-            {
-                Guard.Require(previous.DeletedAt is null, 409, "That saved answer was removed; it cannot be replayed.");
-                return (previous, null);
-            }
+                return (CapturedAnswerReplay.Require(s, operation, previous, latest!.Text), null);
             Guard.Require(drill.Status == "Active", 409, "This Forge practice has ended.");
             Guard.Require(drill.Id != VoicePracticeService.Operation("start", session, utteranceId) && latest!.At >= drill.CreatedAt, 409,
                 "The practice-start instruction is not an answer. Ask the question and wait for the user.");

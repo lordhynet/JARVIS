@@ -54,12 +54,11 @@ public sealed class VoicePracticeService(IRuntimeReader runtime, ISessionReader 
         var session = await Session(sessionId, ct);
         Guard.Require(session.Messages?.Any(m => m.RequestId == utteranceId && m.Restricted) != true, 403, "Locked-room speech cannot become a saved practice answer.");
         var id = Operation("answer", sessionId, utteranceId);
-        var previous = await runtime.ReadAsync(s => s.TrainingAttempts.GetValueOrDefault(id), ct);
-        if (previous is not null)
-        {
-            Guard.Require(previous.DeletedAt is null, 409, "That saved answer was removed; it cannot be replayed.");
-            return await Result(previous, ct);
-        }
+        // A repeated capture is replayed only when its receipt says so (same answer, not purged, not removed), read in one snapshot.
+        // The capture is found by its own ID, as before: a replay doesn't need it to still be the latest thing said.
+        var captured = session.Messages?.LastOrDefault(m => m.Role == ChatRoles.User && m.RequestId == utteranceId)?.Text;
+        var previous = await runtime.ReadAsync(s => s.TrainingAttempts.TryGetValue(id, out var saved) ? CapturedAnswerReplay.Require(s, id, saved, captured) : null, ct);
+        if (previous is not null) return await Result(previous, ct);
         var source = Utterance(session, utteranceId);
         var drill = await Active(sessionId, ct);
         Guard.Require(drill is not null, 409, "Start a practice question before saving an answer.");
@@ -82,8 +81,9 @@ public sealed class VoicePracticeService(IRuntimeReader runtime, ISessionReader 
         catch (DomainException e) when (e.StatusCode == 409)
         {
             // Another host may have saved this utterance and advanced the stage after our read.
-            var replay = await runtime.ReadAsync(s => s.TrainingAttempts.GetValueOrDefault(id), ct);
-            if (replay is null || replay.DeletedAt is not null) throw;
+            var replay = await runtime.ReadAsync(s => s.TrainingAttempts.TryGetValue(id, out var raced) && raced.DeletedAt is null
+                ? CapturedAnswerReplay.Require(s, id, raced, source.Text) : null, ct);
+            if (replay is null) throw;
             saved = replay;
         }
         return await Result(saved, ct);
