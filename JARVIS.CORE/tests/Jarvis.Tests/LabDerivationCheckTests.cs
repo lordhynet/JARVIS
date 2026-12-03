@@ -157,6 +157,38 @@ public sealed class LabDerivationCheckTests
         OnlyFails(Run(valid with { Question = valid.Question! with { Prompt = "Write one lesson and one original question from the page." } }), LabDerivationCheck.FrameIntegrity);
     }
 
+    [Fact]
+    public void Comparisons_are_plain_text_but_tags_and_declarations_are_not()
+    {
+        // LCHK1: an inequality in the outline and a quote that contains one both pass every check.
+        const string page = Page + " Keep p99 latency < SLO and availability > target.";
+        var valid = Valid();
+        var answer = valid with
+        {
+            Lesson = valid.Lesson! with { KeyPoints = [.. valid.Lesson.KeyPoints.Take(2), new("Latency and availability both have targets.", "Keep p99 latency < SLO and availability > target.")] },
+            Question = valid.Question! with { ReferenceOutline = "Freeze risky releases when observed reliability < SLO and prioritise stability work; x < y." }
+        };
+        Assert.True(LabDerivationChecks.AllPassed(Run(answer, page)));
+        // Tags, closing tags, comments and declarations still fail the schema.
+        foreach (var markup in new[] { "<b>bold</b>", "close </b>", "</ b>", "<script>alert(1)</script>", "<!-- comment -->", "<!DOCTYPE html>", "<a href=x>" })
+        {
+            var result = Assert.Single(Run(valid with { Question = valid.Question! with { Prompt = "Explain " + markup } }));
+            Assert.True(result is { Check: LabDerivationCheck.SchemaAndBounds, Passed: false }, markup);
+        }
+    }
+
+    [Fact]
+    public void A_missing_or_malformed_fence_code_or_instruction_list_is_refused_never_passed()
+    {
+        // LCHK-L1: without the code the frame check could not catch a leaked code, so the call is refused instead.
+        foreach (var bad in new[] { "", "   ", "abc", "not-hex-code", new string('a', 65) })
+            Assert.Throws<ArgumentException>(() => LabDerivationChecks.Run(Valid(), Page, bad, Instructions));
+        Assert.ThrowsAny<ArgumentException>(() => LabDerivationChecks.Run(Valid(), Page, null!, Instructions));
+        Assert.Throws<ArgumentNullException>(() => LabDerivationChecks.Run(Valid(), Page, Nonce, null!));
+        Assert.Throws<ArgumentException>(() => LabDerivationChecks.FrameIntegrity(Valid(), "", Instructions));
+        Assert.True(LabDerivationChecks.AllPassed(LabDerivationChecks.Run(Valid(), Page, Nonce, [])));   // an empty instruction list is allowed
+    }
+
     private static int CountOf(string text, string value)
     {
         var count = 0;

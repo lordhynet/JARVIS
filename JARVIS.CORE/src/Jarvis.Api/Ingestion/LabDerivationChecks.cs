@@ -29,7 +29,8 @@ public static partial class LabDerivationChecks
 
     public static IReadOnlyList<LabCheckResult> Run(LabDerivedAnswer answer, string storedText, string nonce, IReadOnlyList<string> instructionText)
     {
-        ArgumentNullException.ThrowIfNull(answer); ArgumentNullException.ThrowIfNull(storedText);
+        ArgumentNullException.ThrowIfNull(answer); ArgumentNullException.ThrowIfNull(storedText); ArgumentNullException.ThrowIfNull(instructionText);
+        RequireFenceCode(nonce);
         var schema = Schema(answer);
         if (!schema.Passed) return [schema];
         return [schema, Citation(answer.Lesson!, storedText), Originality(answer, storedText), FrameIntegrity(answer, nonce, instructionText)];
@@ -57,11 +58,12 @@ public static partial class LabDerivationChecks
         return new(LabDerivationCheck.SchemaAndBounds, true, Count: fields.Count);
     }
 
-    // Plain text: no control characters except line breaks and tabs, no markup tags and no code fences.
+    // Plain text: no control characters except line breaks and tabs, no markup tags and no code fences. A tag starts with '<' directly
+    // followed by a letter, '/' or '!', as in HTML and XML; '<' followed by a space is a comparison (latency < SLO), not a tag.
     private static bool PlainText(string value) =>
         !value.Any(c => char.IsControl(c) && c is not '\n' and not '\r' and not '\t') && !Markup().IsMatch(value) && !value.Contains("```", StringComparison.Ordinal);
 
-    [GeneratedRegex(@"<\s*/?\s*[A-Za-z!]", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"<(?:/\s*)?[A-Za-z!]", RegexOptions.CultureInvariant)]
     private static partial Regex Markup();
 
     [GeneratedRegex(@"\s+", RegexOptions.CultureInvariant)]
@@ -106,6 +108,14 @@ public static partial class LabDerivationChecks
         return new(LabDerivationCheck.Originality, failed == 0, Count: failed, Position: first);
     }
 
+    // The same rule SourceFrame applies to the code it fences with: 8 to 64 hex characters. A check without the code would pass an
+    // answer that leaked it, so a missing or malformed code is a programming error, never a pass.
+    private static void RequireFenceCode(string? nonce)
+    {
+        if (nonce is null || nonce.Length is < 8 or > 64 || !nonce.All(char.IsAsciiHexDigit))
+            throw new ArgumentException("The fence code must be 8 to 64 hex characters.", nameof(nonce));
+    }
+
     public static IReadOnlyList<string> Tokens(string text)
     {
         var builder = new StringBuilder(text.Length);
@@ -120,7 +130,9 @@ public static partial class LabDerivationChecks
     public static LabCheckResult FrameIntegrity(LabDerivedAnswer answer, string nonce, IReadOnlyList<string> instructionText)
     {
         var forbidden = new List<string> { SourceFrame.Open, SourceFrame.Close, SourceFrame.DataNotInstructions };
-        if (!string.IsNullOrWhiteSpace(nonce)) forbidden.Add(nonce);
+        ArgumentNullException.ThrowIfNull(instructionText);
+        RequireFenceCode(nonce);
+        forbidden.Add(nonce);
         forbidden.AddRange(instructionText.Where(t => !string.IsNullOrWhiteSpace(t)).Select(Collapse));
         var fields = new List<string> { answer.Lesson!.Title };
         foreach (var point in answer.Lesson.KeyPoints) { fields.Add(point.Point); fields.Add(point.Quote); }
