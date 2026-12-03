@@ -1,6 +1,6 @@
 # ADR 0044: Lab paid analysis uses the existing usage accounting
 
-Status: proposed (Engineering Lab Phase 0; closes review finding EL3). Date: 30 November 2026.
+Status: **accepted** by the owner on 3 December 2026 (with the answers to ADR 0048). Proposed 30 November 2026 (Engineering Lab Phase 0; closes review finding EL3).
 
 ## Context
 The addendum says "expire abandoned reservations". `UsageBudget` keeps the **maximum** for any work whose outcome is unknown: `Dispatched` and `Uncertain` attempts keep their hold until authoritative reconciliation. Only the voice-specific, conditional discard (`DiscardUndispatchedAsync`) releases a still-`Preparing`, unsettled attempt, and only with proof it never left Core. A time-based expiry would refund charges that may have been incurred.

@@ -1,6 +1,6 @@
 # ADR 0048: A cited lesson and one original question from a stored page
 
-Status: **proposed** (Engineering Lab Phase 2). Date: 3 December 2026. **Needs design review and the owner's answers below before any code.** Nothing in this record is built.
+Status: **accepted** (Engineering Lab Phase 2). Proposed and design-reviewed on 3 December 2026 (PR #132); the owner answered the four questions below on 3 December 2026 and accepted ADR 0044 at the same time. **Not built yet.** Each implementation slice still needs its own reviewed pull request.
 
 ## Context
 - ADR 0047 is implemented: the owner can fetch one page of an approved source and see it stored with its provenance. Nothing reads the stored text.
@@ -127,6 +127,8 @@ Three owner-scoped tables, all additive:
 - An accepted lesson is a private study note with its citations. It isn't yet practice content.
 
 ## Questions for the owner
+**Answered on 3 December 2026: yes to all four.** (1) Proceed on the private-personal-use basis for the SRE books. (2) The per-request worst-case reservation is accepted, including that a rejected answer is still paid for. (3) Excluding a source deletes its lessons. (4) The first step is one lesson and one question per request, for the owner to accept or reject, not yet usable as practice.
+
 1. **Licence.** The SRE book is under CC BY-NC-ND 4.0, which doesn't permit sharing adapted material. The supplement recorded deriving exercises from it as acceptable for **private personal use only**. This design keeps every derived item private and never exports it to anyone but you. Are you content to proceed on that basis for the SRE books? This isn't legal advice. If you'd rather be stricter, the fallback is quotes and one original question only, with no key points in the lesson's own words.
 2. **Spend.** Each request reserves its worst-case cost from your existing budget before it runs, and a rejected answer is still paid for. The cost per request isn't known until the model route is chosen; the build would show the reservation before you confirm. Is that acceptable?
 3. **Excluding a source deletes its lessons.** The default proposed is yes, matching stored pages.
