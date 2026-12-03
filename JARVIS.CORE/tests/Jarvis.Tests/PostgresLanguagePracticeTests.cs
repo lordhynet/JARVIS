@@ -73,8 +73,13 @@ public sealed partial class PostgresSessionTests
         Assert.Contains("\"Practice\"", await RawTrainingRow(host.Services, nameof(RuntimeState.TrainingAttempts), rows.Turn.Id));
         Assert.DoesNotContain("\"Practice\"", await RawTrainingRow(host.Services, nameof(RuntimeState.TrainingAttempts), rows.Interview.Id));
 
-        // Scoped deletion on PostgreSQL (its own write path) clears the practice receipt in the same transaction.
         var training = new TrainingService(store, host.Services.GetRequiredService<Jarvis.Orchestrator.Sessions.ISessionStore>(), TimeProvider.System);
+        // Correction on PostgreSQL refuses a practice turn before any baseline read (a French turn has no baseline), and writes nothing.
+        var turnRow = await RawTrainingRow(host.Services, nameof(RuntimeState.TrainingAttempts), rows.Turn.Id);
+        var correction = await Assert.ThrowsAsync<DomainException>(() => training.CorrectAsync(rows.Turn.Id, new(Guid.NewGuid(), rows.Turn.Revision, "Changed."), default));
+        Assert.Equal((409, PracticeTurns.Code), (correction.StatusCode, correction.Code));
+        Assert.Equal(turnRow, await RawTrainingRow(host.Services, nameof(RuntimeState.TrainingAttempts), rows.Turn.Id));
+        // Scoped deletion on PostgreSQL (its own write path) clears the practice receipt in the same transaction.
         Assert.True(await training.DeleteAsync(rows.Turn.Id, rows.Turn.Revision, default));
         var receiptJson = await RawTrainingRow(host.Services, nameof(RuntimeState.TrainingOperations), rows.Turn.Id);
         Assert.Equal(rows.TurnReceipt with { Fingerprint = "" }, JsonSerializer.Deserialize<TrainingOperation>(receiptJson!));
@@ -146,14 +151,23 @@ public sealed partial class PostgresSessionTests
     public async Task Language_rows_survive_migrating_down_past_canonical_training_rows_and_up_again()
     {
         await using var database = await TestDatabase.CreateAsync();
-        LanguageRows rows; string turn, receipt, drill;
+        LanguageRows rows; string turn, receipt, drill, purgedTurn, purgedReceipt, interview; var purged = Guid.NewGuid();
         using (var root = new PostgresApiFactory(database.ConnectionString, manualAgents: true))
         using (var host = LanguageHost(root))
         {
             var store = host.Services.GetRequiredService<IRuntimeStore>();
             rows = await store.UpdateAsync(SeedLanguageRows);
+            // A removed turn whose receipt was purged, beside the live one.
+            await store.UpdateAsync(s =>
+            {
+                var removed = rows.Turn with { Id = purged, Revision = 2, Answers = [], DeletedAt = LanguageAt, StepIndex = 1 };
+                s.TrainingAttempts[purged] = removed; s.TrainingOperations[purged] = new(LanguagePracticeTurns.SubmitKind, purged, "");
+                return true;
+            });
             (turn, receipt, drill) = await store.ReadAsync(s => (JsonSerializer.Serialize(s.TrainingAttempts[rows.Turn.Id]),
                 JsonSerializer.Serialize(s.TrainingOperations[rows.Turn.Id]), JsonSerializer.Serialize(s.TrainingDrills[rows.Drill.Id])));
+            (purgedTurn, purgedReceipt, interview) = await store.ReadAsync(s => (JsonSerializer.Serialize(s.TrainingAttempts[purged]),
+                JsonSerializer.Serialize(s.TrainingOperations[purged]), JsonSerializer.Serialize(s.TrainingAttempts[rows.Interview.Id])));
         }
         await using var db = SchemaContext(database.ConnectionString); var migrator = db.Database.GetService<Microsoft.EntityFrameworkCore.Migrations.IMigrator>();
         await migrator.MigrateAsync(BeforeTrainingRows);
@@ -162,12 +176,20 @@ public sealed partial class PostgresSessionTests
         Assert.Equal(turn, JsonSerializer.Serialize(cold.TrainingAttempts[rows.Turn.Id]));
         Assert.Equal(receipt, JsonSerializer.Serialize(cold.TrainingOperations[rows.Turn.Id]));
         Assert.NotNull(cold.TrainingAttempts[rows.Turn.Id].Practice);
+        Assert.Equal(purgedTurn, JsonSerializer.Serialize(cold.TrainingAttempts[purged]));
+        Assert.Equal(purgedReceipt, JsonSerializer.Serialize(cold.TrainingOperations[purged]));
+        Assert.Equal("", cold.TrainingOperations[purged].Fingerprint);
+        Assert.Equal(interview, JsonSerializer.Serialize(cold.TrainingAttempts[rows.Interview.Id]));
         await db.Database.MigrateAsync();
         // Up again: a fresh host reads every language row unchanged.
         using var againRoot = new PostgresApiFactory(database.ConnectionString, manualAgents: true); using var again = LanguageHost(againRoot);
         var after = await again.Services.GetRequiredService<IRuntimeStore>().ReadAsync(s => (JsonSerializer.Serialize(s.TrainingAttempts[rows.Turn.Id]),
             JsonSerializer.Serialize(s.TrainingOperations[rows.Turn.Id]), JsonSerializer.Serialize(s.TrainingDrills[rows.Drill.Id])));
         Assert.Equal((turn, receipt, drill), after);
+        var others = await again.Services.GetRequiredService<IRuntimeStore>().ReadAsync(s => (JsonSerializer.Serialize(s.TrainingAttempts[purged]),
+            JsonSerializer.Serialize(s.TrainingOperations[purged]), JsonSerializer.Serialize(s.TrainingAttempts[rows.Interview.Id])));
+        Assert.Equal((purgedTurn, purgedReceipt, interview), others);
+        Assert.Equal(rows.Turn.Answers[0].Text, JsonSerializer.Deserialize<TrainingAttempt>(turn)!.Answers[0].Text);   // accented text unchanged
         Assert.Contains("\"Practice\"", await RawTrainingRow(again.Services, nameof(RuntimeState.TrainingAttempts), rows.Turn.Id));
     }
 }
