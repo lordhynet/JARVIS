@@ -7,6 +7,7 @@ using Jarvis.Persistence;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -19,9 +20,9 @@ public sealed partial class PostgresSessionTests
 {
     private static readonly DateTimeOffset LanguageAt = new(2026, 12, 3, 9, 0, 0, TimeSpan.Zero);
 
-    private sealed record LanguageRows(TrainingAttempt Turn, TrainingOperation TurnReceipt, TrainingAttempt Interview, TrainingOperation InterviewReceipt, TrainingDrill Drill);
+    internal sealed record LanguageRows(TrainingAttempt Turn, TrainingOperation TurnReceipt, TrainingAttempt Interview, TrainingOperation InterviewReceipt, TrainingDrill Drill);
 
-    private static LanguageRows SeedLanguageRows(RuntimeState s)
+    internal static LanguageRows SeedLanguageRows(RuntimeState s)
     {
         var item = ForgeDrillCatalog.For("fr-FR")[0]; var session = Guid.NewGuid();
         var drill = new TrainingDrill(Guid.NewGuid(), session, TrainingMode.RapidDrill, null, 2, "Active", LanguageAt,
@@ -139,5 +140,69 @@ public sealed partial class PostgresSessionTests
         Assert.Equal((0, 0, 0), (after.Turns, after.Receipts, after.Drills));
         Assert.Equal(JsonSerializer.Serialize(rows.Interview), after.Interview);
         Assert.Equal(rows.InterviewReceipt, after.InterviewReceipt);
+    }
+
+    [PostgresFact]
+    public async Task Language_rows_survive_migrating_down_past_canonical_training_rows_and_up_again()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        LanguageRows rows; string turn, receipt, drill;
+        using (var root = new PostgresApiFactory(database.ConnectionString, manualAgents: true))
+        using (var host = LanguageHost(root))
+        {
+            var store = host.Services.GetRequiredService<IRuntimeStore>();
+            rows = await store.UpdateAsync(SeedLanguageRows);
+            (turn, receipt, drill) = await store.ReadAsync(s => (JsonSerializer.Serialize(s.TrainingAttempts[rows.Turn.Id]),
+                JsonSerializer.Serialize(s.TrainingOperations[rows.Turn.Id]), JsonSerializer.Serialize(s.TrainingDrills[rows.Drill.Id])));
+        }
+        await using var db = SchemaContext(database.ConnectionString); var migrator = db.Database.GetService<Microsoft.EntityFrameworkCore.Migrations.IMigrator>();
+        await migrator.MigrateAsync(BeforeTrainingRows);
+        // Down: the rows are back in the cold document with their practice and language fields.
+        var cold = JsonSerializer.Deserialize<RuntimeState>((await db.RuntimeDocuments.AsNoTracking().SingleAsync()).Json)!;
+        Assert.Equal(turn, JsonSerializer.Serialize(cold.TrainingAttempts[rows.Turn.Id]));
+        Assert.Equal(receipt, JsonSerializer.Serialize(cold.TrainingOperations[rows.Turn.Id]));
+        Assert.NotNull(cold.TrainingAttempts[rows.Turn.Id].Practice);
+        await db.Database.MigrateAsync();
+        // Up again: a fresh host reads every language row unchanged.
+        using var againRoot = new PostgresApiFactory(database.ConnectionString, manualAgents: true); using var again = LanguageHost(againRoot);
+        var after = await again.Services.GetRequiredService<IRuntimeStore>().ReadAsync(s => (JsonSerializer.Serialize(s.TrainingAttempts[rows.Turn.Id]),
+            JsonSerializer.Serialize(s.TrainingOperations[rows.Turn.Id]), JsonSerializer.Serialize(s.TrainingDrills[rows.Drill.Id])));
+        Assert.Equal((turn, receipt, drill), after);
+        Assert.Contains("\"Practice\"", await RawTrainingRow(again.Services, nameof(RuntimeState.TrainingAttempts), rows.Turn.Id));
+    }
+}
+
+// PF-04: language turns and drills are the owner's data like any other practice: exported, and removed by erasure.
+public sealed class LanguagePracticePrivacyTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 3, 10, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task Export_includes_language_turns_and_drills_and_erasure_removes_them()
+    {
+        using var factory = new JarvisApiFactory(); using var client = factory.CreateAuthorisedClient();
+        var privacy = factory.Services.GetRequiredService<IPrivacyStore>();
+        var rows = await factory.Services.GetRequiredService<IRuntimeStore>().UpdateAsync(PostgresSessionTests.SeedLanguageRows);
+
+        var export = await privacy.ExportAsync(Now);
+        var turn = Assert.Single(export.Training, a => a.Id == rows.Turn.Id);
+        Assert.Equal(JsonSerializer.Serialize(rows.Turn), JsonSerializer.Serialize(turn));
+        Assert.Equal(rows.Turn.Practice, turn.Practice);
+        Assert.Contains(export.Training, a => a.Id == rows.Interview.Id);
+        var drill = Assert.Single(export.Drills, d => d.Id == rows.Drill.Id);
+        Assert.Equal(rows.Drill.Language, drill.Language);
+        Assert.Equal(rows.Turn.Answers[0].Text, turn.Answers[0].Text);   // accents and apostrophes unchanged
+
+        var status = await privacy.StatusAsync();
+        var erased = await privacy.EraseAsync(new(Guid.NewGuid(), status.Revision, PrivacyData.ErasePhrase), PrivacyData.Hash("old-key"), Now);
+        // Erasure removes every language row with the rest of the owner's data.
+        var after = await privacy.ExportAsync(Now.AddMinutes(1));
+        Assert.Empty(after.Training); Assert.Empty(after.Drills);
+        var reopened = await privacy.ReopenAsync(new(erased.Revision, PrivacyData.ReopenPhrase), PrivacyData.Hash("new-key"));
+        using (PrivacyContext.Enter(reopened.Epoch))
+        {
+            var left = await factory.Services.GetRequiredService<IRuntimeStore>().ReadAsync(s => (s.TrainingAttempts.Count, s.TrainingOperations.Count, s.TrainingDrills.Count));
+            Assert.Equal((0, 0, 0), left);
+        }
     }
 }
