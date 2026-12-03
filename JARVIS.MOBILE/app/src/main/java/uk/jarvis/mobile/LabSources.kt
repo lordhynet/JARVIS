@@ -60,9 +60,9 @@ internal object LabSourcesPolicy {
         else -> LabSourceFailure.Retry
     }
 
-    /** One line for a stored page. The date is Core's own text up to the minute; nothing is recalculated on the phone. */
+    /** One line for a stored page. The time is Core's own text up to the minute, in UTC and labelled so; nothing is recalculated on the phone. */
     fun versionLine(page: LabSourceVersionDto): String {
-        val whenFetched = page.retrievedAt.take(16).replace('T', ' ')
+        val whenFetched = page.retrievedAt.take(16).replace('T', ' ') + " UTC"
         val kept = if (page.status == "Stored") " · ${if (page.storedMode == "Excerpt") "excerpt" else "full text"}, ${page.textBytes} bytes" else ""
         val reason = page.quarantineReason?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
         return "$whenFetched · ${page.title.ifBlank { "Untitled" }} · ${page.status}$kept$reason · ${page.licence}"
@@ -118,5 +118,7 @@ internal object LabSourcesReducer {
     /** Core applied the action: the row is replaced with Core's answer and the prompt closes. */
     fun applied(view: LabSourcesView, updated: LabSourceDto): LabSourcesView = view.copy(busy = false, pending = null, promptNotice = null,
         sources = view.sources.map { if (it.key == updated.key) updated else it },
+        // The stored-pages list shown for this source predates the action (an exclusion purges it): drop it until asked for again.
+        versions = view.versions - updated.key,
         notice = view.pending?.let { "${it.name}: ${it.action.label.lowercase()} done." })
 }
