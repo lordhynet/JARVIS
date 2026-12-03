@@ -118,12 +118,13 @@ export function initSources({ api, node, button, notice }) {
     const submit = node('button', 'Save terms check'); form.append(submit);
     form.addEventListener('submit', async event => {
       event.preventDefault(); submit.disabled = true;
+      const token = generation;   // a failure is reported only while this view is still current
       try {
         const recorded = await act(source.key, { action: 'RecordTerms', baseRevision: source.revision, terms: {
           termsUrl: url.value, checkedOn: checked.value, reviewer: reviewer.value, licence: licence.value, evidence: evidence.value,
           allowed: allowed.filter(([, box]) => box.checked).map(([op]) => op).join(', '), privateUseOnly: privateBox.checked } });
         if (recorded) notice('Terms check recorded.');
-      } catch (error) { notice(error.message, true); } finally { submit.disabled = false; }
+      } catch (error) { if (token === generation) notice(error.message, true); } finally { submit.disabled = false; }
     });
     return form;
   }
@@ -148,7 +149,9 @@ export function initSources({ api, node, button, notice }) {
 
   // Supplement §3: what has been fetched per source, from Core's counts. Shown only for a source with something to count.
   function fetchedLine(tally) {
-    const last = tally.lastRetrievedAt ? ` · last stored ${new Date(tally.lastRetrievedAt).toLocaleString()}` : '';
+    // The newest version of any status (stored, quarantined or removed) is a fetch, not necessarily something still stored.
+    const last = tally.lastRetrievedAt ? ` · last fetched ${new Date(tally.lastRetrievedAt).toLocaleString()}`
+      : tally.lastRequestAt ? ` · last requested ${new Date(tally.lastRequestAt).toLocaleString()}` : '';
     const trouble = [[tally.refused, 'refused'], [tally.discarded, 'discarded'], [tally.unfinished, 'unfinished']].filter(([count]) => count > 0).map(([count, word]) => `${count} ${word}`).join(', ');
     return `Fetched: ${tally.stored} stored, ${tally.quarantined} quarantined, ${tally.purged} removed · ${tally.requests} requests${trouble ? ` (${trouble})` : ''}${last}`;
   }
@@ -202,9 +205,10 @@ export function initSources({ api, node, button, notice }) {
     const submit = node('button', 'Save what is asked for'); form.append(submit);
     form.addEventListener('submit', async event => {
       event.preventDefault(); submit.disabled = true;
+      const token = generation;   // a failure is reported only while this view is still current
       try {
         if (await act(source.key, { action: 'SetRequested', baseRevision: source.revision, requested: chosenOperations(boxes) })) notice(`${source.name}: asked-for uses saved.`);
-      } catch (error) { notice(error.message, true); } finally { submit.disabled = false; }
+      } catch (error) { if (token === generation) notice(error.message, true); } finally { submit.disabled = false; }
     });
     return form;
   }
