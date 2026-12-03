@@ -99,4 +99,19 @@ public sealed class LabDerivationPromptTests
         var results = LabDerivationChecks.Run(repeating, Page, Nonce, LabDerivationPrompt.Instruction);
         Assert.False(results.Single(r => r.Check == LabDerivationCheck.FrameIntegrity).Passed);
     }
+
+    [Fact]
+    public void The_instruction_states_the_same_quote_and_copy_limits_the_checks_enforce()
+    {
+        // A model that follows the instruction must not be rejected by a check the instruction didn't state.
+        var instruction = string.Join(" ", LabDerivationPrompt.Instruction);
+        Assert.Contains($"at least {LabDerivationChecks.QuoteMin} characters and three words", instruction);
+        Assert.Contains($"at most {LabDerivationChecks.QuoteMax} characters", instruction);
+        Assert.Equal(3, LabDerivationChecks.QuoteMinWords);
+        Assert.Contains("twelve or more consecutive words", instruction);
+        Assert.Equal(12, LabDerivationChecks.CopyRun);
+        Assert.Contains("three to six key points", instruction);
+        Assert.Equal((3, 6, 2), (LabDerivationChecks.KeyPointsMin, LabDerivationChecks.KeyPointsMax, LabDerivationChecks.FollowUps));
+        Assert.Contains("exactly two follow-up questions", instruction);
+    }
 }
