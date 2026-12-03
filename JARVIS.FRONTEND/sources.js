@@ -153,6 +153,13 @@ export function initSources({ api, node, button, notice }) {
   // step-up with its own scope; Core refuses (503) unless the operator switched lessons on. A fresh request id per click, kept across a
   // dropped connection so a retry replays instead of paying twice; a conflict (409) means Core will never answer that id.
   const pendingLessons = new Map();
+  // ADR 0049: a publish request id is kept per lesson until Core answers (or refuses with 409), so a retry after a dropped
+  // connection returns the same card instead of asking twice.
+  const pendingPublish = new Map();
+  const TOPICS = ['LeetCode', 'SystemDesign', 'French', 'InterviewStory', 'Communication', 'CSharpDotNet', 'DistributedSystems', 'Databases',
+    'ApiSecurity', 'ProductionDevOps', 'PaymentsFintech'];
+  const REMOVED = { 'owner-retired': 'you took it out', 'source-paused': 'its source was paused', 'source-not-approved': 'its source is no longer approved',
+    'permission-removed': 'its source may no longer be used for lessons', 'terms-changed': 'its source\'s terms changed' };
   function lessonButton(source, page) {
     return button(`Ask for a lesson from version ${page.sequence}`, async () => {
       const token = generation; const key = `${source.key}/${page.sequence}`;
@@ -213,7 +220,32 @@ export function initSources({ api, node, button, notice }) {
       card.append(node('h5', 'Practice question'), node('p', question.Prompt ?? question.prompt), node('p', `Outline: ${question.ReferenceOutline ?? question.referenceOutline}`));
       for (const follow of question.FollowUps ?? question.followUps ?? []) card.append(node('p', `Follow-up: ${follow}`));
     }
-    if (item.status !== 'Withdrawn') {
+    // ADR 0049 §7: where the lesson stands in practice.
+    if (item.status === 'Published') card.append(node('p', `In practice under ${item.publishedDomain}. Checked by Core's rules; accepted by you.`));
+    if (item.status === 'Retired' || item.status === 'Quarantined')
+      card.append(node('p', `Taken out of practice: ${REMOVED[item.removedReason] ?? 'it can no longer be used'}. It can't be put back.`));
+    const lessonActions = node('div', '', 'actions');
+    const send = (label, path, body, done, forget) => lessonActions.append(button(label, async () => {
+      const token = generation;
+      try {
+        if (loadedEpoch === null) throw Error('Refresh the sources first.');
+        await api(`/lab/v1/lessons/${item.id}/${path}`, body(), 'POST', false, { 'X-Jarvis-Data-Epoch': String(loadedEpoch) });
+        forget?.();
+        if (token !== generation) return;
+        notice(done);
+        await showLessons(source, card.parentElement);
+      } catch (error) { if (error.status === 409) forget?.(); if (token === generation) notice(error.message, true); }
+    }));
+    if (item.status === 'Accepted') {
+      if (!source.practiceDomain) card.append(node('p', 'Set this source\'s practice topic before adding its lessons to practice.'));
+      send('Add to practice', 'publish', () => {
+        if (!pendingPublish.has(item.id)) pendingPublish.set(item.id, { requestId: crypto.randomUUID(), expectedRevision: item.revision });
+        return pendingPublish.get(item.id);
+      }, 'Added to practice.', () => pendingPublish.delete(item.id));
+    }
+    if (item.status === 'Published') send('Take out of practice', 'retire', () => ({ expectedRevision: item.revision }), 'Taken out of practice.');
+    if (lessonActions.childNodes.length) card.append(lessonActions);
+    if (item.status === 'Draft' || item.status === 'Accepted' || item.status === 'Rejected') {
       const actions = node('div', '', 'actions');
       const review = (label, accept) => actions.append(button(label, async () => {
         const token = generation;
@@ -263,6 +295,7 @@ export function initSources({ api, node, button, notice }) {
         ? `Terms: ${source.terms.licence}, checked ${source.terms.checkedOn} by ${source.terms.reviewer}${source.terms.privateUseOnly ? ' · private use only' : ''}`
         : 'No terms check recorded: link only.'));
       row.append(node('p', `Allowed now: ${source.permitted || 'nothing'}${source.mayFetch ? ' · may be fetched' : ''}${source.neverFetch ? ' · never fetched' : ''}`));
+      const topic = node('p', `Practice topic: ${source.practiceDomain ?? 'not set'}`); topic.dataset.topic = source.key; row.append(topic);
       if (tallies.has(source.key)) { const fetched = node('p', fetchedLine(tallies.get(source.key))); fetched.dataset.fetched = source.key; row.append(fetched); }
       const actions = node('div', '', 'actions');
       const action = (label, name) => actions.append(button(label, async () => { if (await act(source.key, { action: name, baseRevision: source.revision })) notice(`${source.name}: ${label.toLowerCase()} done.`); }));
@@ -278,7 +311,7 @@ export function initSources({ api, node, button, notice }) {
       row.append(actions, stored, lessons);
       // Only a source that may store pages gets the form: Core refuses a fetch for one cleared only to derive exercises.
       if (source.state === 'Approved' && /(StoreFull|Excerpt)/.test(source.permitted || '')) row.append(fetchForm(source));
-      if (source.state !== 'Excluded') row.append(requestedForm(source), termsForm(source));
+      if (source.state !== 'Excluded') row.append(topicForm(source), requestedForm(source), termsForm(source));
       list.append(row);
     }
     list.append(addForm());
@@ -294,6 +327,23 @@ export function initSources({ api, node, button, notice }) {
     });
   }
   const chosenOperations = boxes => boxes.filter(([, box]) => box.checked).map(([op]) => op).join(', ');
+
+  // ADR 0049 owner answer 2: the practice topic, set once per source. Lessons put into practice from this source go under it.
+  function topicForm(source) {
+    const form = document.createElement('form'); form.className = 'row wrap';
+    const select = document.createElement('select'); select.setAttribute('aria-label', `Practice topic for ${source.name}`);
+    for (const name of TOPICS) { const option = document.createElement('option'); option.value = name; option.textContent = name; select.append(option); }
+    select.value = source.practiceDomain ?? 'SystemDesign';
+    const save = document.createElement('button'); save.type = 'submit'; save.textContent = 'Set practice topic';
+    form.append(select, save);
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      try {
+        if (await act(source.key, { action: 'SetPracticeTopic', baseRevision: source.revision, practiceDomain: select.value })) notice(`${source.name}: practice topic set.`);
+      } catch (error) { notice(error.message, true); }
+    });
+    return form;
+  }
 
   function requestedForm(source) {
     const form = document.createElement('form'); form.className = 'stack';
@@ -346,5 +396,5 @@ export function initSources({ api, node, button, notice }) {
     loadedEpoch = status.epoch; render(sources, summary); renderPin(pin);
   }
 
-  return { load, clear() { generation++; loadedEpoch = null; pendingLessons.clear(); list.replaceChildren(); pinInput.value = ''; pinState.textContent = ''; pinSubmit.textContent = 'Set PIN'; pinActions.replaceChildren(); } };
+  return { load, clear() { generation++; loadedEpoch = null; pendingLessons.clear(); pendingPublish.clear(); list.replaceChildren(); pinInput.value = ''; pinState.textContent = ''; pinSubmit.textContent = 'Set PIN'; pinActions.replaceChildren(); } };
 }

@@ -358,3 +358,71 @@ test('lessons are asked for with the owner step-up and shown with their source, 
   expect(reviewed[0].headers['x-jarvis-owner-key']).toBeUndefined();              // reviewing is an owner action without step-up
   await expect(card.getByText(/version 1 · Accepted/)).toBeVisible();
 });
+
+// ADR 0049: the owner sets a source's practice topic, adds an accepted lesson to practice (owner action with the epoch, no step-up,
+// one kept request id) and takes it out again; a Lab card in the review list carries its label. Mocked: nothing reaches a model.
+test('a source gets a practice topic and an accepted lesson goes into practice and out again', async ({ page }) => {
+  const id = '33333333-3333-3333-3333-333333333333';
+  const actions = []; const published = []; const retired = [];
+  await page.route('**/api/lab/v1/sources', async route => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const response = await route.fetch(); const sources = await response.json();
+    for (const source of sources) if (source.key === 'google-sre-book') { source.state = 'Approved'; source.permitted = 'StoreFull, DeriveExercise'; source.practiceDomain = 'ProductionDevOps'; }
+    await route.fulfill({ response, json: sources });
+  });
+  await page.route('**/api/lab/v1/sources/google-sre-book/actions', async route => { actions.push(route.request().postDataJSON()); await route.fulfill({ json: {} }); });
+  const content = JSON.stringify({ Lesson: { Title: 'Reliability targets', KeyPoints: [] },
+    Question: { Prompt: 'How would you set a first target?', ReferenceOutline: 'Start from user journeys.', FollowUps: ['Which signal?', 'How to review?'] } });
+  let status = 'Accepted', revision = 2, publishedDomain = null, removedReason = null;
+  await page.route('**/api/lab/v1/sources/google-sre-book/lessons', route => route.fulfill({ json: { enabled: true, items: [{ id,
+    requestId: '44444444-4444-4444-4444-444444444444', sourceKey: 'google-sre-book', versionSequence: 1, attribution: 'Site Reliability Engineering (CC BY-NC-ND 4.0)',
+    privateUseOnly: true, licence: 'CC BY-NC-ND 4.0', status, revision, content, publishedDomain, removedReason }] } }));
+  await page.route(`**/api/lab/v1/lessons/${id}/publish`, async route => { published.push({ headers: route.request().headers(), body: route.request().postDataJSON() });
+    status = 'Published'; revision = 3; publishedDomain = 'ProductionDevOps'; await route.fulfill({ json: {} }); });
+  await page.route(`**/api/lab/v1/lessons/${id}/retire`, async route => { retired.push({ headers: route.request().headers(), body: route.request().postDataJSON() });
+    status = 'Retired'; revision = 4; removedReason = 'owner-retired'; await route.fulfill({ json: {} }); });
+
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill('browser-test-only-key');
+  await page.getByLabel('Owner key (optional)', { exact: true }).fill('browser-test-only-owner-management-123456789');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Lab sources', exact: true }).click();
+  const row = page.locator('[data-panel=sources] [data-source="google-sre-book"]');
+  await expect(row.locator('[data-topic="google-sre-book"]')).toHaveText('Practice topic: ProductionDevOps');
+  await row.getByLabel('Practice topic for Site Reliability Engineering (2017)', { exact: true }).selectOption('SystemDesign');
+  await row.getByRole('button', { name: 'Set practice topic', exact: true }).click();
+  await expect.poll(() => actions.length).toBe(1);
+  expect(actions[0]).toMatchObject({ action: 'SetPracticeTopic', practiceDomain: 'SystemDesign' });
+
+  await row.getByRole('button', { name: 'Lessons', exact: true }).click();
+  const card = row.locator(`[data-lesson="${id}"]`);
+  await expect(card.getByRole('button', { name: 'Accept', exact: true })).toHaveCount(0);   // already accepted
+  await card.getByRole('button', { name: 'Add to practice', exact: true }).click();
+  await expect.poll(() => published.length).toBe(1);
+  expect(published[0].body.expectedRevision).toBe(2);
+  expect(published[0].body.requestId).toMatch(/^[0-9a-f-]{36}$/);
+  expect(published[0].headers['x-jarvis-data-epoch']).toBeTruthy();
+  expect(published[0].headers['x-jarvis-owner-key']).toBeUndefined();                  // no step-up: publishing spends nothing
+  await expect(card.getByText("In practice under ProductionDevOps. Checked by Core's rules; accepted by you.", { exact: true })).toBeVisible();
+  await expect(card.getByRole('button', { name: 'Reject', exact: true })).toHaveCount(0);   // a lesson in practice isn't reviewed again
+
+  await card.getByRole('button', { name: 'Take out of practice', exact: true }).click();
+  await expect.poll(() => retired.length).toBe(1);
+  expect(retired[0].body).toEqual({ expectedRevision: 3 });
+  await expect(card.getByText("Taken out of practice: you took it out. It can't be put back.", { exact: true })).toBeVisible();
+  await expect(card.getByRole('button', { name: 'Add to practice', exact: true })).toHaveCount(0);
+});
+
+test('a Lab card in the review list says where it came from and who checked it', async ({ page }) => {
+  await page.route('**/api/learning?due=true', r => r.fulfill({ json: [{ id: 'lab-card', domain: 'ProductionDevOps', prompt: 'How would you set a first target?',
+    answer: 'Start from user journeys.', labProvenance: { itemId: '33333333-3333-3333-3333-333333333333', sourceName: 'Site Reliability Engineering (2017)',
+      attribution: 'Site Reliability Engineering, https://sre.google/sre-book/service-level-objectives/ (CC BY-NC-ND 4.0)', licence: 'CC BY-NC-ND 4.0', privateUseOnly: true } },
+    { id: 'plain-card', domain: 'Databases', prompt: 'What is an index?', answer: 'A lookup structure.' }] }));
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill('browser-test-only-key');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Learning', exact: true }).click();
+  const panel = page.locator('[data-panel="learning"]');
+  await expect(panel.locator('[data-lab="lab-card"]')).toHaveText("AI-written from Site Reliability Engineering (2017); checked by Core's rules; accepted by you.");
+  await expect(panel.getByText(/CC BY-NC-ND 4\.0\) · CC BY-NC-ND 4\.0 · private use only/)).toBeVisible();
+  await expect(panel.getByRole('link', { name: 'Open the page', exact: true })).toHaveAttribute('href', 'https://sre.google/sre-book/service-level-objectives/');
+  await expect(panel.locator('[data-lab]')).toHaveCount(1);                              // an ordinary card carries no Lab label
+});
