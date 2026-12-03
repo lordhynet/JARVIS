@@ -64,7 +64,8 @@ public sealed class ForgeDrillWrites(ICoreTransaction transaction, IForgeAvailab
 
             // Language practice: the operator switch is read from the current snapshot inside this transaction, at every answer.
             var language = drill.Language is not null;
-            if (language && !feature.Snapshot.LanguagePracticeEnabled)
+            var availability = feature.Snapshot;   // read once: the switch and continuity are decided from the same snapshot
+            if (language && !availability.LanguagePracticeEnabled)
             {
                 Guard.Require(drill.Status == "Active", 409, "Language practice is switched off.", LanguagePracticeTurns.SwitchedOff);
                 s.TrainingDrills[drill.Id] = drill with { Status = "Cancelled", Revision = checked(drill.Revision + 1),
@@ -92,7 +93,7 @@ public sealed class ForgeDrillWrites(ICoreTransaction transaction, IForgeAvailab
                 s.ForgeWindowAttributions.TryGetValue(reservationId, out var window) && window == frozenDrill;
             if (continuing)
             {
-                try { await ForgeRealtimeAdmission.RequireContinuityAsync(writes, feature.Snapshot, binding!, null); }
+                try { await ForgeRealtimeAdmission.RequireContinuityAsync(writes, availability, binding!, null); }
                 catch (DomainException lost) when (lost.Code == ForgeRealtimeAdmission.ContinuityLost) { continuing = false; }
             }
             if (!continuing)

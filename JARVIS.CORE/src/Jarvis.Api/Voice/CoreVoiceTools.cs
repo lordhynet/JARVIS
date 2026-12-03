@@ -318,7 +318,7 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
                             "Forge practice needs the live continuous voice session.");
                         // Recording a request: at most once per window (a second request waits for the rollover).
                         Guard.Require(!forgeTurn.BoundaryRequested, 409, "Forge practice is already starting.");
-                        var pending = await forgeStart.RequestAsync(forgeTurn.Context, source, mode, topic, ct);
+                        var pending = await forgeStart.RequestAsync(forgeTurn.Context, source, mode, topic, language: null, ct);
                         forgeTurn.RequestBoundary(pending.OperationId);
                         result = new { status = "forge_admission_pending", programme = "Forge", topic = pending.Topic?.ToString(),
                             say = "Tell the user Forge practice is starting, then stop talking. Do not ask a question yet." }; break;
