@@ -53,4 +53,17 @@ public sealed class ForgeDrillCatalogTests
         Assert.Throws<NotSupportedException>(() => ((IList<ForgeDrillItem>)ForgeDrillCatalog.All).Add(ForgeDrillCatalog.All[0]));
         Assert.Throws<NotSupportedException>(() => ((IList<string>)ForgeDrillCatalog.All[0].Hints).Add("x"));
     }
+
+    [Fact]
+    public void French_has_fifty_items_in_catalogue_version_two_so_ten_drills_pass_before_any_item_repeats()
+    {
+        Assert.Equal("forge-drill-catalog-v2", ForgeDrillCatalog.Version);
+        var french = ForgeDrillCatalog.For("fr-FR");
+        Assert.Equal(50, french.Count);
+        Assert.All(french, item => Assert.Equal("en-GB", item.InstructionLocale));
+        // Drills take the three least-practised items, so fifty items give sixteen full drills before any item comes back.
+        Assert.True(french.Count / 3 >= 10);
+        // Every model answer ends with sentence punctuation, as spoken French would be written.
+        Assert.All(french, item => Assert.Contains(item.ModelAnswer.TrimEnd()[^1], new[] { '.', '?', '!' }));
+    }
 }
