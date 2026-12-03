@@ -2,7 +2,7 @@
 # Technical practice — Android 0.2.0
 
 This increment implements a text-first subset of master requirements sections 6–7:
-16 authored questions across eight technical domains, answer histories, explicit self
+48 authored questions across eight technical domains (six per domain), answer histories, explicit self
 assessments, corrections, deletion and shared spaced repetition. Rapid Drill, Explain
 Simply and Recall Review provide different practice instructions. The remaining drill
 modes and automatic coaching are pending. No provider call is made by these endpoints.
