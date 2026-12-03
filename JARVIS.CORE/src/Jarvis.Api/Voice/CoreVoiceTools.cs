@@ -145,7 +145,18 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
         var view = await practice.CurrentAsync(sessionId, ct);
         if (view is null) return null;
         var drill = await runtime.ReadAsync(s => s.TrainingDrills.GetValueOrDefault(view.DrillId), ct);
-        return drill?.Language is null ? view : LanguagePracticeToolResults.Current(drill);
+        if (drill is null) return null;   // removed between the two reads
+        if (drill.Language is null) return view;
+        // Resuming a language drill whose content no longer exists in this build ends it (committed) before refusing, so the
+        // learner can start again. A drill that can still run is never changed here.
+        if (drill.Status == "Active" && drill.AttemptIds.Count < drill.Steps.Count &&
+            LanguagePracticeTurns.CurrentItem(drill, drill.Steps[drill.AttemptIds.Count]) is null)
+        {
+            if (forgeWrites is not null) await forgeWrites.EndChangedLanguageDrillAsync(sessionId, drill.Id, ct);
+            throw new DomainException(409, "The language content changed, so this practice has ended. Say Forge practice again to start.",
+                LanguagePracticeTurns.ContentChanged);
+        }
+        return LanguagePracticeToolResults.Current(drill);
     }
 
     public async Task<string?> StartPendingForgeAsync(Guid sessionId, ForgeTurn turn, CancellationToken ct)
@@ -362,8 +373,9 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
                         if (saved.Practice is not null)
                         {
                             // Language practice: the catalogue, never the question bank; the drill as it stands after the save.
-                            var after = await runtime.ReadAsync(s => s.TrainingDrills[forgeDrill.Id], ct);
-                            result = LanguagePracticeToolResults.Answered(after, saved, 1200); break;
+                            var after = await runtime.ReadAsync(s => s.TrainingDrills.GetValueOrDefault(forgeDrill.Id), ct);
+                            Guard.Require(after is not null, 409, "This practice was removed.");
+                            result = LanguagePracticeToolResults.Answered(after!, saved, 1200); break;
                         }
                         var question = QuestionBank.Get(saved.QuestionId);
                         result = new { AnswerId = saved.Id, CapturedAnswer = Clip(saved.Answers.LastOrDefault()?.Text ?? "", 1200), Reference = Clip(question.Reference, 1200),

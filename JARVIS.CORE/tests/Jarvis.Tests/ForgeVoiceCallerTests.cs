@@ -396,4 +396,72 @@ public sealed class ForgeVoiceCallerTests
         Assert.Equal(["fr-FR", null], language.GetProperty("enum").EnumerateArray().Select(x => x.GetString()));
         Assert.Contains("language", start.GetProperty("parameters").GetProperty("required").EnumerateArray().Select(x => x.GetString()));
     }
+
+    // Starts a French drill through the tools: the request in window `request`, consumption in the next window. Returns that window.
+    private static async Task<(ForgeTurn Turn, Guid DrillId)> StartFrench(World w, long request)
+    {
+        var turn = await w.Window(request);
+        var said = await w.Say("Forge practice French");
+        var pending = await w.Call("core_practice_start", French(said), said, turn);
+        Assert.True(pending.GetProperty("ok").GetBoolean(), pending.ToString());
+        var next = await w.Window(request + 1);
+        Assert.StartsWith(LanguagePracticeToolResults.StartNote, await w.Tools.StartPendingForgeAsync(w.Session, next, default));
+        var drill = await w.Store.ReadAsync(s => s.TrainingDrills.Values.Single(d => d.SessionId == w.Session && d.Status == "Active").Id);
+        return (next, drill);
+    }
+
+    [Fact]
+    public async Task Resuming_a_language_drill_whose_content_changed_ends_it_so_French_can_start_again()
+    {
+        using var root = Root();
+        var w = await Build(root, languagePractice: true);
+        var (turn, stale) = await StartFrench(w, 3);
+        // A valid drill: resuming it changes nothing.
+        var revision = await w.Store.ReadAsync(s => s.TrainingDrills[stale].Revision);
+        Assert.True((await w.Call("core_practice_current", new { }, null, turn)).GetProperty("ok").GetBoolean());
+        Assert.Equal((revision, "Active"), await w.Store.ReadAsync(s => (s.TrainingDrills[stale].Revision, s.TrainingDrills[stale].Status)));
+
+        // The build's catalogue no longer matches the drill.
+        await w.Store.UpdateAsync(s => { var d = s.TrainingDrills[stale]; s.TrainingDrills[stale] = d with { Language = d.Language! with { CatalogueVersion = "forge-drill-catalog-v0" } }; return true; });
+        var resumed = await w.Call("core_practice_current", new { }, null, turn);
+        Assert.False(resumed.GetProperty("ok").GetBoolean());
+        Assert.Contains("this practice has ended", resumed.GetProperty("error").GetString());
+        Assert.Equal(("Cancelled", LanguagePracticeTurns.ContentChanged), await w.Store.ReadAsync(s => (s.TrainingDrills[stale].Status, s.TrainingDrills[stale].Forge!.EndedReason)));
+
+        // Doing what Core said works: a fresh three-step French drill starts.
+        var (_, fresh) = await StartFrench(w, 5);
+        Assert.NotEqual(stale, fresh);
+        Assert.Equal((3, "Active", ForgeDrillCatalog.Version), await w.Store.ReadAsync(s => (s.TrainingDrills[fresh].Steps.Count, s.TrainingDrills[fresh].Status, s.TrainingDrills[fresh].Language!.CatalogueVersion)));
+    }
+
+    [Fact]
+    public async Task Ending_a_changed_drill_never_touches_a_drill_that_can_still_run_or_another_conversation()
+    {
+        using var root = Root();
+        var w = await Build(root, languagePractice: true);
+        var (_, drill) = await StartFrench(w, 3);
+        var writes = w.Services.GetRequiredService<ForgeDrillWrites>();
+        var before = await w.Store.ReadAsync(s => System.Text.Json.JsonSerializer.Serialize(s.TrainingDrills[drill]));
+        Assert.False(await writes.EndChangedLanguageDrillAsync(w.Session, drill));              // its content is current
+        await w.Store.UpdateAsync(s => { var d = s.TrainingDrills[drill]; s.TrainingDrills[drill] = d with { Language = d.Language! with { ProfilesVersion = "old" } }; return true; });
+        var changed = await w.Store.ReadAsync(s => System.Text.Json.JsonSerializer.Serialize(s.TrainingDrills[drill]));
+        Assert.NotEqual(before, changed);
+        Assert.False(await writes.EndChangedLanguageDrillAsync(Guid.NewGuid(), drill));         // another conversation
+        Assert.False(await writes.EndChangedLanguageDrillAsync(w.Session, Guid.NewGuid()));     // no such drill
+        Assert.Equal(changed, await w.Store.ReadAsync(s => System.Text.Json.JsonSerializer.Serialize(s.TrainingDrills[drill])));
+        Assert.True(await writes.EndChangedLanguageDrillAsync(w.Session, drill));
+        Assert.False(await writes.EndChangedLanguageDrillAsync(w.Session, drill));              // already ended
+    }
+
+    [Fact]
+    public void An_answer_result_for_a_locale_that_is_no_longer_a_starter_is_changed_content_not_a_fault()
+    {
+        var item = ForgeDrillCatalog.For("fr-FR")[0];
+        var drill = new TrainingDrill(Guid.NewGuid(), Guid.NewGuid(), TrainingMode.RapidDrill, null, 2, "Active", DateTimeOffset.UtcNow, [], []);
+        var saved = new TrainingAttempt(Guid.NewGuid(), drill.SessionId, item.Id, item.Version, TrainingMode.RapidDrill, 1, 1, false, DateTimeOffset.UtcNow,
+            [new(1, "Hola.", "text_only", DateTimeOffset.UtcNow)], [],
+            Practice: new("language", "xx-XX", item.Key, item.Version, ForgeDrillCatalog.Version, ForgeLanguageProfiles.Version, "practice_only", Guid.NewGuid()));
+        var refused = Assert.Throws<DomainException>(() => LanguagePracticeToolResults.Answered(drill, saved, 1200));
+        Assert.Equal((409, LanguagePracticeTurns.ContentChanged), (refused.StatusCode, refused.Code));
+    }
 }

@@ -38,7 +38,9 @@ public static class LanguagePracticeToolResults
     public static LanguagePracticeAnswered Answered(TrainingDrill drill, TrainingAttempt saved, int clip)
     {
         var practice = saved.Practice ?? throw new DomainException(409, PracticeTurns.NotOrdinary, PracticeTurns.Code);
-        var item = ForgeDrillCatalog.For(practice.Locale).FirstOrDefault(i => i.Id == saved.QuestionId && i.Version == saved.QuestionVersion);
+        // A locale that is no longer a starter profile has no catalogue; that is changed content, not a fault.
+        var item = ForgeLanguageProfiles.IsStarter(practice.Locale)
+            ? ForgeDrillCatalog.For(practice.Locale).FirstOrDefault(i => i.Id == saved.QuestionId && i.Version == saved.QuestionVersion) : null;
         Guard.Require(item is not null, 409, "The language content changed. Say Forge practice again to start.", LanguagePracticeTurns.ContentChanged);
         var next = Current(drill);
         static string Clip(string value, int length) => value.Length <= length ? value : value[..length];
