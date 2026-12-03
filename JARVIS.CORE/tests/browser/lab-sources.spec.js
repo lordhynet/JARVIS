@@ -302,3 +302,56 @@ test('the owner adds a site and changes what it is asked for', async ({ page }) 
   expect((await refused).ok()).toBe(false);
   expect((await read()).name).toBe('Added in the browser');
 });
+
+// ADR 0048: a stored page of a source cleared to derive exercises offers a lesson; the request carries the owner step-up and the
+// epoch; lessons show their source, licence and the not-verified label, with quotes as quotes; the owner accepts a draft. Mocked:
+// the shared test Core keeps lessons switched off and never calls a model.
+test('lessons are asked for with the owner step-up and shown with their source, licence and label', async ({ page }) => {
+  const lessonPath = '/api/lab/v1/sources/google-sre-book/versions/1/lesson';
+  const reviewPath = '/api/lab/v1/lessons/11111111-1111-1111-1111-111111111111/review';
+  const asked = []; const reviewed = [];
+  await page.route('**/api/lab/v1/sources', async route => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const response = await route.fetch(); const sources = await response.json();
+    for (const source of sources) if (source.key === 'google-sre-book') { source.state = 'Approved'; source.permitted = 'StoreFull, DeriveExercise'; }
+    await route.fulfill({ response, json: sources });
+  });
+  await page.route('**/api/lab/v1/sources/google-sre-book/versions', route => route.fulfill({ json: { key: 'google-sre-book', total: 1, newest: [
+    { sequence: 1, url: 'https://sre.google/sre-book/service-level-objectives/', title: 'Service Level Objectives', storedMode: 'Full', textBytes: 1200,
+      retrievedAt: '2026-12-03T10:00:00Z', licence: 'CC BY-NC-ND 4.0', privateUseOnly: true, status: 'Stored', quarantineReason: null, textPurgedAt: null, contentHash: 'c' }] } }));
+  const content = JSON.stringify({ Lesson: { Title: 'Reliability targets', KeyPoints: [{ Point: 'Teams agree a goal.', Quote: 'Service level objectives give a team a shared target for reliability.' }] },
+    Question: { Prompt: 'How would you set a first target?', ReferenceOutline: 'Start from user journeys.', FollowUps: ['Which signal?', 'How to review?'] } });
+  let status = 'Draft', revision = 1;
+  await page.route('**/api/lab/v1/sources/google-sre-book/lessons', route => route.fulfill({ json: { enabled: true, items: [{ id: '11111111-1111-1111-1111-111111111111',
+    requestId: '22222222-2222-2222-2222-222222222222', sourceKey: 'google-sre-book', versionSequence: 1, attribution: 'Site Reliability Engineering, https://sre.google/sre-book/service-level-objectives/ (CC BY-NC-ND 4.0)',
+    privateUseOnly: true, status, revision, content }] } }));
+  await page.route('**' + lessonPath, async route => { asked.push({ headers: route.request().headers(), body: route.request().postDataJSON() });
+    await route.fulfill({ json: { requestId: route.request().postDataJSON().requestId, state: 'Stored', sourceKey: 'google-sre-book', versionSequence: 1 } }); });
+  await page.route('**' + reviewPath, async route => { reviewed.push({ headers: route.request().headers(), body: route.request().postDataJSON() });
+    status = 'Accepted'; revision = 2; await route.fulfill({ json: { status, revision } }); });
+
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill('browser-test-only-key');
+  await page.getByLabel('Owner key (optional)', { exact: true }).fill('browser-test-only-owner-management-123456789');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Lab sources', exact: true }).click();
+  const row = page.locator('[data-panel=sources] [data-source="google-sre-book"]');
+  await row.getByRole('button', { name: 'Stored pages', exact: true }).click();
+  await row.getByRole('button', { name: 'Ask for a lesson from version 1', exact: true }).click();
+  await expect.poll(() => asked.length).toBe(1);
+  expect(asked[0].headers['x-jarvis-owner-key']).toBeTruthy();                      // the owner step-up
+  expect(asked[0].headers['x-jarvis-data-epoch']).toBeTruthy();
+  expect(asked[0].body.requestId).toMatch(/^[0-9a-f-]{36}$/);
+
+  await row.getByRole('button', { name: 'Lessons', exact: true }).click();
+  const card = row.locator('[data-lesson="11111111-1111-1111-1111-111111111111"]');
+  await expect(card.getByText('Reliability targets', { exact: true })).toBeVisible();
+  await expect(card.getByText('AI-written from this page; not verified.', { exact: true })).toBeVisible();
+  await expect(card.getByText(/CC BY-NC-ND 4\.0\) · private use only · version 1 · Draft/)).toBeVisible();
+  await expect(card.locator('blockquote')).toHaveText('Service level objectives give a team a shared target for reliability.');
+  await expect(card.getByText('Follow-up: Which signal?', { exact: true })).toBeVisible();
+  await card.getByRole('button', { name: 'Accept', exact: true }).click();
+  await expect.poll(() => reviewed.length).toBe(1);
+  expect(reviewed[0].body).toEqual({ expectedRevision: 1, accept: true });
+  expect(reviewed[0].headers['x-jarvis-owner-key']).toBeUndefined();              // reviewing is an owner action without step-up
+  await expect(card.getByText(/version 1 · Accepted/)).toBeVisible();
+});

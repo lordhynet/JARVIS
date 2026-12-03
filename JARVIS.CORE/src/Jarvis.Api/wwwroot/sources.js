@@ -142,9 +142,87 @@ export function initSources({ api, node, button, notice }) {
         const kept = page.status === 'Stored' ? ` · ${page.storedMode === 'Excerpt' ? 'excerpt' : 'full text'}, ${page.textBytes} bytes` : '';
         const reason = page.quarantineReason ? ` · ${page.quarantineReason}` : '';
         box.append(node('p', `${new Date(page.retrievedAt).toLocaleString()} · ${page.title || 'Untitled'} · ${page.status}${kept}${reason} · ${page.licence}`), node('p', page.url));
+        // ADR 0048: a stored page of a source cleared to derive exercises can be turned into a lesson.
+        if (page.status === 'Stored' && source.state === 'Approved' && /DeriveExercise/.test(source.permitted || '')) box.append(lessonButton(source, page));
       }
       if (view.total > view.newest.length) box.append(node('p', `Showing the newest ${view.newest.length} of ${view.total}.`));
     } catch (error) { if (token === generation) notice(error.message, true); }
+  }
+
+  // ADR 0048: ask for one cited lesson and one original question from a stored page. It spends money, so Core asks for the owner
+  // step-up with its own scope; Core refuses (503) unless the operator switched lessons on. A fresh request id per click, kept across a
+  // dropped connection so a retry replays instead of paying twice; a conflict (409) means Core will never answer that id.
+  const pendingLessons = new Map();
+  function lessonButton(source, page) {
+    return button(`Ask for a lesson from version ${page.sequence}`, async () => {
+      const token = generation; const key = `${source.key}/${page.sequence}`;
+      try {
+        if (loadedEpoch === null) throw Error('Refresh the sources before asking for a lesson.');
+        if (!pendingLessons.has(key)) pendingLessons.set(key, { requestId: crypto.randomUUID() });
+        const outcome = await api(`/lab/v1/sources/${encodeURIComponent(source.key)}/versions/${page.sequence}/lesson`, pendingLessons.get(key), 'POST', false,
+          { 'X-Jarvis-Data-Epoch': String(loadedEpoch) });
+        pendingLessons.delete(key);
+        if (token !== generation) return;
+        const why = outcome.state === 'Rejected' ? ` (failed the ${outcome.rejectedCheck} check; nothing was kept)` : outcome.reason ? `: ${outcome.reason}` : '';
+        notice(`${source.name}: lesson ${String(outcome.state).toLowerCase()}${why}.`, outcome.state !== 'Stored');
+        const box = document.querySelector(`[data-lessons="${CSS.escape(source.key)}"]`); if (box) await showLessons(source, box);
+      } catch (error) {
+        if (error.status === 409) pendingLessons.delete(key);
+        if (token === generation) notice(error.message, true);
+      }
+    });
+  }
+
+  // ADR 0048 §8: a source's lessons. Each shows where it came from, its licence and that it is AI-written and unverified; quotes are
+  // shown as quotes. The owner accepts or rejects a draft. Withdrawn lessons have no text left. Read-only listing needs no step-up.
+  async function showLessons(source, box) {
+    const token = generation;
+    try {
+      const view = await api(`/lab/v1/sources/${encodeURIComponent(source.key)}/lessons`);
+      if (token !== generation) return;
+      box.replaceChildren(node('h4', `Lessons (${view.items.length})`));
+      if (!view.enabled) box.append(node('p', 'Asking for lessons is switched off on this Core.'));
+      if (!view.items.length) box.append(node('p', 'No lessons yet.'));
+      for (const item of view.items) box.append(lessonCard(source, item));
+    } catch (error) { if (token === generation) notice(error.message, true); }
+  }
+
+  function lessonCard(source, item) {
+    const card = node('div', '', 'list-item'); card.dataset.lesson = item.id;
+    const answer = item.content ? JSON.parse(item.content) : null;
+    const lesson = answer?.Lesson ?? answer?.lesson; const question = answer?.Question ?? answer?.question;
+    card.append(node('strong', lesson ? (lesson.Title ?? lesson.title) : 'Withdrawn lesson'));
+    card.append(node('p', 'AI-written from this page; not verified.'));
+    card.append(node('p', `${item.attribution}${item.privateUseOnly ? ' · private use only' : ''} · version ${item.versionSequence} · ${item.status}`));
+    if (lesson) {
+      const points = document.createElement('ul');
+      for (const point of lesson.KeyPoints ?? lesson.keyPoints ?? []) {
+        const li = document.createElement('li'); li.append(node('p', point.Point ?? point.point));
+        const quote = document.createElement('blockquote'); quote.textContent = point.Quote ?? point.quote; li.append(quote); points.append(li);
+      }
+      card.append(points);
+    }
+    if (question) {
+      card.append(node('h5', 'Practice question'), node('p', question.Prompt ?? question.prompt), node('p', `Outline: ${question.ReferenceOutline ?? question.referenceOutline}`));
+      for (const follow of question.FollowUps ?? question.followUps ?? []) card.append(node('p', `Follow-up: ${follow}`));
+    }
+    if (item.status !== 'Withdrawn') {
+      const actions = node('div', '', 'actions');
+      const review = (label, accept) => actions.append(button(label, async () => {
+        const token = generation;
+        try {
+          if (loadedEpoch === null) throw Error('Refresh the sources first.');
+          await api(`/lab/v1/lessons/${item.id}/review`, { expectedRevision: item.revision, accept }, 'POST', false, { 'X-Jarvis-Data-Epoch': String(loadedEpoch) });
+          if (token !== generation) return;
+          notice(`Lesson ${accept ? 'accepted' : 'rejected'}.`);
+          await showLessons(source, card.parentElement);
+        } catch (error) { if (token === generation) notice(error.message, true); }
+      }));
+      if (item.status !== 'Accepted') review('Accept', true);
+      if (item.status !== 'Rejected') review('Reject', false);
+      card.append(actions);
+    }
+    return card;
   }
 
   // Supplement §3: what has been fetched per source, from Core's counts. Shown only for a source with something to count.
@@ -178,7 +256,9 @@ export function initSources({ api, node, button, notice }) {
       if (!source.neverFetch && source.state !== 'Excluded') action('Make link-only for good', 'SetNeverFetch');
       const stored = node('div', '', 'stack'); stored.dataset.versions = source.key;
       actions.append(button('Stored pages', () => showVersions(source, stored)));
-      row.append(actions, stored);
+      const lessons = node('div', '', 'stack'); lessons.dataset.lessons = source.key;
+      actions.append(button('Lessons', () => showLessons(source, lessons)));
+      row.append(actions, stored, lessons);
       // Only a source that may store pages gets the form: Core refuses a fetch for one cleared only to derive exercises.
       if (source.state === 'Approved' && /(StoreFull|Excerpt)/.test(source.permitted || '')) row.append(fetchForm(source));
       if (source.state !== 'Excluded') row.append(requestedForm(source), termsForm(source));

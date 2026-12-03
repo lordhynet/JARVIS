@@ -207,13 +207,20 @@ public sealed class LabAccessTests
         // owner satisfies LabDevice too, while a Lab device grant never satisfies CoreOwner).
         Assert.All(lab, e => Assert.Contains(e.Metadata.GetOrderedMetadata<IAuthorizeData>(),
             a => a.Policy == CorePolicies.LabDevice || a.Policy == CorePolicies.Owner || a.Policy == CorePolicies.LabIngestionFetch ||
-                a.Policy == CorePolicies.LabSourcePinManage));
+                a.Policy == CorePolicies.LabSourcePinManage || a.Policy == CorePolicies.LabDerive));
         var sources = lab.Where(e => e.RoutePattern.RawText!.StartsWith(LabEndpoints.Prefix + "/sources", StringComparison.OrdinalIgnoreCase)).ToArray();
-        Assert.Equal(6, sources.Length);   // list, add, actions, versions, summary (all owner-only) and fetch (step-up)
+        Assert.Equal(8, sources.Length);   // list, add, actions, versions, summary, lessons (all owner-only), fetch and lesson (step-up)
         // ADR 0047: the one route that causes outbound network use needs owner step-up, exactly; the registry routes stay owner-only.
         var fetch = Assert.Single(sources, e => e.RoutePattern.RawText!.EndsWith("/fetch", StringComparison.Ordinal));
         Assert.Equal([CorePolicies.LabIngestionFetch], fetch.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy));
-        Assert.All(sources.Except([fetch]), e => Assert.Equal([CorePolicies.Owner], e.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy)));
+        // ADR 0048: asking for a lesson spends money, so it needs owner step-up with its own scope, exactly.
+        var lesson = Assert.Single(sources, e => e.RoutePattern.RawText!.EndsWith("/lesson", StringComparison.Ordinal));
+        Assert.Equal([CorePolicies.LabDerive], lesson.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy));
+        Assert.All(sources.Except([fetch, lesson]), e => Assert.Equal([CorePolicies.Owner], e.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy)));
+        // ADR 0048: reviewing a lesson is the owner's; a Lab device grant can't accept or reject one.
+        var lessons = lab.Where(e => e.RoutePattern.RawText!.StartsWith(LabEndpoints.Prefix + "/lessons", StringComparison.OrdinalIgnoreCase)).ToArray();
+        Assert.Single(lessons);
+        Assert.All(lessons, e => Assert.Equal([CorePolicies.Owner], e.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy)));
         // ADR 0046: the Lab-sources PIN is managed by the owner only. Reading its status needs the owner; all four changes need
         // owner step-up with the PIN scope, exactly. A Lab device grant satisfies neither, so the phone can never manage the PIN.
         var pin = lab.Where(e => e.RoutePattern.RawText!.StartsWith(LabEndpoints.SourcePin, StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -221,8 +228,8 @@ public sealed class LabAccessTests
         var status = Assert.Single(pin, e => e.Metadata.GetMetadata<Microsoft.AspNetCore.Routing.HttpMethodMetadata>()!.HttpMethods.Contains("GET"));
         Assert.Equal([CorePolicies.Owner], status.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy));
         Assert.All(pin.Except([status]), e => Assert.Equal([CorePolicies.LabSourcePinManage], e.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy)));
-        // Outside the source registry and the PIN, nothing in the Lab is owner-only by this exception.
-        Assert.All(lab.Except(sources).Except(pin), e => Assert.Contains(e.Metadata.GetOrderedMetadata<IAuthorizeData>(), a => a.Policy == CorePolicies.LabDevice));
+        // Outside the source registry, the PIN and lesson review, nothing in the Lab is owner-only by this exception.
+        Assert.All(lab.Except(sources).Except(pin).Except(lessons), e => Assert.Contains(e.Metadata.GetOrderedMetadata<IAuthorizeData>(), a => a.Policy == CorePolicies.LabDevice));
         Assert.DoesNotContain(endpoints, e => e.RoutePattern.RawText is { } raw &&
             (raw.Contains("pilot", StringComparison.OrdinalIgnoreCase) || raw.Contains("student", StringComparison.OrdinalIgnoreCase) ||
              raw.Contains("cohort", StringComparison.OrdinalIgnoreCase)));
