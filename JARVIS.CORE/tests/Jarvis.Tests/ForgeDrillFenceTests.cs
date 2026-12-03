@@ -450,4 +450,63 @@ public sealed class ForgeDrillFenceTests
         Assert.Equal((409, ForgeRealtimeAdmission.ContinuityLost), (refused.StatusCode, refused.Code));
         Assert.Equal((0, 0, 0), await StartState(services));
     }
+
+    // A pending French request with its admitted Forge window, ready to consume.
+    private static async Task<(IServiceProvider Services, VoiceTicket Ticket, Guid Window, ForgePendingStart Pending)> Requested(ProviderFactory root)
+    {
+        var (services, ticket, utterance) = await Ready(root, languagePractice: true);
+        var pending = await services.GetRequiredService<ForgePracticeStart>().RequestAsync(new(ticket.Lease, Creating, true), utterance, TrainingMode.RapidDrill, null, "fr-FR");
+        var window = (await services.GetRequiredService<VoiceWindowReservation>().ReserveAsync(new(Guid.NewGuid(), ticket.Lease.SessionId, Route.Model, 0.01m,
+            new(5, 5, 5, 5, 5, ForgeMonthlyGbp: 5), UsageLane.Voice, Route.Provider, VoiceMode.Everyday, Route, null, null), default, ticket.Lease, Creating + 1)).Reservation;
+        return (services, ticket, window.Id, pending);
+    }
+
+    [Fact]
+    public async Task A_language_drill_obeys_the_same_drill_history_bound_as_every_other_drill()
+    {
+        using var root = Root();
+        var (services, ticket, window, pending) = await Requested(root);
+        var store = services.GetRequiredService<IRuntimeStore>(); var starts = services.GetRequiredService<ForgePracticeStart>();
+        var filler = new List<Guid>();
+        await store.UpdateAsync(s =>
+        {
+            for (var i = 0; i < TrainingDrillService.MaximumDrills; i++)
+            {
+                var id = Guid.NewGuid(); filler.Add(id);
+                s.TrainingDrills[id] = new TrainingDrill(id, Guid.NewGuid(), TrainingMode.RapidDrill, null, 1, "Completed", DateTimeOffset.UtcNow, [], []);
+            }
+            return true;
+        });
+        var full = await Assert.ThrowsAsync<DomainException>(() => starts.ConsumeAsync(new(ticket.Lease, Creating + 1, true), window));
+        Assert.Equal((409, "Drill history is full."), (full.StatusCode, full.Message));
+        // Nothing was added, and the request is still pending: the refusal is read-only, as it is for a technical drill.
+        Assert.Equal((1, 1, TrainingDrillService.MaximumDrills), await StartState(services));
+        Assert.Equal(1000, TrainingDrillService.MaximumDrills);
+
+        // One below the bound, the same request starts its drill.
+        await store.UpdateAsync(s => s.TrainingDrills.Remove(filler[0]));
+        var drill = await starts.ConsumeAsync(new(ticket.Lease, Creating + 1, true), window);
+        Assert.Equal((pending.OperationId, "fr-FR"), (drill.Id, drill.Language!.Locale));
+        Assert.Equal((0, 1, TrainingDrillService.MaximumDrills), await StartState(services));
+    }
+
+    [Fact]
+    public async Task A_language_request_never_adopts_a_technical_drill_that_holds_its_operation()
+    {
+        using var root = Root();
+        var (services, ticket, window, pending) = await Requested(root);
+        var store = services.GetRequiredService<IRuntimeStore>();
+        // A technical Forge drill with the same attribution already holds the operation ID.
+        await store.UpdateAsync(s =>
+        {
+            s.TrainingDrills[pending.OperationId] = new TrainingDrill(pending.OperationId, ticket.Lease.SessionId, TrainingMode.RapidDrill, null, 1, "Completed", DateTimeOffset.UtcNow, [], [],
+                Forge: new(pending.ProgrammeId, pending.OwnerScope, pending.ConfigurationVersion));
+            return true;
+        });
+        var refused = await Assert.ThrowsAsync<DomainException>(() => services.GetRequiredService<ForgePracticeStart>().ConsumeAsync(new(ticket.Lease, Creating + 1, true), window));
+        Assert.Equal((409, ForgeRealtimeAdmission.ContinuityLost), (refused.StatusCode, refused.Code));
+        // The request ended, and the technical drill is untouched and still not a language drill.
+        Assert.Equal((0, 0, 1), await StartState(services));
+        Assert.Null(await store.ReadAsync(s => s.TrainingDrills[pending.OperationId].Language));
+    }
 }
