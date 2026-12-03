@@ -208,4 +208,35 @@ public sealed class VoicePracticeTests
         Assert.Equal(afterPurge, await Snapshot());
         Assert.Single(await runtime.ReadAsync(s => s.TrainingAttempts.Values.Where(a => a.DeletedAt is null).ToArray()));
     }
+
+    // REPLAY1: a real purge tombstones the answer and clears its receipt together; the replay says "purged".
+    [Fact]
+    public async Task A_voice_answer_removed_by_a_real_purge_refuses_to_replay_as_purged()
+    {
+        using var host = new ProviderFactory(_ => throw new InvalidOperationException("No paid calls expected."));
+        var services = host.Services; var session = await Session(services); var practice = services.GetRequiredService<VoicePracticeService>();
+        var runtime = services.GetRequiredService<IRuntimeStore>();
+        await practice.StartAsync(session, await Say(services, session, "Let's practise a rapid technical question."), TrainingMode.RapidDrill, default);
+        var source = await Say(services, session, "I would start from the transaction boundary.");
+        var saved = await practice.AnswerAsync(session, source, default);
+        var id = VoicePracticeService.Operation("answer", session, source);
+        // The purge every privacy path performs: answers cleared, the attempt tombstoned, and the receipt's fingerprint cleared.
+        await runtime.UpdateAsync(s =>
+        {
+            var attempt = s.TrainingAttempts[id];
+            s.TrainingAttempts[id] = attempt with { DeletedAt = DateTimeOffset.UtcNow, Answers = [], Assessments = [], CanonicalAssessmentId = null, Revision = attempt.Revision + 1 };
+            s.TrainingOperations[id] = s.TrainingOperations[id] with { Fingerprint = "" };
+            return true;
+        });
+        var purged = await Assert.ThrowsAsync<DomainException>(() => practice.AnswerAsync(session, source, default));
+        Assert.Equal((409, CapturedAnswerReplay.Purged), (purged.StatusCode, purged.Code));
+        Assert.Equal(saved.AnswerId, id);
+
+        // Removed without a purge (the receipt keeps its fingerprint): the plain removal refusal, with no purge code.
+        var again = await Say(services, session, "Then I would add a regression test.");
+        await runtime.UpdateAsync(s => { s.TrainingOperations[id] = s.TrainingOperations[id] with { Fingerprint = "kept" }; return true; });
+        var removed = await Assert.ThrowsAsync<DomainException>(() => practice.AnswerAsync(session, source, default));
+        Assert.Equal((409, null), (removed.StatusCode, removed.Code));
+        Assert.NotEqual(again, source);
+    }
 }

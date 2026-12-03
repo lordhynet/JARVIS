@@ -88,7 +88,8 @@ public sealed class VoicePracticeService(IRuntimeReader runtime, ISessionReader 
         catch (DomainException e) when (e.StatusCode == 409)
         {
             // Another host may have saved this utterance and advanced the stage after our read.
-            var replay = await runtime.ReadAsync(s => s.TrainingAttempts.TryGetValue(id, out var raced) && raced.DeletedAt is null
+            // A raced purge or removal is reported by the replay rule itself, so the caller learns which it was.
+            var replay = await runtime.ReadAsync(s => s.TrainingAttempts.TryGetValue(id, out var raced)
                 ? CapturedAnswerReplay.Require(s, id, raced, source.Text) : null, ct);
             if (replay is null) throw;
             saved = replay;
