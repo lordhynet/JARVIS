@@ -1,0 +1,56 @@
+using Jarvis.Contracts;
+using Jarvis.Orchestrator.Training;
+
+namespace Jarvis.Tests;
+
+// The authored practice questions (voice-practice design, content breadth): the bank's shape, and that adding questions never
+// changes the identity or position of an earlier one, because attempts and review cards refer to questions by id.
+public sealed class QuestionBankTests
+{
+    private static Guid Id(int number) => Guid.Parse($"735a3100-44bf-4f9b-8db5-{number:000000000000}");
+
+    [Fact]
+    public void Every_question_is_complete_and_within_the_practice_bounds()
+    {
+        Assert.All(QuestionBank.All, q =>
+        {
+            Assert.Equal(1, q.Version);
+            Assert.False(string.IsNullOrWhiteSpace(q.Title)); Assert.True(q.Title.Length <= 60, q.Title);
+            Assert.InRange(q.Prompt.Length, 40, GeneratedQuestionUnit.MaximumPrompt);
+            Assert.InRange(q.Reference.Length, 80, GeneratedQuestionUnit.MaximumReference);
+            Assert.Equal(GeneratedQuestionUnit.MaximumFollowUps, q.FollowUps.Count);
+            Assert.All(q.FollowUps, f => { Assert.EndsWith("?", f); Assert.True(f.Length <= GeneratedQuestionUnit.MaximumFollowUp, f); });
+            Assert.True(Uri.TryCreate(q.SourceUrl, UriKind.Absolute, out var source) && source.Scheme == Uri.UriSchemeHttps, q.SourceUrl);
+            Assert.EndsWith(".", q.Reference);
+            // Spoken aloud by the realtime voice: plain text only.
+            Assert.DoesNotContain('\n', q.Prompt + q.Reference); Assert.DoesNotContain('`', q.Prompt + q.Reference); Assert.DoesNotContain('*', q.Prompt + q.Reference);
+        });
+        Assert.Equal(QuestionBank.All.Count, QuestionBank.All.Select(q => q.Id).Distinct().Count());
+        Assert.Equal(QuestionBank.All.Count, QuestionBank.All.Select(q => q.Title).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.Equal(QuestionBank.All.Count, QuestionBank.All.Select(q => q.Prompt).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+    }
+
+    [Fact]
+    public void Every_practice_topic_has_at_least_four_questions()
+    {
+        var perTopic = QuestionBank.All.GroupBy(q => q.Domain).ToDictionary(g => g.Key, g => g.Count());
+        Assert.Equal(new[] { LearningDomain.ApiSecurity, LearningDomain.CSharpDotNet, LearningDomain.Databases, LearningDomain.DistributedSystems,
+            LearningDomain.LeetCode, LearningDomain.PaymentsFintech, LearningDomain.ProductionDevOps, LearningDomain.SystemDesign }.Order(), perTopic.Keys.Order());
+        Assert.All(perTopic, topic => Assert.True(topic.Value >= 4, $"{topic.Key} has {topic.Value}"));
+        Assert.Equal(perTopic.Keys.ToHashSet(), TrainingDrillService.Topics.ToHashSet());
+    }
+
+    // Attempts, review cards and replay refer to a question by id, and several tests by position. The first sixteen are fixed.
+    [Fact]
+    public void Adding_questions_never_moves_or_renames_an_earlier_one()
+    {
+        Assert.True(QuestionBank.All.Count >= 32);
+        for (var number = 1; number <= QuestionBank.All.Count; number++) Assert.Equal(Id(number), QuestionBank.All[number - 1].Id);
+        Assert.Equal(("Async without extra threads", LearningDomain.CSharpDotNet), (QuestionBank.All[0].Title, QuestionBank.All[0].Domain));
+        Assert.Equal(("Binary search invariant", LearningDomain.LeetCode), (QuestionBank.All[15].Title, QuestionBank.All[15].Domain));
+        Assert.Equal(["CSharpDotNet", "CSharpDotNet", "DistributedSystems", "DistributedSystems", "Databases", "Databases", "ApiSecurity", "ApiSecurity",
+            "ProductionDevOps", "ProductionDevOps", "PaymentsFintech", "PaymentsFintech", "SystemDesign", "SystemDesign", "LeetCode", "LeetCode"],
+            QuestionBank.All.Take(16).Select(q => q.Domain.ToString()));
+        Assert.Same(QuestionBank.All[16], QuestionBank.Get(Id(17)));
+    }
+}

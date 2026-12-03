@@ -196,7 +196,7 @@ public sealed class TrainingTests
     {
         using var host = new JarvisApiFactory(); using var client = host.CreateAuthorisedClient();
         var questions = (await client.GetFromJsonAsync<List<TrainingQuestion>>("/api/training/questions", LifeScenarioTests.Json))!;
-        Assert.Equal(16, questions.Count); Assert.Equal(8, questions.Select(x => x.Domain).Distinct().Count());
+        Assert.Equal(QuestionBank.All.Count, questions.Count); Assert.Equal(8, questions.Select(x => x.Domain).Distinct().Count());
         var session = await LifeScenarioTests.Post<ConversationSession>(client, "/api/sessions", new CreateSessionRequest(ActivityType.General, "Training", null));
         var a = await LifeScenarioTests.Post<TrainingAttempt>(client, "/api/training/attempts", new SubmitTrainingAnswerRequest(Guid.NewGuid(), session.Id, questions[0].Id, 1, TrainingMode.ExplainSimply, "My explanation"));
         var saved = (await client.GetFromJsonAsync<TrainingAttempt>($"/api/training/attempts/{a.Id}", LifeScenarioTests.Json))!;
