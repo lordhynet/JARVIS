@@ -212,6 +212,7 @@ builder.Services.AddSingleton<Jarvis.Orchestrator.Training.PracticeQuestionResol
 // Off unless explicitly enabled; never enabled by default or by any code path.
 builder.Services.AddSingleton(new Jarvis.Orchestrator.Training.PracticeGenerationOptions(builder.Configuration.GetValue(Jarvis.Orchestrator.Training.PracticeGenerationOptions.ConfigKey, false)));
 builder.Services.AddSingleton<Jarvis.Orchestrator.Training.GeneratedPracticeService>();
+builder.Services.AddSingleton<Jarvis.Orchestrator.Training.LanguagePracticeHistory>();
 builder.Services.AddSingleton<VoiceRecallService>();
 builder.Services.AddSingleton<DeviceCredentials>();
 builder.Services.AddSingleton<DeviceGrantService>();
