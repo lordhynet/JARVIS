@@ -44,7 +44,8 @@ export function initSources({ api, node, button, notice }) {
     const locked = status.gate === 'Locked' && status.lockedUntil ? ` Locked until ${new Date(status.lockedUntil).toLocaleTimeString()}.` : '';
     pinState.textContent = !status.set ? 'No PIN is set.'
       : `A PIN is set. Phone approvals are ${status.enabled ? 'on' : 'off'}. Wrong guesses: ${status.failures}.${locked}`;
-    pinSubmit.textContent = status.set ? 'Replace PIN' : 'Set PIN';
+    // Setting a new PIN always turns phone approvals on, so the button says so when they are off.
+    pinSubmit.textContent = !status.set ? 'Set PIN' : status.enabled ? 'Replace PIN' : 'Replace PIN and turn phone approvals on';
     pinActions.replaceChildren();
     if (!status.set) return;
     if (status.enabled) pinActions.append(button('Turn phone approvals off', () => changePin('/disable', {}, 'POST', 'Phone approvals turned off.')));

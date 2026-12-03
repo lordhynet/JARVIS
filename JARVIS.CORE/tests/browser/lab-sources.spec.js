@@ -195,6 +195,7 @@ test('the owner sets, switches off, switches on and removes the phone approvals 
 
   await card.getByRole('button', { name: 'Turn phone approvals off', exact: true }).click();
   await expect(state).toHaveText('A PIN is set. Phone approvals are off. Wrong guesses: 0.');
+  await expect(card.getByRole('button', { name: 'Replace PIN and turn phone approvals on', exact: true })).toBeVisible();
   await card.getByRole('button', { name: 'Turn phone approvals on', exact: true }).click();
   await expect(state).toHaveText('A PIN is set. Phone approvals are on. Wrong guesses: 0.');
   await card.getByRole('button', { name: 'Remove PIN', exact: true }).click();
