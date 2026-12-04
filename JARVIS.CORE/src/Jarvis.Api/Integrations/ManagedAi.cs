@@ -90,8 +90,11 @@ public sealed class ManagedAi(IHttpClientFactory clients, IConfiguration config,
     }
     public static Guid Operation(string kind, Guid scope, Guid request) => new(SHA256.HashData(Encoding.UTF8.GetBytes($"{kind}:{scope}:{request}"))[..16]);
     public async Task<JsonElement> TextAsync(Guid id, Guid scope, string profile, object payload, UsageLane lane, CancellationToken ct, ReviewedTextRates? reviewed = null, bool preReserved = false,
-        bool cacheResult = true, ReasoningImage? image = null)
+        bool cacheResult = true, ReasoningImage? image = null, object? imagePayload = null)
     {
+        // ADR 0051 (IMGA1): with an image, payload is the text-only payload (an empty image value) and imagePayload the same payload with
+        // the image; both are given before anything is reserved, so nothing can fail between the reservation and the send.
+        Guard.Require((image is null) == (imagePayload is null), 500, "An image request needs both its text and its image payload.");
         reviewed ??= rateCards.ReadText(profile, profile == "Research" ? TextCapability.GroundedPublicSearch : TextCapability.JsonReasoning,
             profile == "Research" ? ReasoningDataClass.Public : ReasoningDataClass.Personal);
         Guard.Require(reviewed.Route.Provider == ProviderIds.OpenAi && reviewed.Route.Profile == profile, 503, "OpenAI adapter route mismatch.");
@@ -107,8 +110,8 @@ public sealed class ManagedAi(IHttpClientFactory clients, IConfiguration config,
                 Guard.Require(profile == "Research" && tools.GetArrayLength() == 1 && tools[0].GetProperty("type").GetString() == "web_search" &&
                     parsed.RootElement.GetProperty("max_tool_calls").GetInt32() == 1, 400, "Only one explicitly budgeted public web search is permitted.");
         }
-        // ADR 0051: with an image, json above is the text-only payload (the image is a placeholder), so the cap, the bound and the
-        // fingerprint measure text; the image is priced at the route's reviewed maximum and inserted only into the HTTP body.
+        // ADR 0051: json above is the text-only payload, so the cap, the bound and the fingerprint measure text; the image is priced at
+        // the route's reviewed maximum and is only in the body that is sent.
         if (image is not null)
             Guard.Require(!cacheResult && reviewed.Route.ImageInputTokensMax is > 0, 403, "This route doesn't take images.");
         var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(profile + json + (image is null ? "" : "\n" + ReasoningImages.Sha256(image)))));
@@ -127,8 +130,7 @@ public sealed class ManagedAi(IHttpClientFactory clients, IConfiguration config,
         else await budget.ReserveAsync(id, scope, reviewed.Route.Model, maximum, reviewed.Limits, ct, lane, ProviderIds.OpenAi);
         using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.openai.com/v1/responses");
         request.Headers.Authorization = new("Bearer", reviewed.ApiKey);
-        request.Content = new StringContent(image is null ? json : ReasoningImages.Insert(json, id, "data:image/png;base64," + Convert.ToBase64String(image.Data)),
-            Encoding.UTF8, "application/json");
+        request.Content = new StringContent(imagePayload is null ? json : JsonSerializer.Serialize(imagePayload), Encoding.UTF8, "application/json");
         using var response = await Jarvis.Api.Operations.CoreObservability.SendAsync(clients.CreateClient("providers"), request, ProviderIds.OpenAi, ct);
         ProviderRetryAfter.RequireSuccess(response, clock.GetUtcNow());
         var result = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: ct);
