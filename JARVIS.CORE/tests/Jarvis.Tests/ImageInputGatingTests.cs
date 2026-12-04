@@ -181,8 +181,11 @@ public sealed class ImageInputGatingTests
         Assert.False(await state.ReadAsync(s => s.ProviderResults.ContainsKey(operation)));
         // The same operation with another image is a reuse; with the same image it is never sent again.
         var other = Png(1024, 1024, 900_001);
-        Assert.Equal(409, await Status(() => reasoning.ReasonAsync(task with { Images = [new(ReasoningImages.Png, other)] }, default)));
-        Assert.Equal(409, await Status(() => reasoning.ReasonAsync(task, default)));
+        var reused = await Assert.ThrowsAsync<DomainException>(() => reasoning.ReasonAsync(task with { Images = [new(ReasoningImages.Png, other)] }, default));
+        Assert.Equal((409, "Reasoning request ID was reused for another task or route."), (reused.StatusCode, reused.Message));
+        var blocked = await Assert.ThrowsAsync<DomainException>(() => reasoning.ReasonAsync(task, default));
+        Assert.Equal(409, blocked.StatusCode);
+        Assert.Contains("Automatic replay is blocked", blocked.Message);
         Assert.Single(adapter.Tasks);
     }
 }
