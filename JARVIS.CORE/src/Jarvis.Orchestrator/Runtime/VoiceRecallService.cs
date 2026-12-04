@@ -80,7 +80,9 @@ public sealed class VoiceRecallService(IRuntimeStore store, ISessionReader sessi
         var card = finished ? s.Learning.GetValueOrDefault(recall.CardId) : Card(s, recall);
         var due = recall.RatingUtteranceId is Guid rated ? s.Reviews.GetValueOrDefault(VoicePracticeService.Operation("recall-rate", recall.SessionId, rated))?.Result.DueAt : null;
         return new(recall.Id, recall.CardId, recall.Status, card?.Domain.ToString(), finished ? null : card?.Prompt,
-            recall.Status == "Rating" ? card?.Answer : null, recall.Rating?.ToString(), due, "not_measured",
+            // ADR 0052: a card whose question is open in an exam never reveals its answer by voice.
+            recall.Status == "Rating" && card is not null ? Jarvis.Orchestrator.Training.ExamPolicy.Project(card, Jarvis.Orchestrator.Training.ExamPolicy.Withheld(s)).Answer : null,
+            recall.Rating?.ToString(), due, "not_measured",
             card?.GeneratedQuestionId is not null ? VoiceRecallView.GeneratedOrigin : null);
     }
 }
