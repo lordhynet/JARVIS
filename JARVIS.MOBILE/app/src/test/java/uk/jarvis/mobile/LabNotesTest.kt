@@ -283,6 +283,27 @@ class LabNotesTest {
         assertFalse(s.follow("B"))                                       // reopening starts afresh without a second retirement
     }
 
+    // LNS6 R7: a list, ask or decision captured notebook A, then a copy committed B before the request was admitted. The admission of
+    // the stale A capture is refused and leaves B's session exactly as it was (notebook, generation, pending IDs); A's already dispatched
+    // result carries A's generation and is dropped. The normal cases still work: admitting the open notebook, a first notebook, a failed copy.
+    @Test
+    fun aCaptureFromBeforeASwitchCantRewindTheNotebook() {
+        val s = LabNotesSession()
+        val a = s.admit("A", open = "A")!!                               // A open: admitted
+        assertFalse(a.cleared)
+        s.follow("B")                                                    // the copy committed: B is open
+        val b = s.generation
+        val pending = s.asks.claim("b-question")
+        assertNull(s.admit("A", open = "B"))                             // the stale A list, ask or decision is refused
+        assertEquals("B", s.notebook); assertEquals(b, s.generation)    // B untouched
+        assertEquals(pending, s.asks.held("b-question"))
+        assertTrue(a.generation != s.generation)                        // A's dispatched result can't match
+        assertNull(s.admit("A", open = null))                            // nothing open: refused too
+        assertEquals(LabNotesSession.Admission(b, false), s.admit("B", open = "B"))   // B's own requests are admitted
+        val failed = LabNotesSession(); failed.admit("A", "A"); val g = failed.generation
+        assertEquals(LabNotesSession.Admission(g, false), failed.admit("A", "A"))      // a failed copy left A open: A still admitted
+    }
+
     // LNS1: an older request completing after the notes were closed and reopened releases only its own ID; the newer request under the
     // same key keeps its ID, so its retry replays. The same holds for decision operations.
     @Test

@@ -95,7 +95,24 @@ internal class LabNotesSession {
 
     fun retire() { generation++; notebook = null; asks.clear(); decisions.clear() }
 
-    /** Returns true when [open] is a different notebook, so the notes view must be cleared. */
+    /** A notes request admitted for the open notebook: the generation to tag it with, and whether the view had to be cleared. */
+    data class Admission(val generation: Int, val cleared: Boolean)
+
+    /**
+     * Admits a list, ask or decision captured for [captured] only if that is still [open], the notebook actually open, read under the
+     * lifecycle lock. An obsolete capture (taken before a copy or fresh start switched notebook) is refused and changes nothing: it
+     * never decides which notebook is followed, never retires the newer notebook's context and never gets a generation.
+     */
+    fun admit(captured: String, open: String?): Admission? {
+        if (open == null || captured != open) return null
+        val cleared = follow(open)
+        return Admission(generation, cleared)
+    }
+
+    /**
+     * Returns true when [open] is a different notebook, so the notes view must be cleared. Only for the notebook actually open, read
+     * under the lifecycle lock (a committed switch, or [admit] after its check); never for an identity captured earlier.
+     */
     fun follow(open: String?): Boolean {
         if (notebook == open) return false
         val switched = notebook != null
