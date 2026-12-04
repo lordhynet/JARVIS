@@ -67,6 +67,11 @@ public sealed class AiCoach(ITextReasoningProvider reasoning, IRuntimeStore stor
         Guard.Require(attempt is not null && attempt.DeletedAt is null && !attempt.Skipped, 404, "Training answer not found.");
         // PF-04: a practice turn is never assessed. Refused first, before the generated-question check and any provider work.
         Guard.Require(attempt.Practice is null, 409, Jarvis.Orchestrator.Training.PracticeTurns.NotAssessed, Jarvis.Orchestrator.Training.PracticeTurns.Code);
+        // ADR 0052: feedback is built from the reference, so while this question is open in an exam (any version: conservative) it is
+        // refused, both a fresh request and a replay of stored feedback, before any reservation or provider call. One current-policy check.
+        var withheld = await store.ReadExamWithheldAsync(ct);
+        Guard.Require(!withheld.Any(w => w.QuestionId == attempt.QuestionId), 409,
+            "This question is in an unfinished exam. AI feedback on it waits until the exam step is done.");
         if (attempt.CanonicalAssessmentId == request.RequestId && attempt.CanonicalAssessment?.Source.StartsWith("ai:", StringComparison.Ordinal) == true)
         {
             Guard.Require(attempt.TextRevision == request.TextRevision && attempt.Revision == request.ExpectedRevision + 1 && attempt.CanonicalAssessment.TimeZone == request.TimeZone,
@@ -81,7 +86,10 @@ public sealed class AiCoach(ITextReasoningProvider reasoning, IRuntimeStore stor
         var question = QuestionBank.Get(attempt.QuestionId);
         var generated = await Generate(ManagedAi.Operation("technical-coach", id, request.RequestId), id,
             new { Question = step?.Prompt ?? question.Prompt, Code = step?.CodeSnippet, Reference = step?.Reference ?? question.Reference, Answer = attempt.CurrentAnswer }, attempt.CurrentAnswer, true, ct);
-        return await training.AssessAiAsync(id, new(request.RequestId, request.ExpectedRevision, request.TextRevision, generated.Scores, request.TimeZone), generated.Model, ct);
+        var assessed = await training.AssessAiAsync(id, new(request.RequestId, request.ExpectedRevision, request.TextRevision, generated.Scores, request.TimeZone), generated.Model, ct);
+        // ADR 0052, review E201-1 R4: an exam may have opened on this question while the provider was answering. The feedback is saved and
+        // paid as normal, but the response follows the current withholding, read after the save, like every other attempt response.
+        return Jarvis.Orchestrator.Training.ExamPolicy.Project(assessed, await store.ReadExamWithheldAsync(ct));
     }
     public async Task<CoachingAttemptView> CoachingAsync(Guid id, AiAssessmentRequest request, CancellationToken ct)
     {
