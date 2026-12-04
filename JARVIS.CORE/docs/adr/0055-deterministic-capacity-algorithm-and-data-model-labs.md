@@ -1,6 +1,6 @@
 # ADR 0055: Deterministic capacity, algorithm and data-model labs
 
-Status: **proposed** (Engineering Lab Phase 3, V12-11). Not built. Each implementation slice needs its own exact-source review.
+Status: **proposed, revision 2** (Engineering Lab Phase 3, V12-11). R2 answers design review E55-1 (one canonical path) and E55-2 (a bound lifecycle), and folds in the review's calculator rules. Not built. Each implementation slice needs its own exact-source review.
 
 ## Context
 - **The owner asked on 4 December 2026 to build every remaining area.**
@@ -42,60 +42,90 @@ All three labs compute answers in Core from bounded inputs, with no model and no
 
   **Without declared dependencies, Core says "normal form beyond 1NF can't be checked without your dependencies."** It never guesses them.
 
-### 2. Exercises, prediction and grading
-- **Authored exercises:** each is a `LabExercise` with a stable key and version, a lab kind, a worked example, the exercise inputs and a prompt. They are versioned in code like `QuestionBank`.
-- **The question types:**
-  - **capacity:** "how many workers?";
-  - **algorithms:** "what is the array after step k?", or "how many comparisons?";
-  - **data model:** "which rule does this model break?", or "fix the model".
-- **Prediction before reveal:**
-  - the owner submits a prediction first;
-  - Core grades it against its own calculator deterministically: exact for counts and arrays, a stated tolerance for capacity (±5 per cent), and the set of findings for data models;
-  - only then does Core return the full trace or calculation.
-- **Assisted:** revealing before predicting marks the attempt assisted, the same rule as ADR 0052, and it never clears.
-- **Rubric:** each exercise lists its criteria (for example "workers rounded up", "replication counted"), and the grade shows which ones were met. There is no single invented score.
+### 1a. Calculator rules (from the design review)
+- **Units and exactness:**
+  - every capacity figure names its unit;
+  - write fraction, retention, replication and headroom are stated in the formula;
+  - **workers are an integer by `ceil`, and graded exactly:** an under-required worker count is wrong even if it is within 5 per cent;
+  - the ±5 per cent tolerance applies only to continuous quantities graded approximately (bandwidth, storage, cost), and it is shown with the unit.
+- **Versions:** each calculator has a version (`capacity-v1`, `algorithms-v1`, `data-model-v1`). A replay runs the **pinned** version. A retired version that is no longer present makes the replay say "replay unavailable for this version", never a substitute.
+- **Bounds cover the total work, not only top-level counts:**
+  - string lengths: names at most 100 characters, attributes 100, notes 500;
+  - declared dependencies at most 60, with at most 10 attributes per side;
+  - traces at most 5,000 steps (refused above).
+- **Data-model findings are labelled:**
+  - `structural` (keys, cardinality, junctions);
+  - `heuristic` (numbered names as a 1NF signal);
+  - `from-declared-dependencies` (2NF and 3NF).
 
-### 3. Attempts and replay
-- **`LabExerciseAttempt`**, owner-scoped, holds:
-  - id and request id (idempotent);
-  - exercise key and version (pinned);
-  - inputs, prediction and grade;
-  - `Assisted`;
-  - created at.
+  Nothing beyond declared dependencies is inferred, so missing semantics stay unknown.
 
-  It lives in a new table on PostgreSQL (migration, export and erase), and in memory under the boundary. At most 10,000 attempts per owner.
-- **Replay** is a read model: an attempt's trace is recomputed from its pinned exercise version and inputs. Because the calculators are pure and versioned, the replay is exact, and nothing large is stored.
-- **Independent tasks** are exercises with no worked example shown, and they're counted separately from assisted attempts.
+### 2. One canonical path: lab exercises are questions, lab attempts are attempts (E55-1)
+- **No second bank and no second attempt history.** Each authored lab exercise is a question with a stable id and version in the existing authored path. It sits beside `QuestionBank`, with a `Lab` descriptor as metadata: the kind (capacity, algorithm or data model), the exercise inputs, the worked example, the calculator version and the rubric version.
+- **A lab attempt is a `TrainingAttempt`,** bound to that question id and version. It carries an additive, omitted-when-null `Lab` payload: the kind, the pinned calculator and rubric versions, the structured prediction, and the deterministic grade (each rubric criterion met or not). The answer text is the prediction in its canonical text form, so history, export, erase, retention and the privacy epoch cover it as for every attempt.
+- **Assistance is ADR 0052's single `Assisted` flag** on the same attempt. There is no separate source.
+- **Grades are diagnostic only.** A lab attempt never feeds `LearningItem` mastery, streak or schedule: `TrainingProjection` leaves out attempts with a `Lab` payload, as it leaves out practice turns and assisted attempts. The grade is shown as "criteria met: n of m", and no mastery is inferred from it.
+- **Lab attempt lists and replays are read models** over `TrainingAttempt`s with a `Lab` payload. Nothing is stored for them separately.
+- **Unchanged:** interview attempts, legacy serialisation, and `LearningItem`/`ReviewEvent` scheduling.
 
-### 4. Routes (owner key; the phone reads exercises and makes attempts with the Lab grant)
-- `GET /api/lab/v1/labs/exercises`, `GET /api/lab/v1/labs/exercises/{key}`.
-- `POST /api/lab/v1/labs/capacity`, `/algorithm` and `/data-model`: free calculation, unsaved, for exploring.
-- `POST /api/lab/v1/labs/exercises/{key}/attempts`: a prediction, which is graded, saved and then revealed.
-- `POST /api/lab/v1/labs/exercises/{key}/reveal`: reveals now and marks assisted.
-- `GET /api/lab/v1/labs/attempts`, and `GET /api/lab/v1/labs/attempts/{id}` (with its replay).
+### 3. The lifecycle is ADR 0052's exam drill (E55-2)
+- **Independent task:** an independent lab task is started as an **exam drill** on the lab question (ADR 0052 §1), which pins the question version. That pins the inputs, calculator and rubric before anything is disclosed.
+- **While the step is open,** `ExamPolicy` withholds its solution on every egress:
+  - the exercise detail shows the task and inputs, not the answer or trace;
+  - the drill view and replay withhold it;
+  - and the free calculators (§3a).
+- **Predict:** submitting the attempt (ADR 0052's submit, with the `Lab` prediction) grades it deterministically in the same write and closes the step. Only then do the drill view and the attempt's replay show the full calculation or trace.
+- **Reveal:** ADR 0052's reveal route on the same drill step marks the step and its attempt assisted for good, then shows the solution.
+  - Reveal-first, then predict: the prediction is saved and graded as assisted.
+  - Predict-first, then reveal: the attempt is marked assisted.
+  - Either order gives the same final record.
+  - A fresh request id can't clear assistance.
+- **Request binding:** each mutation is bound by ADR 0052's request identity, drill revision and epoch rules. Replays return the bound result, and changed input is a 409.
+- **Worked examples and free practice** use ordinary (non-exam) drills, where nothing is withheld and attempts are ordinary.
+
+### 3a. Free calculation, outside the task boundary
+- **Free exploration** (`POST /labs/capacity`, `/algorithm`, `/data-model`) is available, returns the full result, and stores nothing.
+- **The exact inputs of an open independent lab task are refused** (409, "That's your open exam task. Finish or reveal it first"). Nothing is written, and nothing is marked. Any other input is answered normally.
+
+### 4. Routes
+- **Existing training routes** (ADR 0052) for drills, submit, reveal and history.
+- **`GET /api/lab/v1/labs/exercises` and `/{key}`:** the catalogue and detail, projected by `ExamPolicy`.
+- **The free calculators** under `/api/lab/v1/labs/…`.
+- **Who can use them:** the owner key. The granted phone can read exercises and use the free calculators. Exam drills stay screen-only (ADR 0052).
 
 ### 5. Browser
 - **Capacity:** a lab page with sliders and the formulas shown.
 - **Algorithms:** a step player (step, back, play, reset) with the counts.
-- **Data model:** a JSON or form editor with the findings list.
-- **Attempts:** the attempt list with replay.
-- **The phone** comes later, since a step player on a small screen needs its own design.
+- **Data model:** an editor with labelled findings.
+- **Exams:** a lab exam uses the exam screens of ADR 0052.
 
 ## Slices
-1. **Core:** `CapacityLab` with formulas and bounds, and tests against hand-computed examples.
-2. **Core:** `AlgorithmLab` traces and counts for the supported set, and tests against known traces.
-3. **Core:** `DataModelLab` findings, and tests for each rule including "can't check without dependencies".
-4. **Core:** `LabExercise` authored set, the attempts table, prediction-before-reveal, assisted, replay, the routes, export and erase.
-5. **Browser:** the lab pages.
+1. **Calculators:** `CapacityLab`, `AlgorithmLab` and `DataModelLab`, already submitted as #195–#197. Each is revised to §1a (exact workers, wider bounds, labelled findings).
+2. **Core:** the lab question descriptors (authored set), the additive `TrainingAttempt.Lab` payload, deterministic grading on submit, the fold exclusion, and lab attempt and replay read models.
+3. **Core:** `ExamPolicy` coverage for lab solutions (exercise detail, drill view, replay), the free-calculator refusal on open task inputs, and the free-calculator and exercise routes.
+4. **Browser.**
 
 ## Required tests (no model, no execution of owner input)
-- **Hand-computed examples:** capacity outputs match them, and every output carries its formula.
-- **Bounds:** out-of-range input is a 400, and NaN or infinity is a 400.
-- **Algorithms:** traces match known step sequences; the counts are exact; bounds hold (32 elements, 20 nodes); the same input gives byte-identical traces.
-- **Data model:** each rule flags its example and passes its fixed version; with no dependencies, only the 1NF and structural rules run, plus the "can't check" notice.
-- **Prediction:** a prediction is graded before anything is revealed (the response has no trace or answer until it's graded); reveal-first marks assisted, and that never clears; the exercise version is pinned on the attempt.
-- **Replay** reproduces the original trace exactly from the pinned version.
-- **Storage:** caps, export and erase, PostgreSQL round trip, and Lab device policy for the phone.
+- **Calculators:**
+  - hand-computed capacity outputs with units;
+  - exact workers (an under-required count within 5 per cent is wrong);
+  - traces and counts are exact and bounded (5,000 steps);
+  - data-model rules, each labelled;
+  - string and dependency bounds.
+- **One path:**
+  - a lab attempt is a `TrainingAttempt` with the question id and version and the `Lab` payload;
+  - no new attempt table;
+  - export and erase cover it;
+  - it never changes a card.
+- **Lifecycle,** covering:
+  - reveal-first then predict, and predict-first then reveal, giving the same final record;
+  - a same-request replay against changed input;
+  - a fresh request id can't clear assistance;
+  - stale receipts after erase are refused;
+  - while open, the solution is absent from the catalogue, detail, free calculator (exact inputs refused), drill view and replay;
+  - after submission, replay works without a new attempt.
+- **Replay** runs the pinned calculator version, and an absent version is reported, not substituted.
+- **Memory and PostgreSQL** are both covered once persistence lands.
 
 ## Consequences
 - **Three useful labs ship without a sandbox,** because Core computes everything itself.
