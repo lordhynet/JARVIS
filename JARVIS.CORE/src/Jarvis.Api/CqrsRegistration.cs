@@ -60,6 +60,7 @@ public static class CqrsRegistration
         services.AddSingleton<Jarvis.Api.Ingestion.LabIngestionService>();
         services.AddSingleton<Jarvis.Api.Ingestion.LabDerivationService>();
         services.AddSingleton<Jarvis.Api.Ingestion.LabPracticeService>();
+        services.AddSingleton<Jarvis.Api.Ingestion.LabAskService>();
         services.AddSingleton<Jarvis.Orchestrator.Forge.VoiceWindowReservation>();
         services.AddSingleton<Jarvis.Orchestrator.Cqrs.Forge.ForgeCommands>();
         services.AddSingleton<Jarvis.Orchestrator.Cqrs.Forge.ForgeQueries>();
