@@ -72,6 +72,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val pendingDecisions = LabPendingIds()
     // LNS2: bumped by every ask or decision that changed the list, so an older list response can't overwrite a newer result.
     private var notesChanges = 0
+    // LNS2: decides the drawing revision notes are judged against, at the moment it is published. Lock order: notesFence, then inkLock.
+    private val notesFence = LabNotesFence { syncedNotebook()?.let { (id, sync, _) -> id to sync.revision } }
     val sources = sourcesState.asStateFlow()
     private var sourcesGeneration = 0   // guarded by inkLock
 
@@ -276,6 +278,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 refreshInk(generation)
                 if (failure != null) { inkSyncNotice(generation, failure, conflict = true); return@withLock }
+                refreshNotesRevision()   // LNS2: a reload adopts Core's revision, which may lift a contradiction
                 inkSyncNotice(generation, if (choice == InkConflictChoice.ReloadCore) "Reloaded Core's version." else "Merged. Syncing…")
                 repeat(3) { if (!syncInkOnce()) return@withLock }   // a second conflict pauses again
             }
@@ -358,13 +361,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         return if (LabNotesPolicy.askReady(sync, ops)) Triple(id, sync, document) else null
     }
 
-    /** LNS2: the revision Core holds of the drawing on screen, or [LabNotesPolicy.NO_REVISION] while it has unsynced changes. */
-    private fun notesRevision(): Long = syncedNotebook()?.second?.revision ?: LabNotesPolicy.NO_REVISION
-
-    /** Re-judges the listed notes against the drawing as it is now, after an edit or a sync. */
+    /** Re-judges the listed notes against the drawing as it is now, after an edit, a sync or a reconciliation. */
     private fun refreshNotesRevision() {
-        val revision = notesRevision()
-        synchronized(inkLock) { notesState.update { if (it.shown) it.copy(revision = revision) else it } }
+        notesFence.publish { revision -> notesState.update { if (it.shown) it.copy(revision = revision) else it } }
     }
 
     /** Lists the open notebook's AI notes. Only with confirmed Lab access, online and unlocked. */
@@ -377,11 +376,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val list = client.labNotes(locked(), id)
-                val revision = notesRevision()
-                // An ask or decision that finished meanwhile is newer than this list: keep it, and drop the list.
-                synchronized(inkLock) {
-                    if (notesCurrent(client, generation)) notesState.update {
-                        if (changes == notesChanges) it.copy(loading = false, notes = list, revision = revision) else it.copy(loading = false, revision = revision)
+                // An ask or decision that finished meanwhile is newer than this list: keep it, and drop the list. The revision is the
+                // one current at this publication, never one read before an edit that happened meanwhile.
+                notesFence.publish { revision ->
+                    synchronized(inkLock) {
+                        if (notesCurrent(client, generation)) notesState.update {
+                            if (changes == notesChanges) it.copy(loading = false, notes = list, revision = revision) else it.copy(loading = false, revision = revision)
+                        }
                     }
                 }
             } catch (error: Exception) { noteFailed(client, generation, error) }
@@ -416,20 +417,21 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 val result = client.labAsk(locked(), id, LabAskBody(requestId, sync.incarnation!!, sync.revision, strokes.map { it.id }, question.trim(), image,
                     LabNoteAnchorDto(box.left, box.top, box.width, box.height)))
                 pendingAsks.release(key, requestId)
-                val revision = notesRevision()
-                synchronized(inkLock) {
-                    if (notesCurrent(client, generation)) {
-                        notesChanges++
-                        notesState.update { v ->
-                            v.copy(busy = false, selecting = result.state != "Stored" && v.selecting, box = null, selected = emptyList(), notice = LabNotesPolicy.outcome(result),
-                                notes = result.note?.let { n -> v.notes.filter { it.id != n.id } + n } ?: v.notes, revision = revision)
+                notesFence.publish { revision ->
+                    synchronized(inkLock) {
+                        if (notesCurrent(client, generation)) {
+                            notesChanges++
+                            notesState.update { v ->
+                                v.copy(busy = false, selecting = result.state != "Stored" && v.selecting, box = null, selected = emptyList(), notice = LabNotesPolicy.outcome(result),
+                                    notes = result.note?.let { n -> v.notes.filter { it.id != n.id } + n } ?: v.notes, revision = revision)
+                            }
                         }
                     }
                 }
             } catch (error: Exception) {
                 // A refusal is final for this request; only an unreachable Core keeps its ID for a retry.
                 if (LabNotesPolicy.failure(error, revoked(error)) != LabNoteFailure.Retry) pendingAsks.release(key, requestId)
-                noteFailed(client, generation, error)
+                noteFailed(client, generation, error, id, sync.revision)
             }
         }
     }
@@ -440,8 +442,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         if (state.value.lab != LabStatus.Granted || locked() || notesState.value.busy || notesState.value.loading) return
         val id = InkStore.notebookId(getApplication()) ?: return
         // LNS2: Accept and Undo only against the drawing the note was written for, as Core holds it now. Reject is always offered.
-        if (decision != LabNoteDecision.Reject && notesRevision() != note.proposedAgainstRevision) {
-            notesState.update { it.copy(notice = DRAWING_MOVED, revision = notesRevision()) }; return
+        if (decision != LabNoteDecision.Reject && notesFence.current() != note.proposedAgainstRevision) {
+            notesFence.publish { revision -> notesState.update { it.copy(notice = DRAWING_MOVED, revision = revision) } }; return
         }
         val generation = synchronized(inkLock) { notesGeneration }
         val key = "${note.id}:${decision.wire}:${note.revision}"
@@ -461,20 +463,33 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 }
             } catch (error: Exception) {
                 if (LabNotesPolicy.failure(error, revoked(error)) != LabNoteFailure.Retry) pendingDecisions.release(key, operation)
-                noteFailed(client, generation, error)
+                noteFailed(client, generation, error, id, note.proposedAgainstRevision)
             }
         }
     }
 
-    private fun noteFailed(client: CoreApi, generation: Int, error: Exception) {
+    /** [notebook] and [revision] name the drawing a refused ask or decision was made against, for a 409. */
+    private suspend fun noteFailed(client: CoreApi, generation: Int, error: Exception, notebook: String? = null, revision: Long? = null) {
         if (error is CancellationException) throw error
         when (LabNotesPolicy.failure(error, revoked(error))) {
             LabNoteFailure.Revoke, LabNoteFailure.GrantLost, LabNoteFailure.Locked -> labRefused(client, error)
             LabNoteFailure.Gone -> if (notesCurrent(client, generation)) notesState.update { it.copy(loading = false, busy = false, notice = error.message ?: GONE) }
             // LNS2: a 409 means Core holds a newer drawing; re-judge the notes so the obsolete offer goes, not just a notice.
+            // Not every 409 is a moved drawing (a changed note, a used undo), so Core's own notebook revision decides. When Core is
+            // ahead, the refused revision is contradicted until reconciliation gives this phone a newer one, and the existing
+            // ink-conflict choices (reload, merge, save a copy) are offered. If Core can't be read, the revision is contradicted
+            // anyway (Accept and Undo withheld; Reject stays) without claiming Core is newer.
             LabNoteFailure.DrawingChanged -> {
-                val revision = notesRevision()
-                if (notesCurrent(client, generation)) notesState.update { it.copy(loading = false, busy = false, notice = error.message ?: DRAWING_MOVED, revision = revision) }
+                val core = if (notebook == null || revision == null) null else try { client.labNotebook(locked(), notebook).revision }
+                    catch (read: Exception) { if (read is CancellationException) throw read; null }
+                val ahead = core != null && revision != null && core > revision
+                if (notebook != null && revision != null && (ahead || core == null)) notesFence.contradict(notebook, revision)
+                notesFence.publish { current ->
+                    if (notesCurrent(client, generation)) notesState.update {
+                        it.copy(loading = false, busy = false, notice = if (ahead) CORE_NEWER else error.message ?: DRAWING_MOVED, revision = current)
+                    }
+                }
+                if (ahead) inkSyncNotice(synchronized(inkLock) { inkGeneration }, CORE_NEWER, conflict = true)
             }
             LabNoteFailure.Refused ->
                 if (notesCurrent(client, generation)) notesState.update { it.copy(loading = false, busy = false, notice = error.message ?: REFUSED) }
@@ -815,6 +830,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         const val NOT_SYNCED = "Wait until this notebook has synced with Core, then try again."
         const val GONE = "This notebook or note is no longer on Core."
         const val DRAWING_MOVED = "The drawing has changed since this note. You can still reject it."
+        const val CORE_NEWER = "Core has a newer version of this drawing. Reload it or merge to act on its notes."
         const val REFUSED = "Core refused that request."
         const val CLEANUP_FAILED = "Lab data couldn't be fully cleared from this phone. The Lab stays closed until it is; check access again to retry."
     }

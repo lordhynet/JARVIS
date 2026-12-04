@@ -111,6 +111,57 @@ class LabNotesTest {
         assertEquals("AI note, not verified", LabNotesPolicy.caption(accepted, 4))
     }
 
+    // LNS2 R3, trigger A: another device saved revision 2; this phone, still at 1, had an action refused. Revision 1 is contradicted:
+    // only Reject is offered, and a notes-only refresh (same local revision) doesn't bring Accept or Undo back. Reconciliation to
+    // revision 2 does. Another notebook is unaffected.
+    @Test
+    fun aRefusedRevisionStaysUnusableUntilReconciliation() {
+        var local: Pair<String, Long>? = "nb" to 1L
+        val fence = LabNotesFence { local }
+        val proposed = LabNoteDto(id = note, proposedAgainstRevision = 1, status = "Proposed")
+        val accepted = proposed.copy(status = "Accepted")
+        assertEquals(1L, fence.current())
+        fence.contradict("nb", 1)
+        repeat(2) {                                                                      // a refresh publishes again: still unusable
+            val now = fence.publish { it }
+            assertEquals(LabNotesPolicy.NO_REVISION, now)
+            assertEquals(listOf(LabNoteDecision.Reject), LabNotesPolicy.decisionsFor(proposed, now))
+            assertEquals(listOf(LabNoteDecision.Reject), LabNotesPolicy.decisionsFor(accepted, now))
+            assertTrue(LabNotesPolicy.moved(proposed, now)); assertFalse(LabNotesPolicy.moved(accepted, now))   // accepted stays accepted
+        }
+        local = "other" to 1L; assertEquals(1L, fence.current())                       // another notebook
+        local = "nb" to 2L                                                               // reload or merge, then sync
+        assertEquals(2L, fence.current())
+        val current = proposed.copy(proposedAgainstRevision = 2)
+        assertEquals(listOf(LabNoteDecision.Accept, LabNoteDecision.Reject), LabNotesPolicy.decisionsFor(current, fence.current()))
+        assertEquals(listOf(LabNoteDecision.Reject, LabNoteDecision.Undo), LabNotesPolicy.decisionsFor(current.copy(status = "Accepted"), fence.current()))
+        fence.contradict("nb", 1); assertEquals(2L, fence.current())                    // an older refusal doesn't undo the reconciliation
+    }
+
+    // LNS2 R3, trigger B: a list or ask completion is publishing (it holds the fence) when an edit makes the drawing unsynced. The edit's
+    // own publication waits for it and comes last, and the completion never carries an earlier-read revision: the final state is
+    // NO_REVISION. Real threads, bounded waits.
+    @Test
+    fun anEditsInvalidationIsNeverOverwrittenByAnOlderCompletion() {
+        var local: Pair<String, Long>? = "nb" to 1L
+        val fence = LabNotesFence { local }
+        val published = java.util.concurrent.atomic.AtomicLong(42)
+        val inside = java.util.concurrent.CountDownLatch(1); val release = java.util.concurrent.CountDownLatch(1)
+        val completion = Thread { fence.publish { r -> inside.countDown(); release.await(5, java.util.concurrent.TimeUnit.SECONDS); published.set(r) } }
+        completion.start()
+        assertTrue(inside.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        local = null                                                                     // the edit has run: unsynced
+        val edit = Thread { fence.publish { r -> published.set(r) } }
+        edit.start()
+        edit.join(300); assertTrue(edit.isAlive)                                         // the edit's publication waits its turn
+        release.countDown()
+        completion.join(5000); edit.join(5000)
+        assertFalse(completion.isAlive || edit.isAlive)
+        assertEquals(LabNotesPolicy.NO_REVISION, published.get())
+        // And a completion that starts after the edit reads the edit's state, not anything earlier.
+        assertEquals(LabNotesPolicy.NO_REVISION, fence.publish { it })
+    }
+
     // LNS1: an older request completing after the notes were closed and reopened releases only its own ID; the newer request under the
     // same key keeps its ID, so its retry replays. The same holds for decision operations.
     @Test

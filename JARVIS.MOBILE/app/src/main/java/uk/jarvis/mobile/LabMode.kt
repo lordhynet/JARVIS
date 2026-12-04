@@ -50,7 +50,7 @@ fun LabPanel(status: LabStatus?, voiceActive: Boolean, retry: () -> Unit, ink: I
                 Text("Offline: Core can't be reached. Your strokes are saved on this phone and will sync when Core is back.",
                     color = JarvisColors.Amber, fontSize = 13.sp)
             InkCanvas(ink.strokes, onStroke, onUndo, onClear, ink.notice, ink.readOnly, newNotebook,
-                if (status == LabStatus.Offline) "Not synced: offline." else ink.sync, ink.conflict, resolve, onErase, notes.notes)
+                if (status == LabStatus.Offline) "Not synced: offline." else ink.sync, ink.conflict, resolve, onErase, notes.notes, notes.revision)
             // AI notes need Core: they aren't offered offline.
             if (status == LabStatus.Granted && !ink.readOnly)
                 LabNotesSection(notes, ink.strokes, loadNotes, startSelecting, cancelSelecting, selectBox, askNotes, decideNote)

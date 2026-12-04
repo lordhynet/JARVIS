@@ -52,6 +52,34 @@ internal class LabPendingIds {
     @Synchronized fun clear() = ids.clear()
 }
 
+/**
+ * LNS2: the one place the drawing revision that notes are judged against is decided and published.
+ *
+ * [local] reads, at that moment, the open notebook and the revision Core confirmed for exactly the drawing on screen, or null while
+ * the drawing has unsynced changes. The revision is never captured early and carried to a later write: [publish] reads it and runs
+ * the write under one lock, so whichever publication comes last reflects the latest edit, sync or refusal.
+ *
+ * When Core refuses a note action because its drawing moved on (409), that revision is [contradict]ed for that notebook: the phone's
+ * own last-synced number is no longer treated as current, so Accept and Undo are not offered again (a notes-only refresh can't restore
+ * them) until the existing reconciliation (reload or merge, then sync) gives this phone a newer revision.
+ */
+internal class LabNotesFence(private val local: () -> Pair<String, Long>?) {
+    private var contradicted: Pair<String, Long>? = null
+
+    @Synchronized fun contradict(notebook: String, revision: Long) {
+        val previous = contradicted?.takeIf { it.first == notebook }?.second ?: Long.MIN_VALUE
+        contradicted = notebook to maxOf(previous, revision)
+    }
+
+    @Synchronized fun current(): Long {
+        val (notebook, revision) = local() ?: return LabNotesPolicy.NO_REVISION
+        val refused = contradicted?.takeIf { it.first == notebook }?.second
+        return if (refused != null && revision <= refused) LabNotesPolicy.NO_REVISION else revision
+    }
+
+    @Synchronized fun <T> publish(write: (Long) -> T): T = write(current())
+}
+
 internal object LabNotesPolicy {
     /** The notes' view of the drawing when it isn't exactly Core's copy (unsynced edits, a sync in flight): no Accept or Undo. */
     const val NO_REVISION = -1L
