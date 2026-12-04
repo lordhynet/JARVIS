@@ -15,7 +15,7 @@ object InkSync {
     private val gson = Gson()
 
     data class SnapStroke(val id: String = "", val layer: Int = 0, val w: Float = 0f, val c: Int = 0, val p: List<List<Float>> = emptyList())
-    data class Snapshot(val v: Int = 1, val strokes: List<SnapStroke> = emptyList(), val removed: List<String> = emptyList())
+    data class Snapshot(val v: Int = CoreLabProtocol.CANVAS_VERSION, val strokes: List<SnapStroke> = emptyList(), val removed: List<String> = emptyList())
 
     fun snapshot(document: InkDocument): Snapshot = Snapshot(
         strokes = document.visible.map { s -> SnapStroke(s.id, s.layer.code, s.widthDp, s.argb, s.points.map { listOf(it.x, it.y, it.pressure, it.millis.toFloat()) }) },
@@ -49,7 +49,7 @@ object InkSync {
         val obj = root.asJsonObject
         if (obj.size() == 0) return Snapshot()
         val version = obj.get("v")
-        require(version != null && version.isJsonPrimitive && version.asJsonPrimitive.isNumber && version.asString == "1") { unknown }
+        require(version != null && version.isJsonPrimitive && version.asJsonPrimitive.isNumber && version.asString == CoreLabProtocol.CANVAS_VERSION.toString()) { unknown }
         // SYNC6-R3: the JSON structure is checked directly, before any Kotlin object exists, so a null or non-numeric value can't
         // reach a non-null field (and its unboxing) at all.
         require(wellFormed(obj)) { unknown }
