@@ -111,6 +111,15 @@ class CoreApi(rawUrl: String, private val token: String, certificateSha256: Stri
         gson.fromJson(exchange(LabRoutes.sourceChallenge(key), body, "POST", LabRoutes.lockReport(keyguardLocked)), LabSourceChallengeDto::class.java)
     suspend fun labSourceAction(keyguardLocked: Boolean, key: String, body: LabSourceActionBody): LabSourceDto =
         gson.fromJson(exchange(LabRoutes.sourceActions(key), body, "POST", LabRoutes.lockReport(keyguardLocked)), LabSourceDto::class.java)
+    // ADR 0050: a notebook's AI notes, a question about part of it (the body carries a PNG of the selection, never logged), and a
+    // decision on a note.
+    suspend fun labNotes(keyguardLocked: Boolean, id: String): List<LabNoteDto> =
+        gson.fromJson(exchange(LabRoutes.notes(id), null, "GET", LabRoutes.lockReport(keyguardLocked)),
+            TypeToken.getParameterized(List::class.java, LabNoteDto::class.java).type)
+    suspend fun labAsk(keyguardLocked: Boolean, id: String, body: LabAskBody): LabAskResultDto =
+        gson.fromJson(exchange(LabRoutes.ask(id), body, "POST", LabRoutes.lockReport(keyguardLocked)), LabAskResultDto::class.java)
+    suspend fun labDecide(keyguardLocked: Boolean, id: String, noteId: String, body: LabNoteDecisionBody): LabNoteDecisionResultDto =
+        gson.fromJson(exchange(LabRoutes.decision(id, noteId), body, "POST", LabRoutes.lockReport(keyguardLocked)), LabNoteDecisionResultDto::class.java)
     suspend fun labSaveCanvas(keyguardLocked: Boolean, id: String, body: LabSaveBody): LabMutationDto =
         gson.fromJson(exchange(LabRoutes.canvas(id), body, "PUT", LabRoutes.lockReport(keyguardLocked)), LabMutationDto::class.java)
 }

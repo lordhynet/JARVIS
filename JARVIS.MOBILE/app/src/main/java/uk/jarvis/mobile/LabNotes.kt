@@ -39,7 +39,149 @@ data class InkBox(val left: Float, val top: Float, val right: Float, val bottom:
     }
 }
 
+/**
+ * LNS1: request and operation IDs kept until Core answers, one per key. A completion releases only the exact ID it was sent with, so
+ * an older request finishing after the notes were closed and reopened can never remove a newer request's ID under the same key, and
+ * that newer request's retry still replays instead of asking again.
+ */
+internal class LabPendingIds {
+    private val ids = HashMap<String, String>()
+    @Synchronized fun claim(key: String): String = ids.getOrPut(key) { java.util.UUID.randomUUID().toString() }
+    @Synchronized fun release(key: String, id: String) { if (ids[key] == id) ids.remove(key) }
+    @Synchronized fun held(key: String): String? = ids[key]
+    @Synchronized fun clear() = ids.clear()
+}
+
+/**
+ * LNS2: the one place the drawing revision that notes are judged against is decided and published.
+ *
+ * [local] reads, at that moment, the open notebook and the revision Core confirmed for exactly the drawing on screen, or null while
+ * the drawing has unsynced changes. The revision is never captured early and carried to a later write: [publish] reads it and runs
+ * the write under one lock, so whichever publication comes last reflects the latest edit, sync or refusal.
+ *
+ * When Core refuses a note action because its drawing moved on (409), that revision is [contradict]ed for that notebook: the phone's
+ * own last-synced number is no longer treated as current, so Accept and Undo are not offered again (a notes-only refresh can't restore
+ * them) until the existing reconciliation (reload or merge, then sync) gives this phone a newer revision.
+ */
+internal class LabNotesFence(private val local: () -> Pair<String, Long>?) {
+    private var contradicted: Pair<String, Long>? = null
+
+    @Synchronized fun contradict(notebook: String, revision: Long) {
+        val previous = contradicted?.takeIf { it.first == notebook }?.second ?: Long.MIN_VALUE
+        contradicted = notebook to maxOf(previous, revision)
+    }
+
+    @Synchronized fun current(): Long {
+        val (notebook, revision) = local() ?: return LabNotesPolicy.NO_REVISION
+        val refused = contradicted?.takeIf { it.first == notebook }?.second
+        return if (refused != null && revision <= refused) LabNotesPolicy.NO_REVISION else revision
+    }
+
+    @Synchronized fun <T> publish(write: (Long) -> T): T = write(current())
+}
+
+/**
+ * LNS6: the notes on screen belong to one notebook. [generation] fences every notes request (a result whose generation has moved on is
+ * dropped) and the pending request and operation IDs belong to it too. [follow] is told the open notebook whenever the notes are used
+ * and after any change of notebook (a copy saved as a new notebook, a fresh start after damage): a different notebook retires
+ * everything from the previous one. A failed switch leaves the same notebook open, so nothing is retired. [retire] is the Lab closing.
+ * Callers hold the Lab's lifecycle lock (the ViewModel's inkLock).
+ */
+internal class LabNotesSession {
+    var generation = 0; private set
+    var notebook: String? = null; private set
+    val asks = LabPendingIds()
+    val decisions = LabPendingIds()
+
+    fun retire() { generation++; notebook = null; asks.clear(); decisions.clear() }
+
+    /** A notes request admitted for the open notebook: the generation to tag it with, and whether the view had to be cleared. */
+    data class Admission(val generation: Int, val cleared: Boolean)
+
+    /**
+     * Admits a list, ask or decision captured for [captured] only if that is still [open], the notebook actually open, read under the
+     * lifecycle lock. An obsolete capture (taken before a copy or fresh start switched notebook) is refused and changes nothing: it
+     * never decides which notebook is followed, never retires the newer notebook's context and never gets a generation.
+     */
+    fun admit(captured: String, open: String?): Admission? {
+        if (open == null || captured != open) return null
+        val cleared = follow(open)
+        return Admission(generation, cleared)
+    }
+
+    /**
+     * Returns true when [open] is a different notebook, so the notes view must be cleared. Only for the notebook actually open, read
+     * under the lifecycle lock (a committed switch, or [admit] after its check); never for an identity captured earlier.
+     */
+    fun follow(open: String?): Boolean {
+        if (notebook == open) return false
+        val switched = notebook != null
+        if (switched) retire()
+        notebook = open
+        return switched
+    }
+}
+
+/**
+ * What follows a 409 on an ask or decision (ADR 0050, LNS2 to LNS5). Not every 409 is a moved drawing, so Core's own notebook
+ * revision is read. The calls are injected so the real transitions can be tested:
+ *
+ * - LNS4: the read can itself fail with a known loss of authority (401 or a privacy change, grant loss, the device locked). That goes
+ *   straight to the Lab's existing handler ([authority], which ignores a client that has been replaced) and nothing else happens.
+ *   Cancellation propagates. Any other failure leaves Core's revision unknown.
+ * - LNS5: every effect (contradiction, the notes' revision and notice, the ink-conflict prompt) is applied only while [stillCurrent]
+ *   says the action's own client, notes and ink generations and notebook are still the open ones. The check and all the effects run
+ *   holding [lifecycle], the lock under which the Lab is closed, reopened or replaced (the ViewModel's inkLock), inside the fence
+ *   (order: fence, then lifecycle). So a retirement either commits before the check (and nothing happens) or waits until the effects
+ *   are done; an answer that arrives after a close, reopen, reload or switch changes nothing.
+ */
+internal class LabNoteRecovery(
+    private val fence: LabNotesFence,
+    private val read: suspend (notebook: String) -> Long,
+    private val classify: (Exception) -> LabNoteFailure,
+    private val authority: (Exception) -> Unit,
+    private val stillCurrent: () -> Boolean,
+    private val present: (Outcome, revision: Long) -> Unit,
+    private val conflict: () -> Unit,
+    private val lifecycle: Any,
+) {
+    /** Ahead: Core holds a newer drawing. Unknown: Core couldn't be read. NotMoved: the 409 was about something else. */
+    enum class Outcome { Authority, Ahead, Unknown, NotMoved, Gone, Stale }
+
+    suspend fun afterRefusal(notebook: String, revision: Long): Outcome {
+        val core = try { read(notebook) } catch (error: Exception) {
+            if (error is kotlin.coroutines.cancellation.CancellationException) throw error
+            when (classify(error)) {
+                LabNoteFailure.Revoke, LabNoteFailure.GrantLost, LabNoteFailure.Locked -> { authority(error); return Outcome.Authority }
+                LabNoteFailure.Gone -> return commit(Outcome.Gone, notebook, revision)
+                else -> null
+            }
+        }
+        return commit(when { core == null -> Outcome.Unknown; core > revision -> Outcome.Ahead; else -> Outcome.NotMoved }, notebook, revision)
+    }
+
+    private fun commit(outcome: Outcome, notebook: String, revision: Long): Outcome = synchronized(fence) { synchronized(lifecycle) {
+        if (!stillCurrent()) return Outcome.Stale
+        // A revision Core is ahead of, or one that couldn't be confirmed, is withheld until reconciliation (Reject stays).
+        if (outcome == Outcome.Ahead || outcome == Outcome.Unknown) fence.contradict(notebook, revision)
+        fence.publish { current -> present(outcome, current) }
+        if (outcome == Outcome.Ahead) conflict()
+        outcome
+    } }
+}
+
 internal object LabNotesPolicy {
+    /** The notes' view of the drawing when it isn't exactly Core's copy (unsynced edits, a sync in flight): no Accept or Undo. */
+    const val NO_REVISION = -1L
+
+    /** Whether the open notebook is exactly Core's copy: created there, nothing unsynced, not deleted. Only then is a question asked. */
+    fun askReady(sync: InkSyncState, ops: Int): Boolean =
+        sync.incarnation != null && !sync.deletedOnCore && sync.pendingOperation == null && !InkSyncPolicy.needsSync(sync, ops)
+
+    /** What identifies one question for keeping its request ID: the notebook, the revision, the sorted selection and the question. */
+    fun askKey(notebookId: String, revision: Long, strokes: List<String>, question: String): String =
+        listOf(notebookId, revision.toString(), strokes.sorted().joinToString(","), question.trim()).joinToString("\n")
+
     const val MAX_SELECTED = 500
     const val MAX_QUESTION = 500
     const val MAX_IMAGE_SIDE = 1_024
@@ -99,8 +241,16 @@ internal object LabNotesPolicy {
         }
     }
 
-    /** The text shown with a note: its label, and why it's greyed when the drawing has moved on. */
-    fun caption(note: LabNoteDto): String = if (note.status == "Stale") "$LABEL · $STALE" else LABEL
+    /**
+     * The text shown with a note: its label, and why it's greyed when the drawing has moved on. LNS2: a proposed note is shown as
+     * moved on as soon as the current drawing isn't the one it was written against, before Core's own Stale reaches the list.
+     */
+    fun caption(note: LabNoteDto, currentRevision: Long = note.proposedAgainstRevision): String =
+        if (moved(note, currentRevision)) "$LABEL · $STALE" else LABEL
+
+    /** Whether a note is shown greyed: Core marked it Stale, or it is proposed against a drawing that has since changed. */
+    fun moved(note: LabNoteDto, currentRevision: Long): Boolean =
+        note.status == "Stale" || note.status == "Proposed" && note.proposedAgainstRevision != currentRevision
 
     /** What a failed ask or decision means. Losses of authority go through the Lab's own paths, as for every other Lab request. */
     fun failure(error: Exception, revoked: Boolean): LabNoteFailure = when {
