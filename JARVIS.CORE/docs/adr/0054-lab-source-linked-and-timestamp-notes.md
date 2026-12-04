@@ -1,6 +1,6 @@
 # ADR 0054: Source-linked and timestamp notes
 
-Status: **proposed, revision 2** (Engineering Lab Phase 3, V12-10). R2 answers design review E54-1 (current display permission) and E54-2 (bounds). Not built. Each implementation slice needs its own exact-source review.
+Status: **proposed, revision 3** (Engineering Lab Phase 3, V12-10). R2 answers design review E54-1 (current display permission) and E54-2 (bounds); R3 makes links plain page URLs with no quoted text. Not built. Each implementation slice needs its own exact-source review.
 
 ## Context
 - **The owner asked on 4 December 2026 to build every remaining area.**
@@ -27,7 +27,7 @@ A `LabSourceNote` has:
 - **The owner's own text is always shown.** It's theirs, and it never depends on the source.
 - **Anything taken from or pointing at the source is shown only when the source's current policy allows it.** This is `SourceRegistryPolicy.Permitted(entry)`, read in the same canonical read as the notes, for the owner and the granted phone alike, through the existing actor, grant, unlocked and epoch checks. Holding the stored text, or matching its hash, proves identity, not permission.
   - **A document excerpt** needs `Excerpt` to be currently permitted (`StoreFull` is never taken as `Excerpt`), the stored version's text to be present, and its `ContentHash` to equal the note's anchor hash.
-  - **An anchor link** (the page with `#:~:text=`, or a video with `t=`) needs `Link` to be currently permitted. An **excluded** source has no operations, so it has no link either. A paused, proposed or never-fetch source is link-only.
+  - **A link** is the source **page URL only**, plain, with no text fragment, or for a video its URL with a numeric `t=` timestamp. It needs `Link` to be currently permitted. An **excluded** source has no operations, so it has no link either. A paused, proposed or never-fetch source is link-only. **No source text is ever placed in a URL** (a `#:~:text=` fragment would carry a quote, which `Link` alone doesn't allow). The document anchor's range and hash stay as non-text metadata for navigation inside the app, and quoted text-fragment links are deferred to a later decision under the `Excerpt` rule and its bounds (R3, review E54-1).
 - **When something is withheld, the note says why,** with one fixed reason. It never claims more than is true:
   - `excerpt-not-permitted`: "This source doesn't currently allow excerpts." The text may still be stored.
   - `source-text-gone`: "The source text for this place is no longer stored." The text was purged.
@@ -70,6 +70,7 @@ A `LabSourceNote` has:
 3. **Phone:** the read list and the video note form.
 
 ## Required tests (fixtures; no fetch, no paid call)
+- **No quote in a URL (R3):** with a note on a distinctive sentinel quote, then the source paused or its `Excerpt` removed (link and stored text kept), no owner or phone read, create or replay response contains the sentinel in any field, URL or fragment; the owner's text and the plain page link remain. Under full permission, the link is still the plain page URL. Under exclusion there is no link.
 - **Permission (E54-1):** with notes created while the source is approved, then the source paused, its excerpt permission narrowed, its terms changed, marked never-fetch, or excluded:
   - owner and granted-phone reads keep the owner's text;
   - no excerpt is shown without the current `Excerpt` permission, and no link without `Link` (excluded);
