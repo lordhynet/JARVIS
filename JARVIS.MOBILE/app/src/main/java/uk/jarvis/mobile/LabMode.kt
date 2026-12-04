@@ -39,7 +39,9 @@ fun ModeSwitch(mode: AppMode, onChange: (AppMode) -> Unit) {
 fun LabPanel(status: LabStatus?, voiceActive: Boolean, retry: () -> Unit, ink: InkView = InkView(), openInk: () -> Unit = {}, newNotebook: () -> Unit = {},
              onStroke: (InkStroke) -> Unit = {}, onUndo: () -> Unit = {}, onClear: () -> Unit = {}, resolve: (InkConflictChoice) -> Unit = {}, onErase: (Set<String>) -> Unit = {},
              sources: LabSourcesView = LabSourcesView(), loadSources: () -> Unit = {}, askSource: (LabSourceDto, LabSourceAction) -> Unit = { _, _ -> },
-             cancelSource: () -> Unit = {}, confirmSource: (String) -> Unit = {}, showSourceVersions: (LabSourceDto) -> Unit = {}) {
+             cancelSource: () -> Unit = {}, confirmSource: (String) -> Unit = {}, showSourceVersions: (LabSourceDto) -> Unit = {},
+             notes: LabNotesView = LabNotesView(), loadNotes: () -> Unit = {}, startSelecting: () -> Unit = {}, cancelSelecting: () -> Unit = {},
+             selectBox: (InkBox) -> Unit = {}, askNotes: (String) -> Unit = {}, decideNote: (LabNoteDto, LabNoteDecision) -> Unit = { _, _ -> }) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Engineering Lab", color = JarvisColors.Text, fontSize = 22.sp)
         if (LabModePolicy.usable(status)) {
@@ -48,7 +50,10 @@ fun LabPanel(status: LabStatus?, voiceActive: Boolean, retry: () -> Unit, ink: I
                 Text("Offline: Core can't be reached. Your strokes are saved on this phone and will sync when Core is back.",
                     color = JarvisColors.Amber, fontSize = 13.sp)
             InkCanvas(ink.strokes, onStroke, onUndo, onClear, ink.notice, ink.readOnly, newNotebook,
-                if (status == LabStatus.Offline) "Not synced: offline." else ink.sync, ink.conflict, resolve, onErase)
+                if (status == LabStatus.Offline) "Not synced: offline." else ink.sync, ink.conflict, resolve, onErase, notes.notes, notes.revision)
+            // AI notes need Core: they aren't offered offline.
+            if (status == LabStatus.Granted && !ink.readOnly)
+                LabNotesSection(notes, ink.strokes, loadNotes, startSelecting, cancelSelecting, selectBox, askNotes, decideNote)
             // The source registry needs Core: it isn't offered offline.
             if (status == LabStatus.Granted) LabSourcesSection(sources, loadSources, askSource, cancelSource, confirmSource, showSourceVersions)
         } else {

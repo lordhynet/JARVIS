@@ -53,7 +53,7 @@ class StrokeBuilder(private val widthDp: Float, private val argb: Int) {
 @Composable
 fun InkCanvas(strokes: List<InkStroke>, onStroke: (InkStroke) -> Unit, onUndo: () -> Unit, onClear: () -> Unit, notice: String?,
              readOnly: Boolean = false, onNewNotebook: () -> Unit = {}, sync: String? = null, conflict: Boolean = false,
-             onResolve: (InkConflictChoice) -> Unit = {}, onErase: (Set<String>) -> Unit = {}) {
+             onResolve: (InkConflictChoice) -> Unit = {}, onErase: (Set<String>) -> Unit = {}, notes: List<LabNoteDto> = emptyList(), notesRevision: Long = LabNotesPolicy.NO_REVISION) {
     val currentStrokes = androidx.compose.runtime.rememberUpdatedState(strokes)
     val density = LocalDensity.current.density
     val live = remember { mutableStateListOf<InkPoint>() }
@@ -96,6 +96,12 @@ fun InkCanvas(strokes: List<InkStroke>, onStroke: (InkStroke) -> Unit, onUndo: (
         ) {
             for (stroke in strokes) drawInk(stroke.points, Color(stroke.argb), stroke.widthDp, density)
             if (live.isNotEmpty()) drawInk(live, ink, 3f, density)
+            // ADR 0050: AI notes are drawn over the ink as their own layer: a box where each note sits. Never part of the strokes.
+            for (note in notes) note.anchor?.let { a ->
+                // LNS2: greyed exactly when the notes panel greys it, for local and Core-reported staleness alike.
+                drawRect(if (LabNotesPolicy.moved(note, notesRevision)) JarvisColors.Muted else JarvisColors.Amber, Offset(a.x * density, a.y * density),
+                    androidx.compose.ui.geometry.Size(a.width * density, a.height * density), style = Stroke(2f))
+            }
         }
         if (notice != null) Text(notice, color = JarvisColors.Amber, fontSize = 13.sp)
         Text(sync ?: "Saved on this phone. It syncs with Core while Lab access is on.", color = if (conflict) JarvisColors.Amber else JarvisColors.Muted, fontSize = 13.sp)
@@ -108,7 +114,7 @@ fun InkCanvas(strokes: List<InkStroke>, onStroke: (InkStroke) -> Unit, onUndo: (
     }
 }
 
-private fun DrawScope.drawInk(points: List<InkPoint>, color: Color, widthDp: Float, density: Float) {
+internal fun DrawScope.drawInk(points: List<InkPoint>, color: Color, widthDp: Float, density: Float) {
     if (points.isEmpty()) return
     if (points.size == 1) { drawCircle(color, widthDp * density / 2, Offset(points[0].x * density, points[0].y * density)); return }
     val path = Path().apply {
