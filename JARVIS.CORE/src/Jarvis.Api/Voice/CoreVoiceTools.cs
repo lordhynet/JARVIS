@@ -378,7 +378,9 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
                             result = LanguagePracticeToolResults.Answered(after!, saved, 1200); break;
                         }
                         var question = QuestionBank.Get(saved.QuestionId);
-                        result = new { AnswerId = saved.Id, CapturedAnswer = Clip(saved.Answers.LastOrDefault()?.Text ?? "", 1200), Reference = Clip(question.Reference, 1200),
+                        // ADR 0052: a question version open in an exam keeps its reference withheld on this path too.
+                        var forgeWithheld = Jarvis.Orchestrator.Training.ExamPolicy.IsWithheld(await runtime.ReadExamWithheldAsync(ct), question.Id, question.Version);
+                        result = new { AnswerId = saved.Id, CapturedAnswer = Clip(saved.Answers.LastOrDefault()?.Text ?? "", 1200), Reference = forgeWithheld ? "" : Clip(question.Reference, 1200),
                             question.SourceUrl, assessment = "Authored reference only. No calibrated AI or acoustic score has been assigned." }; break;
                     }
                     var answer = await practice.AnswerAsync(sessionId, source, ct,

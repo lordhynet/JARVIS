@@ -81,8 +81,10 @@ public sealed class TrainingService(IRuntimeStore store, ISessionReader sessions
             sequence, 1, request.Skipped, now, request.Skipped ? [] : [new(1, text, "text_only", now)], [], DrillId: request.DrillId, StepIndex: request.StepIndex);
         state.TrainingAttempts.Add(attempt.Id, attempt);
         state.TrainingOperations.Add(request.RequestId, new("submit", attempt.Id, fingerprint));
-        if (drill is not null) state.TrainingDrills[drill.Id] = drill with { Revision = drill.Revision + 1,
-            AttemptIds = [..drill.AttemptIds, attempt.Id], Status = drill.AttemptIds.Count + 1 == drill.Steps.Count ? "Completed" : "Active" };
+        // ADR 0052: saving (or skipping) an exam step closes it, so its reference can be shown.
+        if (drill is not null) state.TrainingDrills[drill.Id] = ExamPolicy.Close(drill with { Revision = drill.Revision + 1,
+            AttemptIds = [..drill.AttemptIds, attempt.Id], Status = drill.AttemptIds.Count + 1 == drill.Steps.Count ? "Completed" : "Active" },
+            [request.StepIndex!.Value]);
         return attempt;
     }
     public Task<TrainingAttempt> AssessAsync(Guid id, SelfAssessmentRequest request, CancellationToken ct)
