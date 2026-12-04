@@ -39,6 +39,12 @@ public static class LabEndpoints
         { RequireEpoch(context); return notebooks.SaveCanvasAsync(Actor(context), id, request, ct); });
         group.MapPost("/notebooks/{id:guid}/delete", (Guid id, DeleteLabNotebookRequest request, HttpContext context, LabNotebookService notebooks, CancellationToken ct) =>
         { RequireEpoch(context); return notebooks.DeleteAsync(Actor(context), id, request, ct); });
+        // ADR 0050 §3: a notebook's AI notes, and the owner's accept, reject or undo on one.
+        group.MapGet("/notebooks/{id:guid}/notes", (Guid id, HttpContext context, LabNoteService notes, CancellationToken ct) =>
+            notes.ListAsync(Actor(context), id, ct));
+        group.MapPost("/notebooks/{id:guid}/notes/{noteId:guid}/decision", (Guid id, Guid noteId, LabNoteDecisionRequest request, HttpContext context,
+            LabNoteService notes, CancellationToken ct) =>
+        { RequireEpoch(context); return notes.DecideAsync(Actor(context), id, noteId, request.OperationId, request.Decision, request.ExpectedRevision, ct); });
 
         // The source registry's owner controls (ADR 0045): the owner's authenticated session only. A Lab device grant is not owner
         // authority, and phone controls wait for their own step-up design. Changes carry the data epoch like notebook changes.
@@ -170,6 +176,7 @@ public static class LabEndpoints
 
     /// <summary>The owner accepts (true) or rejects (false) a lesson, against the revision last seen.</summary>
     public sealed record ReviewLabLessonRequest(int ExpectedRevision, bool Accept);
+    public sealed record LabNoteDecisionRequest(Guid OperationId, LabOverlayDecision Decision, int ExpectedRevision);
     public sealed record PublishLabLessonRequest(Guid RequestId, int ExpectedRevision);
     public sealed record RetireLabLessonRequest(int ExpectedRevision);
 
