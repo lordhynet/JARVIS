@@ -56,12 +56,22 @@ internal object LabNotesPolicy {
             .take(MAX_SELECTED)
     }
 
-    /** The tightest box around the selected strokes, where the note is anchored, or null for nothing selected. */
+    /**
+     * The box the selected ink covers, where the note is anchored, or null for nothing selected. It includes the pen's width
+     * around every point, so a dot or a straight horizontal or vertical line still has a positive width and height, as Core
+     * requires of an anchor (LNPM1).
+     */
     fun bounds(strokes: List<InkStroke>): InkBox? {
-        val points = strokes.flatMap { it.points }
-        if (points.isEmpty()) return null
-        return InkBox(points.minOf { it.x }, points.minOf { it.y }, points.maxOf { it.x }, points.maxOf { it.y })
+        val inked = strokes.filter { it.points.isNotEmpty() }
+        if (inked.isEmpty()) return null
+        fun reach(s: InkStroke) = maxOf(MIN_HALF_WIDTH, s.widthDp / 2f).takeIf { it.isFinite() } ?: MIN_HALF_WIDTH
+        return InkBox(
+            inked.minOf { s -> s.points.minOf { it.x } - reach(s) }, inked.minOf { s -> s.points.minOf { it.y } - reach(s) },
+            inked.maxOf { s -> s.points.maxOf { it.x } + reach(s) }, inked.maxOf { s -> s.points.maxOf { it.y } + reach(s) })
     }
+
+    /** The least ink drawn around a point, so even a hairline stroke covers a box. */
+    const val MIN_HALF_WIDTH = 0.5f
 
     /**
      * The scale that fits the selection into a PNG of at most [MAX_IMAGE_SIDE] on its longer side, never enlarging it, and the
