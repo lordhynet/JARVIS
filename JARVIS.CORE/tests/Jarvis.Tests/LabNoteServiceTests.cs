@@ -64,6 +64,9 @@ public sealed class LabNoteServiceTests
         await w.Add(proposed, 1); await w.Add(accepted, 1);
         await w.Decide(accepted, LabOverlayDecision.Accept, 1);
         await w.Notebooks.SaveCanvasAsync(Owner, w.Notebook, new(Guid.NewGuid(), w.Incarnation, 1, "{\"v\":1,\"strokes\":[],\"removed\":[]}"));
+        // The save itself marked it, before anything listed notes.
+        var stored = await w.Store.ExecuteAsync(async x => (await x.ReadLabOverlayAsync(LabNotebookService.OwnerScope, proposed))!);
+        Assert.Equal((LabOverlayStatus.Stale, 2), (stored.Status, stored.Revision));
         var notes = (await w.Notes.ListAsync(Owner, w.Notebook)).ToDictionary(x => x.Id);
         Assert.Equal((LabOverlayStatus.Stale, 2), (notes[proposed].Status, notes[proposed].Revision));   // marked by the save, once
         Assert.Equal(LabOverlayStatus.Accepted, notes[accepted].Status);                                 // an accepted note stays
@@ -73,6 +76,17 @@ public sealed class LabNoteServiceTests
         // A stale note can still be rejected, which deletes it.
         Assert.Null((await w.Decide(proposed, LabOverlayDecision.Reject, 2)).Note);
         Assert.DoesNotContain(await w.Notes.ListAsync(Owner, w.Notebook), x => x.Id == proposed);
+    }
+
+    // The decision itself re-checks the revision, not only the stale mark: a note still marked proposed against an older revision
+    // (nothing has listed or saved since) can't be accepted.
+    [Fact]
+    public async Task A_proposed_note_against_an_older_revision_cant_be_accepted_even_before_it_is_marked_stale()
+    {
+        using var w = await Build(); var note = Guid.NewGuid();
+        await w.Add(note, 0);                                                                      // the notebook is at revision 1
+        Assert.Equal((409, "Your drawing changed since this note was written, so it can't be accepted."),
+            await Refusal(() => w.Decide(note, LabOverlayDecision.Accept, 1)));
     }
 
     [Fact]
