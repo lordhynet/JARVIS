@@ -31,4 +31,5 @@ public static class ReasoningImages
 
     /// <summary>The image's SHA-256 as lower-case hex: what a task's fingerprint carries instead of its bytes (ADR 0051 §1).</summary>
     public static string Sha256(ReasoningImage image) => Convert.ToHexString(SHA256.HashData(image.Data)).ToLowerInvariant();
+
 }
