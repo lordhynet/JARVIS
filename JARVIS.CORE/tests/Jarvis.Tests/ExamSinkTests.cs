@@ -1,3 +1,5 @@
+using System.Net;
+using System.Text;
 using System.Text.Json;
 using Jarvis.Api.Integrations;
 using Jarvis.Contracts;
@@ -61,5 +63,52 @@ public sealed class ExamSinkTests
         Assert.Equal(409, error.StatusCode);
         Assert.Equal(0, calls);
         Assert.Empty(await services.GetRequiredService<IRuntimeStore>().ReadAsync(s => s.UsageReservations.Values.ToList()));
+    }
+
+    private const string Sentinel = "SENTINEL-REFERENCE-HINT";
+    private static HttpResponseMessage Feedback(string evidence) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(JsonSerializer.Serialize(new
+        {
+            status = "completed", usage = new { input_tokens = 100, output_tokens = 100 },
+            output = new[] { new { content = new[] { new { type = "output_text", text = JsonSerializer.Serialize(new
+            {
+                summary = "Make the result concrete.", followUps = new[] { "What evidence supports the outcome?" },
+                scores = new[] { new { dimension = "TechnicalAccuracy", value = 4, evidence, rationale = Sentinel + ": the reference says to check the invariant." } }
+            }) } } } }
+        }), Encoding.UTF8, "application/json")
+    };
+
+    // Review R2 of E201-1: stored AI feedback made before the exam is not replayed while the question is open in an exam. The same
+    // valid request is refused with no new call or reservation; after the exam closes it replays the stored feedback, still with no call.
+    [Fact]
+    public async Task A_replay_of_earlier_ai_feedback_waits_while_the_question_is_open_in_an_exam()
+    {
+        var calls = 0; const string text = "I would check the invariant before committing.";
+        using var host = new ProviderFactory(_ => { calls++; return Task.FromResult(Feedback("I would check the invariant")); });
+        var services = host.Services; var drills = services.GetRequiredService<TrainingDrillService>(); var training = services.GetRequiredService<TrainingService>();
+        var coach = services.GetRequiredService<AiCoach>(); var store = services.GetRequiredService<IRuntimeStore>();
+        var q = QuestionBank.All.First(x => DrillCatalog.Supports(TrainingMode.RapidDrill, x));
+        var ordinary = await drills.StartAsync(new(Guid.NewGuid(), await Session(services), TrainingMode.RapidDrill, q.Id), default);
+        var step = ordinary.Drill.Steps[0];
+        var answer = await training.SubmitAsync(new(Guid.NewGuid(), ordinary.Drill.SessionId, step.QuestionId, step.QuestionVersion, TrainingMode.RapidDrill,
+            text, DrillId: ordinary.Drill.Id, StepIndex: 0), default);
+        var request = new AiAssessmentRequest(Guid.NewGuid(), answer.Revision, answer.TextRevision, true);
+        var assessed = await coach.TechnicalAsync(answer.Id, request, default);
+        Assert.Contains(Sentinel, JsonSerializer.Serialize(assessed));
+        Assert.Equal(1, calls);
+        var reservations = await store.ReadAsync(s => s.UsageReservations.Count);
+
+        var exam = await drills.StartAsync(new(Guid.NewGuid(), await Session(services), TrainingMode.RapidDrill, q.Id, Exam: true), default);
+        var refused = await Assert.ThrowsAsync<DomainException>(() => coach.TechnicalAsync(answer.Id, request, default));
+        Assert.Equal(409, refused.StatusCode);
+        Assert.DoesNotContain(Sentinel, refused.Message);
+        Assert.Equal((1, reservations), (calls, await store.ReadAsync(s => s.UsageReservations.Count)));
+
+        await drills.CancelAsync(exam.Drill.Id, exam.Drill.Revision, default);
+        var replayed = await coach.TechnicalAsync(answer.Id, request, default);
+        Assert.Equal(assessed.CanonicalAssessmentId, replayed.CanonicalAssessmentId);
+        Assert.Contains(Sentinel, JsonSerializer.Serialize(replayed));
+        Assert.Equal((1, reservations), (calls, await store.ReadAsync(s => s.UsageReservations.Count)));
     }
 }
