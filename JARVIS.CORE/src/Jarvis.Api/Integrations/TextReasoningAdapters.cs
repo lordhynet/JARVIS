@@ -22,9 +22,18 @@ public sealed class OpenAiResponsesAdapter(ManagedAi ai) : ITextReasoningAdapter
 {
     public string Provider => ProviderIds.OpenAi;
     public IReadOnlySet<TextCapability> Capabilities { get; } = Enum.GetValues<TextCapability>().ToFrozenSet();
+    // ADR 0051 §3: one image on the last user message, as input_text then input_image at the pinned "high" detail level.
+    public bool AcceptsImages => true;
+    public const string ImageDetail = "high";
     public async Task<AdapterTextResult> ExecuteAsync(TextReasoningTask task, ReviewedTextRates rates, CancellationToken ct)
     {
-        object input = task.Messages.Count == 1 && task.Messages[0].Role == ChatRoles.User ? task.Messages[0].Text :
+        var image = task.Images is { Count: > 0 } images ? images[0] : null;
+        object input = image is not null
+            ? task.Messages.Select((m, i) => i == task.Messages.Count - 1
+                ? (object)new { role = m.Role, content = new object[] { new { type = "input_text", text = m.Text },
+                    new { type = "input_image", image_url = ReasoningImages.Placeholder(task.OperationId), detail = ImageDetail } } }
+                : new { role = m.Role, content = m.Text }).ToArray()
+            : task.Messages.Count == 1 && task.Messages[0].Role == ChatRoles.User ? task.Messages[0].Text :
             task.Messages.Select(m => new { role = m.Role, content = m.Text }).ToArray();
         var model = rates.Route.Model; var max_output_tokens = rates.Route.OutputLimit; var instructions = task.Instructions;
         object payload = task.Capability switch {
@@ -33,7 +42,8 @@ public sealed class OpenAiResponsesAdapter(ManagedAi ai) : ITextReasoningAdapter
             TextCapability.JsonReasoning => new { model, store = false, max_output_tokens, instructions, input, text = new { format = new { type = "json_object" } } },
             _ => (object)new { model, store = false, max_output_tokens, instructions, input }
         };
-        var result = await ai.TextAsync(task.OperationId, task.ScopeId, task.Profile, payload, task.Lane, ct, rates, preReserved: true, cacheResult: !task.DoNotCacheResult);
+        var result = await ai.TextAsync(task.OperationId, task.ScopeId, task.Profile, payload, task.Lane, ct, rates, preReserved: true, cacheResult: !task.DoNotCacheResult,
+            image: image);
         var text = ManagedAi.Output(result); var citations = new List<GroundingCitation>();
         if (task.Capability == TextCapability.GroundedPublicSearch) {
             foreach (var item in result.GetProperty("output").EnumerateArray()) if (item.TryGetProperty("content", out var contents))
@@ -56,6 +66,8 @@ public sealed class AnthropicMessagesAdapter(IHttpClientFactory clients, IRuntim
     public const string FallbackBeta = "server-side-fallback-2026-07-01";
     public string Provider => ProviderIds.Anthropic;
     public IReadOnlySet<TextCapability> Capabilities { get; } = new[] { TextCapability.Conversation, TextCapability.JsonReasoning }.ToFrozenSet();
+    // ADR 0051 §3: one image on the last user message, as a base64 image block before its text.
+    public bool AcceptsImages => true;
     private async Task RequireLegacyLive(TextReasoningTask task, CancellationToken ct)
     {
         if (task.Profile != "LegacyInterview") return;
@@ -66,28 +78,37 @@ public sealed class AnthropicMessagesAdapter(IHttpClientFactory clients, IRuntim
     public async Task<AdapterTextResult> ExecuteAsync(TextReasoningTask task, ReviewedTextRates rates, CancellationToken ct)
     {
         Guard.Require(task.Capability != TextCapability.GroundedPublicSearch && rates.Route.Provider == Provider, 403, "Selected adapter cannot supply that capability.");
+        var image = task.Images is { Count: > 0 } images ? images[0] : null;
+        Guard.Require(image is null || task.DoNotCacheResult, 403, "A request with an image must not keep its reply.");
         var payload = new Dictionary<string, object> {
             ["model"] = rates.Route.Model, ["max_tokens"] = rates.Route.OutputLimit,
             ["system"] = rates.PromptCachingEnabled ? new object[] { new { type = "text", text = task.Instructions,
                 cache_control = new { type = "ephemeral", ttl = "5m" } } } : task.Instructions,
-            ["messages"] = task.Messages.Select(m => new { role = m.Role, content = m.Text }).ToArray()
+            ["messages"] = task.Messages.Select((m, i) => image is not null && i == task.Messages.Count - 1
+                ? (object)new { role = m.Role, content = new object[] {
+                    new { type = "image", source = new { type = "base64", media_type = ReasoningImages.Png, data = ReasoningImages.Placeholder(task.OperationId) } },
+                    new { type = "text", text = m.Text } } }
+                : new { role = m.Role, content = m.Text }).ToArray()
         };
         if (rates.Fallbacks.Count > 0) payload["fallbacks"] = rates.Fallbacks.Select(r => new { model = r.Model, max_tokens = r.OutputLimit }).ToArray();
-        var json = JsonSerializer.Serialize(payload); var fingerprint = PrivacyData.Hash(Provider + task.Profile + json);
+        // ADR 0051: json is the text-only payload; the image is priced at each hop's reviewed maximum and inserted only into the body.
+        var json = JsonSerializer.Serialize(payload);
+        var fingerprint = PrivacyData.Hash(Provider + task.Profile + json + (image is null ? "" : "\n" + ReasoningImages.Sha256(image)));
         var previous = await store.ReadAsync(s => s.ProviderResults.GetValueOrDefault(task.OperationId), ct);
         JsonElement result;
         if (previous is not null) {
             Guard.Require(previous.ScopeId == task.ScopeId && previous.Fingerprint == fingerprint, 409, "Provider request ID was reused for different input.");
             result = JsonSerializer.Deserialize<JsonElement>(previous.Json);
         } else {
-            var bound = rates.MaximumCost(Encoding.UTF8.GetByteCount(json) + 8192);
+            var bound = rates.MaximumCost(Encoding.UTF8.GetByteCount(json) + 8192, image is null ? 0 : 1);
             var reservation = await ManagedAi.RequireReservedAsync(store, task.OperationId, task.ScopeId, rates, bound, ct);
             await RequireLegacyLive(task, ct);
             ct.ThrowIfCancellationRequested();
             using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.anthropic.com/v1/messages");
             request.Headers.Add("x-api-key", rates.ApiKey); request.Headers.Add("anthropic-version", ApiVersion);
             if (rates.Fallbacks.Count > 0) request.Headers.Add("anthropic-beta", FallbackBeta);
-            request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+            request.Content = new StringContent(image is null ? json : ReasoningImages.Insert(json, task.OperationId, Convert.ToBase64String(image.Data)),
+                Encoding.UTF8, "application/json");
             using var response = await Jarvis.Api.Operations.CoreObservability.SendAsync(clients.CreateClient("providers"), request, Provider, ct);
             ProviderRetryAfter.RequireSuccess(response, clock.GetUtcNow());
             result = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: ct);

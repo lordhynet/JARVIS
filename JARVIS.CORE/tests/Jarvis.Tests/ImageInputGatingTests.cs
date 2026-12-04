@@ -122,12 +122,12 @@ public sealed class ImageInputGatingTests
     }
 
     // A stand-in for a future image-capable adapter: records what it was given and answers without any network or storage.
-    internal sealed class Fixture : ITextReasoningAdapter
+    internal sealed class Fixture(bool acceptsImages = true) : ITextReasoningAdapter
     {
         public readonly List<TextReasoningTask> Tasks = [];
         public string Provider => ProviderIds.OpenAi;
         public IReadOnlySet<TextCapability> Capabilities { get; } = new HashSet<TextCapability> { TextCapability.Conversation };
-        public bool AcceptsImages => true;
+        public bool AcceptsImages => acceptsImages;
         public Task<AdapterTextResult> ExecuteAsync(TextReasoningTask task, ReviewedTextRates rates, CancellationToken ct)
         { Tasks.Add(task); return System.Threading.Tasks.Task.FromResult(new AdapterTextResult("Looks right; add a queue.", [])); }
     }
@@ -138,7 +138,7 @@ public sealed class ImageInputGatingTests
     public async Task Every_refusal_comes_before_any_attempt_or_reservation()
     {
         using var root = Root();
-        using var withMax = Host(root, "1600");                                  // the real OpenAI adapter, which sends no images yet
+        using var withMax = Host(root, "1600", new Fixture(acceptsImages: false));   // an adapter that sends no images
         using var noMax = Host(root, null, new Fixture());
         var reasoning = withMax.Services.GetRequiredService<ITextReasoningProvider>();
         Assert.Equal(400, await Status(() => reasoning.ReasonAsync(Task(Png()) with { Images = [new(ReasoningImages.Png, Png()), new(ReasoningImages.Png, Png())] }, default)));
