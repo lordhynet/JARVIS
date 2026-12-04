@@ -31,12 +31,12 @@ public static class LabRecall
             foreach (var card in topic)
             {
                 var reviews = reviewsByCard.GetValueOrDefault(card.Id) ?? [];
-                var previous = card.CreatedAt;
+                DateTimeOffset? previous = null;   // ADR 0053: a first review has no previous review, so it is not delayed-eligible
                 foreach (var review in reviews)
                 {
                     var at = review.Event.ReviewedAt;
                     if (now - at <= Recent) { recent++; if (Recalled(review.Event.Rating)) recentRecalled++; }
-                    if (at - previous >= Delayed) { delayed++; if (Recalled(review.Event.Rating)) delayedRecalled++; }
+                    if (previous is { } before && at - before >= Delayed) { delayed++; if (Recalled(review.Event.Rating)) delayedRecalled++; }
                     previous = at;
                     if (last is null || at > last) last = at;
                 }

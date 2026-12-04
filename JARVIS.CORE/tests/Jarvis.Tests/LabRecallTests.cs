@@ -33,7 +33,8 @@ public sealed class LabRecallTests
         var a = Card(LearningDomain.ProductionDevOps, T0); var b = Card(LearningDomain.ProductionDevOps, T0);
         var other = Card(LearningDomain.Databases, T0); var plain = Card(LearningDomain.Databases, T0, lab: false);
         var s = State(a, b, other, plain);
-        // a: day 2 Good, day 10 Good (8-day gap: delayed, recalled), day 11 Again; b: day 1 Again, day 2 Hard (struggling).
+        // a: day 2 Good (first: not delayed-eligible), day 10 Good (8 days after day 2: delayed, recalled), day 11 Again;
+        // b: day 1 Again, day 2 Hard (struggling).
         Review(s, a, ReviewRating.Good, T0.AddDays(2)); Review(s, a, ReviewRating.Good, T0.AddDays(10)); Review(s, a, ReviewRating.Again, T0.AddDays(11));
         Review(s, b, ReviewRating.Again, T0.AddDays(1)); Review(s, b, ReviewRating.Hard, T0.AddDays(2));
         Review(s, plain, ReviewRating.Again, T0.AddDays(1));                              // not a Lab card: never counted
@@ -48,6 +49,18 @@ public sealed class LabRecallTests
         // Reviews older than 30 days leave the recent counts; a review in the future (clock skew) is ignored.
         Assert.Equal(0, LabRecall.Evidence(s, T0.AddDays(45)).Single(x => x.Topic == LearningDomain.ProductionDevOps).RecentReviews);
         Assert.Equal(0, LabRecall.Evidence(s, T0).Single(x => x.Topic == LearningDomain.ProductionDevOps).RecentReviews);
+    }
+
+    // ADR 0053 review gate: delayed retention needs a previous review. A card first reviewed long after it was created contributes
+    // no delayed evidence (unknown, not a success or a failure).
+    [Fact]
+    public void A_first_review_is_never_delayed_evidence_however_late()
+    {
+        var card = Card(LearningDomain.Databases, T0);
+        var s = State(card);
+        Review(s, card, ReviewRating.Again, T0.AddDays(20));
+        var e = LabRecall.Evidence(s, T0.AddDays(21)).Single();
+        Assert.Equal((1, 0, 0), (e.RecentReviews, e.DelayedReviews, e.DelayedRecalled));
     }
 
     [Fact]
