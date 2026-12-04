@@ -147,4 +147,46 @@ public sealed class ExamSinkTests
         foreach (var read in new[] { Attempt(), Drill(), Replay() }) Assert.Contains(Sentinel, await read);
         Assert.Equal(1, calls);
     }
+
+    // Review R4 of E201-1: an assessment already waiting on the provider when an exam opens on the same question. The response follows
+    // the current withholding (no rationale), the feedback is still saved and paid once, and after the exam closes the same request
+    // replays the stored feedback with no further call. A paused fixture provider sets the order; no timing sleeps.
+    [Fact]
+    public async Task Feedback_finishing_after_an_exam_opened_is_withheld_in_its_own_response()
+    {
+        var calls = 0; const string text = "I would check the invariant before committing.";
+        var inside = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var host = new ProviderFactory(async _ => { calls++; inside.TrySetResult(); await release.Task; return Feedback("I would check the invariant"); });
+        var services = host.Services; var drills = services.GetRequiredService<TrainingDrillService>(); var training = services.GetRequiredService<TrainingService>();
+        var coach = services.GetRequiredService<AiCoach>(); var store = services.GetRequiredService<IRuntimeStore>();
+        var q = QuestionBank.All.First(x => DrillCatalog.Supports(TrainingMode.RapidDrill, x));
+        var ordinary = await drills.StartAsync(new(Guid.NewGuid(), await Session(services), TrainingMode.RapidDrill, q.Id), default);
+        var step = ordinary.Drill.Steps[0];
+        var answer = await training.SubmitAsync(new(Guid.NewGuid(), ordinary.Drill.SessionId, step.QuestionId, step.QuestionVersion, TrainingMode.RapidDrill,
+            text, DrillId: ordinary.Drill.Id, StepIndex: 0), default);
+        var request = new AiAssessmentRequest(Guid.NewGuid(), answer.Revision, answer.TextRevision, true);
+        TrainingDrillView? exam = null;
+        try
+        {
+            var pending = coach.TechnicalAsync(answer.Id, request, default);
+            await inside.Task.WaitAsync(TimeSpan.FromSeconds(20));                       // the request is inside the provider
+            exam = await drills.StartAsync(new(Guid.NewGuid(), await Session(services), TrainingMode.RapidDrill, q.Id, Exam: true), default);
+            release.TrySetResult();
+            var response = await pending.WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.DoesNotContain(Sentinel, JsonSerializer.Serialize(response));
+            Assert.NotNull(response.CanonicalAssessment);                                // saved and returned, without the rationale
+        }
+        finally { release.TrySetResult(); }
+        var stored = await store.ReadAsync(st => st.TrainingAttempts[answer.Id]);
+        Assert.Contains(Sentinel, JsonSerializer.Serialize(stored));
+        Assert.Equal(1, calls);
+        var reservations = await store.ReadAsync(st => st.UsageReservations.Count);
+
+        await drills.CancelAsync(exam!.Drill.Id, exam.Drill.Revision, default);
+        var replayed = await coach.TechnicalAsync(answer.Id, request, default);
+        Assert.Equal(stored.CanonicalAssessmentId, replayed.CanonicalAssessmentId);
+        Assert.Contains(Sentinel, JsonSerializer.Serialize(replayed));
+        Assert.Equal((1, reservations), (calls, await store.ReadAsync(st => st.UsageReservations.Count)));
+    }
 }

@@ -86,7 +86,10 @@ public sealed class AiCoach(ITextReasoningProvider reasoning, IRuntimeStore stor
         var question = QuestionBank.Get(attempt.QuestionId);
         var generated = await Generate(ManagedAi.Operation("technical-coach", id, request.RequestId), id,
             new { Question = step?.Prompt ?? question.Prompt, Code = step?.CodeSnippet, Reference = step?.Reference ?? question.Reference, Answer = attempt.CurrentAnswer }, attempt.CurrentAnswer, true, ct);
-        return await training.AssessAiAsync(id, new(request.RequestId, request.ExpectedRevision, request.TextRevision, generated.Scores, request.TimeZone), generated.Model, ct);
+        var assessed = await training.AssessAiAsync(id, new(request.RequestId, request.ExpectedRevision, request.TextRevision, generated.Scores, request.TimeZone), generated.Model, ct);
+        // ADR 0052, review E201-1 R4: an exam may have opened on this question while the provider was answering. The feedback is saved and
+        // paid as normal, but the response follows the current withholding, read after the save, like every other attempt response.
+        return Jarvis.Orchestrator.Training.ExamPolicy.Project(assessed, await store.ReadExamWithheldAsync(ct));
     }
     public async Task<CoachingAttemptView> CoachingAsync(Guid id, AiAssessmentRequest request, CancellationToken ct)
     {
