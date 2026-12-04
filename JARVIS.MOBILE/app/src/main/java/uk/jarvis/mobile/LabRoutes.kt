@@ -5,24 +5,32 @@ import uk.jarvis.mobile.contracts.CoreLabProtocol
 /**
  * Lab mode's own Core surface (ADR 0041/0042). Separate from the audio companion allowlist: Lab mode reaches only Lab
  * routes, and audio-only mode never reaches them. Allowed: the access check, creating a notebook, reading one notebook and
- * saving its canvas, and the source registry for a granted phone (the list, a PIN challenge and an action; ADR 0046).
+ * saving its canvas, the source registry for a granted phone (the list, a PIN challenge and an action; ADR 0046), and a notebook's
+ * AI notes: listing them, asking about part of the notebook and deciding on a note (ADR 0050).
  * Listing and deleting notebooks, the owner's source routes and the PIN's own management aren't reachable from the phone.
  */
 internal object LabRoutes {
     private const val ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
     private val notebook = Regex("^" + Regex.escape(CoreLabProtocol.NOTEBOOKS) + "/$ID$")
     private val canvas = Regex("^" + Regex.escape(CoreLabProtocol.NOTEBOOKS) + "/$ID/canvas$")
+    private val notes = Regex("^" + Regex.escape(CoreLabProtocol.NOTEBOOKS) + "/$ID/notes$")
+    private val ask = Regex("^" + Regex.escape(CoreLabProtocol.NOTEBOOKS) + "/$ID/ask$")
+    private val decision = Regex("^" + Regex.escape(CoreLabProtocol.NOTEBOOKS) + "/$ID/notes/$ID/decision$")
     private const val KEY = "[a-z0-9-]{1,64}"
     private val sourceStep = Regex("^" + Regex.escape(CoreLabProtocol.PHONE_SOURCES) + "/$KEY/(challenge|actions)$")
     private val sourceVersions = Regex("^" + Regex.escape(CoreLabProtocol.PHONE_SOURCES) + "/$KEY/versions$")
     fun allowed(path: String, method: String): Boolean = when (method) {
-        "GET" -> path == CoreLabProtocol.ACCESS || notebook.matches(path) || path == CoreLabProtocol.PHONE_SOURCES || sourceVersions.matches(path)
-        "POST" -> path == CoreLabProtocol.NOTEBOOKS || sourceStep.matches(path)
+        "GET" -> path == CoreLabProtocol.ACCESS || notebook.matches(path) || path == CoreLabProtocol.PHONE_SOURCES || sourceVersions.matches(path) ||
+            notes.matches(path)
+        "POST" -> path == CoreLabProtocol.NOTEBOOKS || sourceStep.matches(path) || ask.matches(path) || decision.matches(path)
         "PUT" -> canvas.matches(path)
         else -> false
     }
     fun notebook(id: String) = "${CoreLabProtocol.NOTEBOOKS}/$id"
     fun canvas(id: String) = "${CoreLabProtocol.NOTEBOOKS}/$id/canvas"
+    fun notes(id: String) = "${CoreLabProtocol.NOTEBOOKS}/$id/notes"
+    fun ask(id: String) = "${CoreLabProtocol.NOTEBOOKS}/$id/ask"
+    fun decision(id: String, noteId: String) = "${CoreLabProtocol.NOTEBOOKS}/$id/notes/$noteId/decision"
     fun sourceChallenge(key: String) = "${CoreLabProtocol.PHONE_SOURCES}/$key/challenge"
     fun sourceActions(key: String) = "${CoreLabProtocol.PHONE_SOURCES}/$key/actions"
     fun sourceVersions(key: String) = "${CoreLabProtocol.PHONE_SOURCES}/$key/versions"
