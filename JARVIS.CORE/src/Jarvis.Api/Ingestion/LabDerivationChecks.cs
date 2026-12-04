@@ -60,7 +60,8 @@ public static partial class LabDerivationChecks
 
     // Plain text: no control characters except line breaks and tabs, no markup tags and no code fences. A tag starts with '<' directly
     // followed by a letter, '/' or '!', as in HTML and XML; '<' followed by a space is a comparison (latency < SLO), not a tag.
-    private static bool PlainText(string value) =>
+    // Shared with the select-and-ask note (ADR 0050 §3).
+    public static bool PlainText(string value) =>
         !value.Any(c => char.IsControl(c) && c is not '\n' and not '\r' and not '\t') && !Markup().IsMatch(value) && !value.Contains("```", StringComparison.Ordinal);
 
     [GeneratedRegex(@"<(?:/\s*)?[A-Za-z!]", RegexOptions.CultureInvariant)]

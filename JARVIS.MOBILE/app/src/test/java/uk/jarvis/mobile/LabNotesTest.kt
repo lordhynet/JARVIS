@@ -14,6 +14,28 @@ class LabNotesTest {
     private fun stroke(sid: String, vararg xy: Pair<Float, Float>) = InkStroke(sid, InkLayer.Owner, 3f, 1, xy.map { InkPoint(it.first, it.second, 0.5f, 0) })
     private fun doc(vararg strokes: InkStroke) = InkDocument().also { d -> strokes.forEach { d.apply(InkOp.Add(it)) } }
 
+    // LNPM1: Core refuses an anchor without a positive width and height, so a dot, a horizontal line and a vertical line, as
+    // ordinary selections, must still give one; and the anchor covers the ink as drawn.
+    @Test
+    fun everySelectionGivesAnAnchorCoreAccepts() {
+        val dot = stroke("dot", 10f to 10f)
+        val across = stroke("across", 10f to 10f, 20f to 10f)
+        val down = stroke("down", 10f to 10f, 10f to 20f)
+        val slant = stroke("slant", 10f to 10f, 20f to 20f)
+        val hairline = InkStroke("hair", InkLayer.Owner, 0f, 1, listOf(InkPoint(5f, 5f, 0.5f, 0)))
+        for (s in listOf(dot, across, down, slant, hairline)) {
+            val box = LabNotesPolicy.bounds(listOf(s))!!
+            assertTrue("${s.id}: $box", box.width > 0f && box.height > 0f && box.width.isFinite() && box.height.isFinite())
+            assertTrue(s.points.all { box.contains(it.x, it.y) })
+        }
+        assertEquals(InkBox(8.5f, 8.5f, 11.5f, 11.5f), LabNotesPolicy.bounds(listOf(dot)))
+        assertEquals(InkBox(8.5f, 8.5f, 21.5f, 11.5f), LabNotesPolicy.bounds(listOf(across)))
+        assertEquals(InkBox(4.5f, 4.5f, 5.5f, 5.5f), LabNotesPolicy.bounds(listOf(hairline)))
+        // Several strokes: each with its own pen.
+        val wide = InkStroke("wide", InkLayer.Owner, 10f, 1, listOf(InkPoint(30f, 30f, 0.5f, 0)))
+        assertEquals(InkBox(8.5f, 8.5f, 35f, 35f), LabNotesPolicy.bounds(listOf(dot, wide)))
+    }
+
     @Test
     fun thePhoneReachesANotebooksNotesAskAndDecisionsOnly() {
         assertTrue(LabRoutes.allowed(LabRoutes.notes(id), "GET"))
@@ -36,7 +58,7 @@ class LabNotesTest {
         val d = doc(inside, partly, outside)
         assertEquals(listOf("in"), LabNotesPolicy.selected(d, InkBox.spanning(50f, 50f, 0f, 0f)).map { it.id })   // dragged either way
         assertTrue(LabNotesPolicy.selected(d, InkBox(0f, 0f, 0f, 50f)).isEmpty())                                  // an empty box
-        assertEquals(InkBox(10f, 10f, 20f, 20f), LabNotesPolicy.bounds(listOf(inside)))
+        assertEquals(InkBox(8.5f, 8.5f, 21.5f, 21.5f), LabNotesPolicy.bounds(listOf(inside)))   // the 3 dp pen around the points
         assertNull(LabNotesPolicy.bounds(emptyList()))
         // At most 500, in drawing order.
         val many = doc(*Array(600) { stroke("s$it", 1f to 1f) })

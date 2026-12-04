@@ -68,6 +68,7 @@ public sealed class LabCanvasInspectorTests
         Assert.Equal((400, "Select part of the drawing first."), Refusal(() => LabCanvasInspector.RequireSelection(canvas, [])));
         Assert.Equal((400, "Select part of the drawing first."), Refusal(() => LabCanvasInspector.RequireSelection(canvas, null)));
         Assert.Equal((400, "A stroke was selected twice."), Refusal(() => LabCanvasInspector.RequireSelection(canvas, ["a", "a"])));
+        Assert.Equal((400, "A selected stroke ID is missing."), Refusal(() => LabCanvasInspector.RequireSelection("{}", ["a", ""])));   // LCINV-L1, before the canvas
         Assert.Equal(400, Refusal(() => LabCanvasInspector.RequireSelection(canvas, Enumerable.Range(0, 501).Select(i => $"s{i}").ToArray())).Item1);
         // A malformed selection is refused before the canvas is read: a bad request, not a conflict about the notebook.
         Assert.Equal(400, Refusal(() => LabCanvasInspector.RequireSelection("{}", [])).Item1);
