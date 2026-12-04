@@ -59,4 +59,29 @@ public sealed class LabRecallRouteTests
             Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
         }
     }
+
+    // A granted Lab phone is authenticated but is not the owner: the recall routes are owner-only (ADR 0053 §1).
+    [Fact]
+    public async Task A_granted_lab_phone_is_refused()
+    {
+        using var host = new JarvisApiFactory(); using var owner = host.CreateAuthorisedClient();
+        const string deviceId = "lab-recall-phone";
+        var devices = host.Services.GetRequiredService<DeviceService>();
+        await devices.RegisterAsync(new(deviceId, "Lab recall fixture", DeviceKind.AndroidCompanion, new(true, true, false, false, [])));
+        await devices.VerifyAsync(deviceId);
+        using var issuedResponse = await owner.PostAsJsonAsync($"/api/devices/{deviceId}/credential", new { });
+        var issued = (await issuedResponse.Content.ReadFromJsonAsync<IssuedDeviceCredential>(LifeScenarioTests.Json))!;
+        using (var granted = await owner.PostAsJsonAsync($"/api/devices/{deviceId}/grants",
+            new GrantDeviceCapabilityRequest(LabAccess.CapabilityId, LabAccess.CapabilityVersion, "{}", DateTimeOffset.UtcNow.AddDays(30), Guid.NewGuid(), "Lab")))
+            granted.EnsureSuccessStatusCode();
+        using var phone = host.CreateClient();
+        phone.DefaultRequestHeaders.Add("X-Jarvis-Key", issued.Secret);
+        phone.DefaultRequestHeaders.Add(LabProtocol.DeviceLockHeader, LabProtocol.Unlocked);
+        using (var access = await phone.GetAsync(LabEndpoints.Prefix + "/access")) { access.EnsureSuccessStatusCode(); }   // a valid Lab device
+        foreach (var path in new[] { Recall, Recall + "/evidence" })
+        {
+            using var response = await phone.GetAsync(path);
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        }
+    }
 }
