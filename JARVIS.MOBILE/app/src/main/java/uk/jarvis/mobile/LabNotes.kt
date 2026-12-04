@@ -1,0 +1,122 @@
+package uk.jarvis.mobile
+
+/**
+ * AI notes and select-and-ask as the phone sees them (ADR 0050). Core decides everything: this file names what the phone may
+ * send and how it reads Core's answers, and picks the owner strokes a selection box covers. Kept pure so it is unit-tested without
+ * an Android runtime. Notes are drawn over the ink, never into it: they are their own rows on Core and never part of the canvas.
+ */
+data class LabNoteAnchorDto(val x: Float = 0f, val y: Float = 0f, val width: Float = 0f, val height: Float = 0f)
+
+/** One AI note. [status] is Core's word: "Proposed", "Accepted" or "Stale". */
+data class LabNoteDto(val id: String = "", val incarnation: String = "", val proposedAgainstRevision: Long = 0, val text: String = "",
+    val anchor: LabNoteAnchorDto? = null, val status: String = "", val revision: Int = 0, val undoUsed: Boolean = false)
+
+/** One question about part of the notebook: the revision being looked at, the selected owner strokes and a PNG of them. */
+data class LabAskBody(val requestId: String, val incarnation: String, val revision: Long, val strokes: List<String>, val question: String,
+    val image: String, val anchor: LabNoteAnchorDto?)
+
+/** Core's answer to an ask: what happened and the note it made, if it made one. */
+data class LabAskResultDto(val requestId: String = "", val state: String = "", val reason: String? = null, val note: LabNoteDto? = null)
+
+/** One decision on a note. The operation ID is kept until Core answers, so a retry never decides twice. */
+data class LabNoteDecisionBody(val operationId: String, val decision: String, val expectedRevision: Int)
+
+data class LabNoteDecisionResultDto(val noteId: String = "", val decision: String = "", val note: LabNoteDto? = null, val replayed: Boolean = false)
+
+enum class LabNoteDecision(val wire: String, val label: String) { Accept("Accept", "Accept"), Reject("Reject", "Reject"), Undo("Undo", "Undo") }
+
+/** What a refused note or ask request means for the screen. */
+enum class LabNoteFailure { Revoke, GrantLost, Locked, Gone, DrawingChanged, Refused, Retry }
+
+/** A box in the canvas's own coordinates. */
+data class InkBox(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+    val width get() = right - left
+    val height get() = bottom - top
+    fun contains(x: Float, y: Float) = x in left..right && y in top..bottom
+    companion object {
+        /** The box spanned by two corners dragged in either direction. */
+        fun spanning(x1: Float, y1: Float, x2: Float, y2: Float) = InkBox(minOf(x1, x2), minOf(y1, y2), maxOf(x1, x2), maxOf(y1, y2))
+    }
+}
+
+internal object LabNotesPolicy {
+    const val MAX_SELECTED = 500
+    const val MAX_QUESTION = 500
+    const val MAX_IMAGE_SIDE = 1_024
+    const val LABEL = "AI note, not verified"
+    const val STALE = "Your drawing changed since this was written."
+
+    /**
+     * The owner strokes a selection box covers: a stroke is selected when every one of its points lies inside the box. Only owner
+     * strokes can be selected (ADR 0050 §1a); at most [MAX_SELECTED], in drawing order. An empty box selects nothing.
+     */
+    fun selected(document: InkDocument, box: InkBox): List<InkStroke> {
+        if (box.width <= 0f || box.height <= 0f) return emptyList()
+        return document.visible.filter { s -> s.layer == InkLayer.Owner && s.points.isNotEmpty() && s.points.all { box.contains(it.x, it.y) } }
+            .take(MAX_SELECTED)
+    }
+
+    /**
+     * The box the selected ink covers, where the note is anchored, or null for nothing selected. It includes the pen's width
+     * around every point, so a dot or a straight horizontal or vertical line still has a positive width and height, as Core
+     * requires of an anchor (LNPM1).
+     */
+    fun bounds(strokes: List<InkStroke>): InkBox? {
+        val inked = strokes.filter { it.points.isNotEmpty() }
+        if (inked.isEmpty()) return null
+        fun reach(s: InkStroke) = maxOf(MIN_HALF_WIDTH, s.widthDp / 2f).takeIf { it.isFinite() } ?: MIN_HALF_WIDTH
+        return InkBox(
+            inked.minOf { s -> s.points.minOf { it.x } - reach(s) }, inked.minOf { s -> s.points.minOf { it.y } - reach(s) },
+            inked.maxOf { s -> s.points.maxOf { it.x } + reach(s) }, inked.maxOf { s -> s.points.maxOf { it.y } + reach(s) })
+    }
+
+    /** The least ink drawn around a point, so even a hairline stroke covers a box. */
+    const val MIN_HALF_WIDTH = 0.5f
+
+    /**
+     * The scale that fits the selection into a PNG of at most [MAX_IMAGE_SIDE] on its longer side, never enlarging it, and the
+     * resulting width and height (each at least 1). The PNG itself is drawn by the screen.
+     */
+    fun imageSize(box: InkBox, padding: Float = 8f): Triple<Float, Int, Int> {
+        val w = box.width + 2 * padding; val h = box.height + 2 * padding
+        val scale = minOf(1f, MAX_IMAGE_SIDE / maxOf(w, h, 1f))
+        return Triple(scale, maxOf(1, minOf(MAX_IMAGE_SIDE, Math.round(w * scale))), maxOf(1, minOf(MAX_IMAGE_SIDE, Math.round(h * scale))))
+    }
+
+    /** Whether a question can be sent at all. Core alone decides whether it is answered. */
+    fun askable(question: String, selected: List<InkStroke>): Boolean = question.trim().length in 1..MAX_QUESTION && selected.isNotEmpty()
+
+    /**
+     * The decisions offered for a note, mirroring Core's rules (ADR 0050 §3): accept a proposed note while the drawing is unchanged;
+     * reject any note (final); undo an accepted note once while the drawing is unchanged. Offering one decides nothing: Core re-checks.
+     */
+    fun decisionsFor(note: LabNoteDto, notebookRevision: Long): List<LabNoteDecision> {
+        val current = notebookRevision == note.proposedAgainstRevision
+        return buildList {
+            if (note.status == "Proposed" && current) add(LabNoteDecision.Accept)
+            add(LabNoteDecision.Reject)
+            if (note.status == "Accepted" && !note.undoUsed && current) add(LabNoteDecision.Undo)
+        }
+    }
+
+    /** The text shown with a note: its label, and why it's greyed when the drawing has moved on. */
+    fun caption(note: LabNoteDto): String = if (note.status == "Stale") "$LABEL · $STALE" else LABEL
+
+    /** What a failed ask or decision means. Losses of authority go through the Lab's own paths, as for every other Lab request. */
+    fun failure(error: Exception, revoked: Boolean): LabNoteFailure = when {
+        revoked -> LabNoteFailure.Revoke
+        LabModePolicy.knownGrantLoss(error) -> LabNoteFailure.GrantLost
+        error is CoreHttpException && error.status == 403 && error.labRefusal == uk.jarvis.mobile.contracts.CoreLabProtocol.REFUSAL_LOCKED -> LabNoteFailure.Locked
+        error is CoreHttpException && error.status in setOf(404, 410) -> LabNoteFailure.Gone
+        error is CoreHttpException && error.status == 409 -> LabNoteFailure.DrawingChanged
+        error is CoreHttpException && error.status in setOf(400, 403, 503) -> LabNoteFailure.Refused
+        else -> LabNoteFailure.Retry
+    }
+
+    /** One line for an ask's outcome, from Core's own state and reason. */
+    fun outcome(result: LabAskResultDto): String = when (result.state) {
+        "Stored" -> "Answered: the note is on your drawing."
+        "Discarded" -> result.reason ?: "The answer wasn't kept."
+        else -> result.reason ?: "The question wasn't answered."
+    }
+}

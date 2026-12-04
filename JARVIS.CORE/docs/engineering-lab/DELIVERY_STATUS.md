@@ -58,8 +58,11 @@ Required by addendum v1.2 §24. Each stage is tracked separately: implemented, t
 | Note decisions (ADR 0050 §3) | `Orchestrator/Lab/LabNoteService.cs` | yes | Core unit and HTTP tests | approved | #175 | no | Accept, final reject, one undo; stale marking on save; notes deleted with their notebook. |
 | Image input design | `docs/adr/0051-image-input-on-the-shared-reasoning-path.md` | yes (docs) | n/a | approved | #174 | n/a | One PNG beside the task, never kept; reserved at a reviewed per-image maximum. |
 | Image input on the reasoning path (ADR 0051) | `Integrations/ReasoningImages.cs`, `TextReasoningService.cs`, `RateCard.cs`, `ManagedAi.cs`, `TextReasoningAdapters.cs` | yes | Core unit tests through the real paid path with fixture providers | approved | #176, #177 | no | No route has `ImageInputTokensMax`, so every real image task is refused before any spend; setting it is the owner's. |
-| Select-and-ask (ADR 0050 §1–§5) | `Ingestion/LabAskService.cs` | yes | Core unit and HTTP tests through the real paid path | in review | #178 | no | Off unless `Lab:Ask:Enabled`. |
-| AI notes on the phone (ADR 0050 §7) | Android | no | — | not started | — | no | Select tool, Ask, notes layer, accept, reject and undo. |
+| Select-and-ask (ADR 0050 §1–§5) | `Ingestion/LabAskService.cs` | yes | Core unit and HTTP tests through the real paid path | approved | #178 | no | Off unless `Lab:Ask:Enabled`; cannot spend until a route has `ImageInputTokensMax`. |
+| AI notes on the phone: model (ADR 0050 §7) | `LabNotes.kt`, `LabRoutes.kt` | yes | Android unit tests | approved | #180 | no | Routes, selection, image size, offered decisions, failures. |
+| AI notes on the phone: screen (ADR 0050 §7) | `LabNotesPanel.kt`, `LabSelectionImage.kt`, `InkCanvas.kt`, `JarvisViewModel.kt`, `CoreApi.kt` | yes | Android unit tests for its rules; no UI test; not tried on a device | in review | #181 | no | Select, Ask, notes over the ink, accept, reject and undo. |
+| Lab budget behaviour (V12-12) | `tests/Jarvis.Tests/LabBudgetTests.cs` | yes (tests) | Core tests through the real paid path | approved | #182 | n/a | An ask counts against the interactive lane; a spent budget leaves Lab notes, decisions, saving and practice usable. |
+| AI notes across devices (V12-13) | `tests/Jarvis.Tests/LabNotesHandoffTests.cs` | yes (tests) | Core HTTP tests with two granted phones | in review | #183 | n/a | Owner-scoped notes, decision binding across devices, revision moves, lock and revocation. |
 
 **Blocked gates**, from supplement §5 and §9:
 - executable grading: no approved sandbox. The reviewer recommends a controlled VM or microVM worker outside Core (supplement section 5); this awaits owner confirmation, then an ADR and infrastructure decision;
