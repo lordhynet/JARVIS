@@ -8,6 +8,7 @@ using Jarvis.Api.Integrations;
 using Jarvis.Contracts;
 using Jarvis.Orchestrator.Lab;
 using Jarvis.Orchestrator.Runtime;
+using Jarvis.Orchestrator.Workflows;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
@@ -56,39 +57,34 @@ public sealed class LabBudgetTests
 
     private static LabAskInput Input(Guid incarnation, string question) => new(Guid.NewGuid(), incarnation, 1, ["a"], question, Image, null);
 
+    // An ask is reserved in the interactive lane alongside every other open reservation there: one that would take the lane past its
+    // limit is refused before any call, recorded unpaid with nothing kept. (The budget's own atomicity under concurrent reservations
+    // is covered by PaidAiTests and, across hosts, by PostgresBudgetPolicyTests.)
     [Fact]
-    public async Task Concurrent_asks_never_reserve_more_than_the_lane_allows_and_refused_ones_keep_nothing()
+    public async Task An_ask_counts_against_the_interactive_lane_and_one_past_its_limit_is_refused_unpaid()
     {
-        var provider = new GatedProvider();
+        var provider = new GatedProvider(); provider.Release.SetResult();
         using var root = new ProviderFactory(provider.Handle);
-        // Each ask reserves about $0.015 (its text bound plus one image at the route's maximum); the lane allows $0.05, so three fit.
         using var host = Host(root, "0.05");
         var services = host.Services; var asks = services.GetRequiredService<LabAskService>();
         var (notebook, incarnation) = await Notebook(services);
-        var state = services.GetRequiredService<IRuntimeStore>();
-        var refused = 0; var peak = 0m;
-        var tasks = Enumerable.Range(0, 10).Select(i => Task.Run(async () =>
-        {
-            try { return await asks.AskAsync(Owner, notebook, Input(incarnation, $"Question {i}?")); }
-            catch (DomainException error) when (error.StatusCode == 429) { Interlocked.Increment(ref refused); return null; }
-        })).ToArray();
-        // Every ask either reached the provider (held there, its reservation still open) or was refused; then the peak is measured.
-        var deadline = DateTime.UtcNow.AddSeconds(30);
-        while (Volatile.Read(ref provider.Calls) + Volatile.Read(ref refused) < 10 && DateTime.UtcNow < deadline) await Task.Delay(20);
-        peak = await state.ReadAsync(s => s.UsageReservations.Values.Where(r => r.ActualUsd is null).Sum(r => r.ReservedUsd));
-        provider.Release.SetResult();
-        var results = await Task.WhenAll(tasks);
-
-        Assert.Equal(10, provider.Calls + refused);
-        Assert.True(provider.Calls is > 0 and < 10, $"{provider.Calls} asks reached the provider");
-        Assert.True(peak <= 0.05m, $"peak reservation {peak}");
-        Assert.Equal(provider.Calls, results.Count(r => r is { State: LabAskState.Stored }));
-        var export = await services.GetRequiredService<IPrivacyReader>().ExportAsync(DateTimeOffset.UtcNow);
-        Assert.Equal(provider.Calls, export.LabNotebookOverlays!.Count);
-        // The refused asks are recorded, unpaid, with no reservation and no note.
-        var refusedRecords = export.LabAskRequests!.Where(r => r.State == LabAskState.Refused).ToArray();
-        Assert.Equal(refused, refusedRecords.Length);
-        Assert.All(refusedRecords, r => Assert.Equal((false, (Guid?)null, (Guid?)null), (r.Paid, r.ReservationId, r.OverlayId)));
+        // Other open interactive work already holds $0.03 of the $0.05 lane.
+        var budget = services.GetRequiredService<UsageBudget>();
+        var limits = services.GetRequiredService<RateCard>().ReadText(LabAskService.Profile, TextCapability.Conversation, ReasoningDataClass.Personal).Limits;
+        await budget.ReserveAsync(Guid.NewGuid(), Guid.NewGuid(), "gpt-4.1-mini", 0.03m, limits, default, UsageLane.Interactive, "openai");
+        // One ask (about $0.015) fits and is answered.
+        var first = await asks.AskAsync(Owner, notebook, Input(incarnation, "Question one?"));
+        Assert.Equal(LabAskState.Stored, first.State);
+        // Hold that ask's cost open again as another in-flight ask would, and a second ask no longer fits.
+        await budget.ReserveAsync(Guid.NewGuid(), Guid.NewGuid(), "gpt-4.1-mini", 0.015m, limits, default, UsageLane.Interactive, "openai");
+        var second = Input(incarnation, "Question two?");
+        var error = await Assert.ThrowsAsync<DomainException>(() => asks.AskAsync(Owner, notebook, second));
+        Assert.Equal(429, error.StatusCode);
+        Assert.Equal(1, provider.Calls);
+        var recorded = await services.GetRequiredService<ICoreTransaction>().ExecuteAsync(w => w.ReadLabAskRequestAsync(LabNotebookService.OwnerScope, second.RequestId));
+        Assert.Equal((LabAskState.Refused, false, (Guid?)null, (Guid?)null), (recorded!.State, recorded.Paid, recorded.ReservationId, recorded.OverlayId));
+        Assert.Single((await services.GetRequiredService<IPrivacyReader>().ExportAsync(DateTimeOffset.UtcNow)).LabNotebookOverlays!);
+        Assert.False(await services.GetRequiredService<IRuntimeStore>().ReadAsync(s => s.UsageReservations.ContainsKey(second.RequestId)));
     }
 
     [Fact]
