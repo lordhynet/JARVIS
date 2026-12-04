@@ -487,7 +487,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             }) }
         },
         // The action's own ink generation: inkSyncNotice does nothing for a generation that has been replaced.
-        conflict = { inkSyncNotice(action.inkGeneration, CORE_NEWER, conflict = true) })
+        conflict = { inkSyncNotice(action.inkGeneration, CORE_NEWER, conflict = true) },
+        lifecycle = inkLock)   // closeInkLocked runs under inkLock: the check and the effects can't straddle a close
 
     private suspend fun noteFailed(client: CoreApi, generation: Int, error: Exception, action: NoteAction? = null) {
         if (error is CancellationException) throw error

@@ -88,8 +88,10 @@ internal class LabNotesFence(private val local: () -> Pair<String, Long>?) {
  *   straight to the Lab's existing handler ([authority], which ignores a client that has been replaced) and nothing else happens.
  *   Cancellation propagates. Any other failure leaves Core's revision unknown.
  * - LNS5: every effect (contradiction, the notes' revision and notice, the ink-conflict prompt) is applied only while [stillCurrent]
- *   says the action's own client, notes and ink generations and notebook are still the open ones, checked and applied together under
- *   the fence. An answer that arrives after a close, reopen, reload or switch changes nothing.
+ *   says the action's own client, notes and ink generations and notebook are still the open ones. The check and all the effects run
+ *   holding [lifecycle], the lock under which the Lab is closed, reopened or replaced (the ViewModel's inkLock), inside the fence
+ *   (order: fence, then lifecycle). So a retirement either commits before the check (and nothing happens) or waits until the effects
+ *   are done; an answer that arrives after a close, reopen, reload or switch changes nothing.
  */
 internal class LabNoteRecovery(
     private val fence: LabNotesFence,
@@ -99,6 +101,7 @@ internal class LabNoteRecovery(
     private val stillCurrent: () -> Boolean,
     private val present: (Outcome, revision: Long) -> Unit,
     private val conflict: () -> Unit,
+    private val lifecycle: Any,
 ) {
     /** Ahead: Core holds a newer drawing. Unknown: Core couldn't be read. NotMoved: the 409 was about something else. */
     enum class Outcome { Authority, Ahead, Unknown, NotMoved, Gone, Stale }
@@ -115,14 +118,14 @@ internal class LabNoteRecovery(
         return commit(when { core == null -> Outcome.Unknown; core > revision -> Outcome.Ahead; else -> Outcome.NotMoved }, notebook, revision)
     }
 
-    private fun commit(outcome: Outcome, notebook: String, revision: Long): Outcome = synchronized(fence) {
+    private fun commit(outcome: Outcome, notebook: String, revision: Long): Outcome = synchronized(fence) { synchronized(lifecycle) {
         if (!stillCurrent()) return Outcome.Stale
         // A revision Core is ahead of, or one that couldn't be confirmed, is withheld until reconciliation (Reject stays).
         if (outcome == Outcome.Ahead || outcome == Outcome.Unknown) fence.contradict(notebook, revision)
         fence.publish { current -> present(outcome, current) }
         if (outcome == Outcome.Ahead) conflict()
         outcome
-    }
+    } }
 }
 
 internal object LabNotesPolicy {

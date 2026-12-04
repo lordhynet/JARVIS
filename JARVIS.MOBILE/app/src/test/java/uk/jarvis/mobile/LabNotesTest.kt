@@ -164,15 +164,22 @@ class LabNotesTest {
     }
 
     // LNS4/LNS5: the post-409 recovery, driven through its real transitions with recorded effects.
+    private data class View(val revision: Long = 0, val busy: Boolean = false, val loading: Boolean = false, val notice: String? = null)
     private class Recorded(var local: Pair<String, Long>? = "nb" to 1L, var current: Boolean = true) {
         val fence = LabNotesFence { local }
+        val lifecycle = Any()                                          // stands for the ViewModel's inkLock, under which the Lab closes
+        var view = View(busy = true)                                   // the notes view the action's answer would update
+        var checked: (() -> Unit)? = null                              // runs just after a successful currentness check
         val authority = mutableListOf<Exception>()
         val presented = mutableListOf<Pair<LabNoteRecovery.Outcome, Long>>()
         var conflicts = 0
         // The phone's own rule for "revoked": a privacy change or a 401.
         private fun revoked(e: Exception) = e is CorePrivacyException || e is CoreHttpException && e.status == 401
         fun recovery(read: suspend (String) -> Long) = LabNoteRecovery(fence, read, { LabNotesPolicy.failure(it, revoked(it)) },
-            { authority += it }, { current }, { o, r -> presented += o to r }, { conflicts++ })
+            { authority += it }, { current.also { if (it) checked?.invoke() } },
+            { o, r -> presented += o to r; view = view.copy(revision = r, busy = false, loading = false, notice = o.name) }, { conflicts++ }, lifecycle)
+        /** What closeInkLocked does: under the lifecycle lock, retire the action and open a new view that is busy with its own work. */
+        fun retireAndReopen(next: View) = synchronized(lifecycle) { current = false; local = "nb" to 3L; view = next }
     }
 
     // LNS4: a recovery read refused for a known loss of authority goes to the Lab's handler and nothing else happens; other failures
@@ -227,6 +234,32 @@ class LabNotesTest {
         val other = Recorded()
         assertEquals(LabNoteRecovery.Outcome.NotMoved, other.recovery { 1L }.afterRefusal("nb", 1))
         assertEquals(listOf(LabNoteRecovery.Outcome.NotMoved to 1L), other.presented); assertEquals(0, other.conflicts)
+    }
+
+    // LNS5 R5: the answer passes its currentness check and pauses before its effects; a close and reopen is attempted then. The close
+    // waits for the lifecycle lock, so the old effects land on the old view and the reopened view, busy with new work, is left exactly
+    // as it was opened. Real threads, bounded waits.
+    @Test
+    fun aCloseCantSlipBetweenTheCheckAndTheEffects() {
+        val r = Recorded()
+        val passed = java.util.concurrent.CountDownLatch(1); val go = java.util.concurrent.CountDownLatch(1)
+        r.checked = { passed.countDown(); go.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+        var outcome: LabNoteRecovery.Outcome? = null
+        val answer = Thread { outcome = kotlinx.coroutines.runBlocking { r.recovery { 2L }.afterRefusal("nb", 1) } }
+        answer.start()
+        assertTrue(passed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        val reopened = View(revision = 3, busy = true, loading = true, notice = "new")
+        val close = Thread { r.retireAndReopen(reopened) }
+        close.start()
+        close.join(300); assertTrue(close.isAlive)                      // the close waits for the answer's effects to finish
+        go.countDown()
+        answer.join(5000); close.join(5000)
+        assertFalse(answer.isAlive || close.isAlive)
+        assertEquals(LabNoteRecovery.Outcome.Ahead, outcome)             // it was current when checked, so it applied then
+        assertEquals(reopened, r.view)                                    // and the reopened view is untouched afterwards
+        // A later answer from the retired action changes nothing in the reopened view.
+        assertEquals(LabNoteRecovery.Outcome.Stale, kotlinx.coroutines.runBlocking { r.recovery { 2L }.afterRefusal("nb", 1) })
+        assertEquals(reopened, r.view)
     }
 
     // LNS1: an older request completing after the notes were closed and reopened releases only its own ID; the newer request under the
