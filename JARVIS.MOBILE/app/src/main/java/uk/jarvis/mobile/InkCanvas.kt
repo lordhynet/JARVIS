@@ -53,7 +53,7 @@ class StrokeBuilder(private val widthDp: Float, private val argb: Int) {
 @Composable
 fun InkCanvas(strokes: List<InkStroke>, onStroke: (InkStroke) -> Unit, onUndo: () -> Unit, onClear: () -> Unit, notice: String?,
              readOnly: Boolean = false, onNewNotebook: () -> Unit = {}, sync: String? = null, conflict: Boolean = false,
-             onResolve: (InkConflictChoice) -> Unit = {}, onErase: (Set<String>) -> Unit = {}) {
+             onResolve: (InkConflictChoice) -> Unit = {}, onErase: (Set<String>) -> Unit = {}, notes: List<LabNoteDto> = emptyList()) {
     val currentStrokes = androidx.compose.runtime.rememberUpdatedState(strokes)
     val density = LocalDensity.current.density
     val live = remember { mutableStateListOf<InkPoint>() }
@@ -96,6 +96,11 @@ fun InkCanvas(strokes: List<InkStroke>, onStroke: (InkStroke) -> Unit, onUndo: (
         ) {
             for (stroke in strokes) drawInk(stroke.points, Color(stroke.argb), stroke.widthDp, density)
             if (live.isNotEmpty()) drawInk(live, ink, 3f, density)
+            // ADR 0050: AI notes are drawn over the ink as their own layer: a box where each note sits. Never part of the strokes.
+            for (note in notes) note.anchor?.let { a ->
+                drawRect(if (note.status == "Stale") JarvisColors.Muted else JarvisColors.Amber, Offset(a.x * density, a.y * density),
+                    androidx.compose.ui.geometry.Size(a.width * density, a.height * density), style = Stroke(2f))
+            }
         }
         if (notice != null) Text(notice, color = JarvisColors.Amber, fontSize = 13.sp)
         Text(sync ?: "Saved on this phone. It syncs with Core while Lab access is on.", color = if (conflict) JarvisColors.Amber else JarvisColors.Muted, fontSize = 13.sp)

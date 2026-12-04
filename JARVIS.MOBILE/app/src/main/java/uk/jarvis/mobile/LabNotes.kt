@@ -40,6 +40,14 @@ data class InkBox(val left: Float, val top: Float, val right: Float, val bottom:
 }
 
 internal object LabNotesPolicy {
+    /** Whether the open notebook is exactly Core's copy: created there, nothing unsynced, not deleted. Only then is a question asked. */
+    fun askReady(sync: InkSyncState, ops: Int): Boolean =
+        sync.incarnation != null && !sync.deletedOnCore && sync.pendingOperation == null && !InkSyncPolicy.needsSync(sync, ops)
+
+    /** What identifies one question for keeping its request ID: the notebook, the revision, the sorted selection and the question. */
+    fun askKey(notebookId: String, revision: Long, strokes: List<String>, question: String): String =
+        listOf(notebookId, revision.toString(), strokes.sorted().joinToString(","), question.trim()).joinToString("\n")
+
     const val MAX_SELECTED = 500
     const val MAX_QUESTION = 500
     const val MAX_IMAGE_SIDE = 1_024

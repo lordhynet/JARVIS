@@ -89,4 +89,25 @@ class LabNotesTest {
         assertEquals("Answered: the note is on your drawing.", LabNotesPolicy.outcome(LabAskResultDto(state = "Stored")))
         assertEquals("Your drawing changed during the question.", LabNotesPolicy.outcome(LabAskResultDto(state = "Discarded", reason = "Your drawing changed during the question.")))
     }
+
+    /** An ask names an exact revision of Core's copy, so it is offered only when the notebook is fully synced. */
+    @Test
+    fun aQuestionIsAskedOnlyAboutCoresExactCopy() {
+        val synced = InkSyncState(incarnation = "inc", revision = 4, syncedOps = 7)
+        assertTrue(LabNotesPolicy.askReady(synced, ops = 7))
+        assertFalse(LabNotesPolicy.askReady(synced, ops = 8))                                          // a stroke not yet synced
+        assertFalse(LabNotesPolicy.askReady(synced.copy(incarnation = null), ops = 7))                  // never created on Core
+        assertFalse(LabNotesPolicy.askReady(synced.copy(deletedOnCore = true), ops = 7))
+        assertFalse(LabNotesPolicy.askReady(synced.copy(pendingOperation = "op", pendingOps = 7), ops = 7))   // a save in flight
+    }
+
+    /** A retry of the same question keeps its request ID; anything that changes the question gets a new one. */
+    @Test
+    fun theSameQuestionIsRecognisedForItsRetry() {
+        val key = LabNotesPolicy.askKey(id, 4, listOf("b", "a"), " Is this right? ")
+        assertEquals(key, LabNotesPolicy.askKey(id, 4, listOf("a", "b"), "Is this right?"))
+        assertTrue(key != LabNotesPolicy.askKey(id, 5, listOf("a", "b"), "Is this right?"))
+        assertTrue(key != LabNotesPolicy.askKey(id, 4, listOf("a"), "Is this right?"))
+        assertTrue(key != LabNotesPolicy.askKey(id, 4, listOf("a", "b"), "Is this wrong?"))
+    }
 }
