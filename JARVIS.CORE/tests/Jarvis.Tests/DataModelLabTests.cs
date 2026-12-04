@@ -65,6 +65,21 @@ public sealed class DataModelLabTests
         Assert.Empty(Rules(new([employee], [], [new("Employee", ["id"], ["department_id"])])));   // depends on the whole key: fine
     }
 
+    // ADR 0055 §1a: each finding says what kind of check produced it, and only declared dependencies yield 2NF or 3NF findings.
+    [Fact]
+    public void Findings_are_labelled_by_the_kind_of_check()
+    {
+        var contact = new ModelEntity("Contact", [A("phone1"), A("phone2")]);                                    // no key, and a repeating group
+        var line = new ModelEntity("OrderLine", [Pk("order_id"), Pk("product_id"), A("product_name")]);
+        var report = DataModelLab.Check(new([contact, line], [], [new("OrderLine", ["product_id"], ["product_name"])]));
+        Assert.Equal(DataModelLab.Structural, report.Findings.Single(f => f.Rule == "primary-key").Kind);
+        Assert.Equal(DataModelLab.Heuristic, report.Findings.Single(f => f.Rule == "1nf-repeating-group").Kind);
+        Assert.Equal(DataModelLab.FromDeclaredDependencies, report.Findings.Single(f => f.Rule == "2nf-partial-dependency").Kind);
+        Assert.Contains("\"Kind\":\"heuristic\"", System.Text.Json.JsonSerializer.Serialize(report));
+        var wide = new ModelEntity("Wide", [Pk("id"), .. Enumerable.Range(0, 11).Select(i => A($"a{i}"))]);
+        Assert.Equal(400, Assert.Throws<DomainException>(() => DataModelLab.Check(new([wide], [], [new("Wide", ["id"], Enumerable.Range(0, 11).Select(i => $"a{i}").ToArray())]))).StatusCode);
+    }
+
     [Fact]
     public void Input_is_bounded_and_malformed_models_are_refused()
     {

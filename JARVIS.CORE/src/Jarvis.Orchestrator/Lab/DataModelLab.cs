@@ -14,7 +14,17 @@ public sealed record DataModel(IReadOnlyList<ModelEntity> Entities, IReadOnlyLis
     IReadOnlyList<ModelDependency>? Dependencies = null);
 
 /// <summary>One finding: the rule broken, where, and why.</summary>
-public sealed record ModelFinding(string Rule, string Entity, string Detail);
+public sealed record ModelFinding(string Rule, string Entity, string Detail)
+{
+    // ADR 0055 §1a: what kind of check produced the finding. Structural rules follow from the model; the repeating-group rule is a naming
+    // heuristic; partial and transitive dependencies follow only from dependencies the owner declared.
+    public string Kind => Rule switch
+    {
+        "1nf-repeating-group" => DataModelLab.Heuristic,
+        "2nf-partial-dependency" or "3nf-transitive-dependency" => DataModelLab.FromDeclaredDependencies,
+        _ => DataModelLab.Structural,
+    };
+}
 public sealed record DataModelReport(IReadOnlyList<ModelFinding> Findings, string? Notice, string Version);
 
 /// <summary>
@@ -24,7 +34,8 @@ public sealed record DataModelReport(IReadOnlyList<ModelFinding> Findings, strin
 public static partial class DataModelLab
 {
     public const string Version = "data-model-v1";
-    public const int MaxEntities = 20, MaxAttributes = 30, MaxRelationships = 40, MaxDependencies = 60;
+    public const int MaxEntities = 20, MaxAttributes = 30, MaxRelationships = 40, MaxDependencies = 60, MaxDependencySide = 10;
+    public const string Structural = "structural", Heuristic = "heuristic", FromDeclaredDependencies = "from-declared-dependencies";
     public const string NoDependencies = "Normal form beyond 1NF can't be checked without your dependencies.";
 
     [GeneratedRegex(@"^(.*?)_?\d+$")] private static partial Regex Numbered();
@@ -75,6 +86,8 @@ public static partial class DataModelLab
         {
             Guard.Require(entities.TryGetValue(d.Entity, out var entity), 400, "A dependency names an entity that doesn't exist.");
             var names = entity!.Attributes.Select(a => a.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            Guard.Require(d.Determinant.Count <= MaxDependencySide && d.Dependent.Count <= MaxDependencySide, 400,
+                $"Each side of a dependency can name at most {MaxDependencySide} attributes.");
             Guard.Require(d.Determinant.Count >= 1 && d.Dependent.Count >= 1 && d.Determinant.Concat(d.Dependent).All(names.Contains), 400,
                 "A dependency must use the entity's own attributes on both sides.");
             var key = entity.Attributes.Where(a => a.Key == "primary").Select(a => a.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
