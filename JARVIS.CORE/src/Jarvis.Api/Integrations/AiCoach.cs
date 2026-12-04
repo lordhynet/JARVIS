@@ -79,6 +79,11 @@ public sealed class AiCoach(ITextReasoningProvider reasoning, IRuntimeStore stor
         Guard.Require(step?.GeneratedQuestionId is null && QuestionBank.All.Any(q => q.Id == attempt.QuestionId), 409,
             "AI feedback isn't available for AI-generated practice questions, because their reference answer isn't verified.");
         var question = QuestionBank.Get(attempt.QuestionId);
+        // ADR 0052: feedback is built from the reference, so while this question is open in an exam (any version: conservative) the
+        // tutor waits, refusing before any reservation or provider call.
+        var withheld = await store.ReadExamWithheldAsync(ct);
+        Guard.Require(!withheld.Any(w => w.QuestionId == attempt.QuestionId), 409,
+            "This question is in an unfinished exam. AI feedback on it waits until the exam step is done.");
         var generated = await Generate(ManagedAi.Operation("technical-coach", id, request.RequestId), id,
             new { Question = step?.Prompt ?? question.Prompt, Code = step?.CodeSnippet, Reference = step?.Reference ?? question.Reference, Answer = attempt.CurrentAnswer }, attempt.CurrentAnswer, true, ct);
         return await training.AssessAiAsync(id, new(request.RequestId, request.ExpectedRevision, request.TextRevision, generated.Scores, request.TimeZone), generated.Model, ct);
