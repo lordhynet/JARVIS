@@ -116,10 +116,32 @@ public sealed class LabAskServiceTests
         Assert.Equal(400, (await Refusal(() => lab.Ask(lab.Input(image: Convert.ToBase64String(ImageInputGatingTests.Png(2000, 10)))))).Item1);
         Assert.Equal((409, "Your drawing changed since you selected. Select again."), await Refusal(() => lab.Ask(lab.Input(revision: 2))));
         Assert.Equal(410, (await Refusal(() => lab.Asks.AskAsync(Owner, lab.Notebook, lab.Input() with { Incarnation = Guid.NewGuid() }))).Item1);
+        // LASK-L1: an oversized base64 string is refused before decoding, and the anchor must be a real box.
+        Assert.Equal(400, (await Refusal(() => lab.Ask(lab.Input(image: new string('A', LabAskService.MaximumImageBase64 + 4))))).Item1);
+        Assert.Equal((400, "The note's position isn't a valid box."), await Refusal(() => lab.Ask(lab.Input() with { Anchor = new(0, 0, 0, 10) })));
+        Assert.Equal(400, (await Refusal(() => lab.Ask(lab.Input() with { Anchor = new(float.NaN, 0, 10, 10) }))).Item1);
         Assert.Equal(403, (await Refusal(() => lab.Asks.AskAsync(new(false, "lab-phone", "hash", LabProtocol.Unlocked), lab.Notebook, lab.Input()))).Item1);
         Assert.Equal(0, lab.Provider.Calls);
         Assert.Null((await lab.Host.Services.GetRequiredService<IPrivacyReader>().ExportAsync(DateTimeOffset.UtcNow)).LabAskRequests);
         Assert.Empty(await lab.Host.Services.GetRequiredService<IRuntimeStore>().ReadAsync(s => s.UsageReservations.Values.ToArray()));
+    }
+
+    // LASK1: a replay returns its recorded answer whatever the drawing holds now; a fresh ask on a deleted notebook is 410.
+    [Fact]
+    public async Task A_replay_returns_its_answer_after_the_strokes_are_erased_or_the_notebook_deleted()
+    {
+        using var lab = await Build(); var input = lab.Input();
+        var first = await lab.Ask(input);
+        const string Erased = "{\"v\":1,\"strokes\":[{\"id\":\"c\",\"layer\":0,\"w\":3,\"c\":1,\"p\":[[1,2,0.5,8]]}],\"removed\":[\"a\"]}";
+        await lab.Notebooks.SaveCanvasAsync(Owner, lab.Notebook, new(Guid.NewGuid(), lab.Incarnation, 1, Erased));
+        var afterErase = await lab.Ask(input);
+        Assert.Equal((LabAskState.Stored, first.Note!.Id), (afterErase.State, afterErase.Note!.Id));
+        Assert.Equal(LabOverlayStatus.Stale, afterErase.Note.Status);                                    // the save staled it
+        await lab.Notebooks.DeleteAsync(Owner, lab.Notebook, new(Guid.NewGuid(), lab.Incarnation, 2));
+        var afterDelete = await lab.Ask(input);
+        Assert.Equal((LabAskState.Stored, (LabNoteView?)null), (afterDelete.State, afterDelete.Note));      // its note went with the notebook
+        Assert.Equal(1, lab.Provider.Calls);
+        Assert.Equal((410, "This notebook was deleted."), await Refusal(() => lab.Ask(lab.Input(revision: 3))));
     }
 
     [Fact]

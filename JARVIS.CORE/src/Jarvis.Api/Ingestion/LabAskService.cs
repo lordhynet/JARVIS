@@ -42,7 +42,10 @@ public sealed class LabAskService(ICoreTransaction transaction, IPrivacyReader p
         "Answer the question about what the drawing shows, in plain text, in at most 1,000 characters, with no markup or code blocks.",
         "If the image doesn't show enough to answer, say so briefly.");
 
-    private sealed record Start(LabAskRequestRecord Request, bool Fresh, byte[]? Png);
+    // The base64 length of the largest accepted image (1,048,576 bytes), checked before decoding.
+    public const int MaximumImageBase64 = (ReasoningImages.MaximumBytes + 2) / 3 * 4;
+
+    private sealed record Start(LabAskRequestRecord Request, bool Fresh, byte[]? Png, LabNoteView? Note = null);
 
     public async Task<LabAskResult> AskAsync(LabActor actor, Guid notebookId, LabAskInput input, CancellationToken ct = default)
     {
@@ -51,7 +54,11 @@ public sealed class LabAskService(ICoreTransaction transaction, IPrivacyReader p
             "A request ID, notebook, incarnation and revision are required.");
         var question = (input.Question ?? "").Trim();
         Guard.Require(question.Length is > 0 and <= LabAskLimits.QuestionMax, 400, $"Ask a question of at most {LabAskLimits.QuestionMax} characters.");
-        Guard.Require(input.Strokes is not null, 400, "Select part of the drawing first.");
+        var selection = LabCanvasInspector.NormalizeSelection(input.Strokes);
+        // LASK-L1: the image's size is bounded before it is decoded, and the note's anchor must be a real, non-empty box.
+        Guard.Require((input.Image ?? "").Length <= MaximumImageBase64, 400, "An image must be a PNG of at most 1 MB.");
+        Guard.Require(input.Anchor is null || float.IsFinite(input.Anchor.X) && float.IsFinite(input.Anchor.Y) && float.IsFinite(input.Anchor.Width) &&
+            float.IsFinite(input.Anchor.Height) && input.Anchor.Width > 0 && input.Anchor.Height > 0, 400, "The note's position isn't a valid box.");
         byte[] png;
         try { png = Convert.FromBase64String(input.Image ?? ""); }
         catch (FormatException) { throw new DomainException(400, "An image must be a PNG."); }
@@ -64,9 +71,7 @@ public sealed class LabAskService(ICoreTransaction transaction, IPrivacyReader p
         var start = await transaction.ExecuteAsync(async writes =>
         {
             await notebooks.RequireAuthorityAsync(writes, actor);
-            var notebook = await writes.ReadLabNotebookAsync(OwnerScope, notebookId);
-            Guard.Require(notebook is not null, 404, "Notebook not found.");
-            var selection = LabCanvasInspector.RequireSelection(notebook!.Canvas, input.Strokes!);
+            // LASK1: replay first, matched on the request alone, so a recorded answer is returned whatever the drawing holds now.
             var hash = SelectionHash(selection, question, png);
             if (await writes.ReadLabAskRequestAsync(OwnerScope, input.RequestId) is { } earlier)
             {
@@ -74,10 +79,15 @@ public sealed class LabAskService(ICoreTransaction transaction, IPrivacyReader p
                     earlier.SelectionHash == hash, 409, "That request ID was already used for a different question.");
                 Guard.Require(earlier.State is not (LabAskState.Preparing or LabAskState.Dispatched), 409,
                     "That question is still in progress or was interrupted. It is never retried automatically; ask again.");
-                return new Start(earlier, false, null);
+                var kept = earlier.OverlayId is { } overlay ? await writes.ReadLabOverlayAsync(OwnerScope, overlay) : null;
+                return new Start(earlier, false, null, kept is null ? null : LabNoteService.View(kept));
             }
-            Guard.Require(notebook.DeletedAt is null && notebook.Incarnation == input.Incarnation, 410, "This notebook was deleted.");
+            // A fresh request: the notebook, then its life and incarnation, then its revision, then the selection against its canvas.
+            var notebook = await writes.ReadLabNotebookAsync(OwnerScope, notebookId);
+            Guard.Require(notebook is not null, 404, "Notebook not found.");
+            Guard.Require(notebook!.DeletedAt is null && notebook.Incarnation == input.Incarnation, 410, "This notebook was deleted.");
             Guard.Require(notebook.Revision == input.Revision, 409, "Your drawing changed since you selected. Select again.");
+            LabCanvasInspector.RequireSelection(notebook.Canvas, selection);
             var notes = await writes.ListLabOverlaysAsync(OwnerScope, notebookId);
             Guard.Require(notes.Count(x => x.Status == LabOverlayStatus.Proposed) < LabAskLimits.ProposedPerNotebook, 409,
                 $"This notebook already has {LabAskLimits.ProposedPerNotebook} notes waiting for you. Accept or reject some first.");
@@ -88,7 +98,7 @@ public sealed class LabAskService(ICoreTransaction transaction, IPrivacyReader p
             await writes.SaveLabAskRequestAsync(request);
             return new Start(request, true, png);
         }, ct);
-        if (!start.Fresh) return await Outcome(start.Request, ct);
+        if (!start.Fresh) return new LabAskResult(start.Request.RequestId, start.Request.State, start.Request.Reason, start.Note);
 
         // Recorded as dispatched before the call: an interruption from here on is an unknown outcome, never retried automatically.
         var dispatched = start.Request with { State = LabAskState.Dispatched };
@@ -126,14 +136,14 @@ public sealed class LabAskService(ICoreTransaction transaction, IPrivacyReader p
         // 3. Store, behind the fences. The transaction refuses across an erasure, so then nothing at all is written.
         var finished = await transaction.ExecuteAsync(async writes =>
         {
-            async Task<LabAskRequestRecord> Finish(LabAskState state, string? reason, Guid? overlay = null)
+            async Task<LabAskResult> Finish(LabAskState state, string? reason, LabOverlayRecord? overlay = null)
             {
                 writes.Runtime.ProviderResults.Remove(input.RequestId);
                 var reservation = writes.Runtime.UsageReservations.GetValueOrDefault(input.RequestId);
                 var done = dispatched with { State = state, ModelRoute = route, Paid = reservation is null || reservation.ActualUsd is null or > 0m,
-                    ReservationId = reservation?.Id, Reason = Bound(reason), CompletedAt = clock.GetUtcNow(), OverlayId = overlay };
+                    ReservationId = reservation?.Id, Reason = Bound(reason), CompletedAt = clock.GetUtcNow(), OverlayId = overlay?.Id };
                 await writes.SaveLabAskRequestAsync(done);
-                return done;
+                return new LabAskResult(done.RequestId, done.State, done.Reason, overlay is null ? null : LabNoteService.View(overlay));
             }
             var notebook = await writes.ReadLabNotebookAsync(OwnerScope, notebookId);
             if (notebook is not { DeletedAt: null } || notebook.Incarnation != input.Incarnation)
@@ -145,19 +155,14 @@ public sealed class LabAskService(ICoreTransaction transaction, IPrivacyReader p
                 return await Finish(LabAskState.Discarded, "The note limit was reached during the question.");
             if (reply.Length is 0 or > LabAskLimits.NoteMax || !LabDerivationChecks.PlainText(reply))
                 return await Finish(LabAskState.Discarded, "The answer wasn't a short plain-text note and was not kept.");
-            var id = Guid.NewGuid(); var now = clock.GetUtcNow();
-            await writes.AddLabOverlayAsync(new LabOverlayRecord(OwnerScope, id, notebookId, input.Incarnation, input.RequestId, input.Revision, reply,
-                input.Anchor, LabOverlayStatus.Proposed, 1, false, now, now));
-            return await Finish(LabAskState.Stored, null, id);
+            var now = clock.GetUtcNow();
+            var note = new LabOverlayRecord(OwnerScope, Guid.NewGuid(), notebookId, input.Incarnation, input.RequestId, input.Revision, reply,
+                input.Anchor, LabOverlayStatus.Proposed, 1, false, now, now);
+            await writes.AddLabOverlayAsync(note);
+            return await Finish(LabAskState.Stored, null, note);
         }, ct);
-        return await Outcome(finished, ct);
+        return finished;
     }
-
-    private Task<LabAskResult> Outcome(LabAskRequestRecord request, CancellationToken ct) => transaction.ExecuteAsync(async writes =>
-    {
-        var note = request.OverlayId is { } id ? await writes.ReadLabOverlayAsync(OwnerScope, id) : null;
-        return new LabAskResult(request.RequestId, request.State, request.Reason, note is null ? null : LabNoteService.View(note));
-    }, ct);
 
     /// <summary>Binds a request id to its sorted selection, question and image, so the same id for another question is a conflict.</summary>
     public static string SelectionHash(IReadOnlyList<string> sortedStrokes, string question, byte[] png) =>
