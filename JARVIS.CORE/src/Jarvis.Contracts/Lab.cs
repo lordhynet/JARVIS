@@ -113,3 +113,30 @@ public static class LabDerivationLimits
 {
     public const int ItemsPerVersion = 5, ItemsPerOwner = 2_000, RequestsPerOwner = 10_000;
 }
+
+// ADR 0050 §4: a select-and-ask request, content-free. Uncertain provider outcomes stay Dispatched until reconciled.
+public enum LabAskState { Preparing, Dispatched, Stored, Discarded, Refused, Failed }
+
+public sealed record LabAskRequestRecord(string OwnerScope, Guid RequestId, Guid NotebookId, Guid Incarnation, long Revision, string SelectionHash,
+    LabAskState State, long Epoch, DateTimeOffset StartedAt, string? Origin = null, Guid? ReservationId = null, string? ModelRoute = null, bool Paid = false,
+    string? Reason = null, DateTimeOffset? CompletedAt = null, Guid? OverlayId = null);
+
+// ADR 0050 §3: an AI note, stored apart from the canvas. Only a Proposed note goes Stale; a rejected note's row is deleted.
+public enum LabOverlayStatus { Proposed, Accepted, Stale }
+
+public sealed record LabOverlayAnchor(float X, float Y, float Width, float Height);
+
+public sealed record LabOverlayRecord(string OwnerScope, Guid Id, Guid NotebookId, Guid Incarnation, Guid RequestId, long ProposedAgainstRevision,
+    string Text, LabOverlayAnchor? Anchor, LabOverlayStatus Status, int Revision, bool UndoUsed, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
+
+public enum LabOverlayDecision { Accept, Reject, Undo }
+
+// One owner decision on a note, content-free; ResultRevision is the note's revision after it (0 for a reject, whose row is gone).
+public sealed record LabOverlayDecisionRecord(string OwnerScope, Guid OperationId, Guid OverlayId, Guid NotebookId, LabOverlayDecision Decision,
+    int ResultRevision, DateTimeOffset At);
+
+// ADR 0050 §5 and owner answer 4: bounds, refused before any spend. A rejected note's row is gone, so it no longer counts.
+public static class LabAskLimits
+{
+    public const int ProposedPerNotebook = 20, OverlaysPerNotebook = 200, RequestsPerOwner = 10_000, NoteMax = 1_000, QuestionMax = 500;
+}

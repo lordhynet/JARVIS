@@ -53,7 +53,11 @@ public sealed record CoreDataExport(int SchemaVersion, DateTimeOffset ExportedAt
     // ADR 0048: derivation requests (content-free), validation records (numbers only) and derived items with their content.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<LabDerivationRequestRecord>? LabDerivationRequests = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<LabValidationRecord>? LabValidationRecords = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<LabDerivedItemRecord>? LabDerivedItems = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<LabDerivedItemRecord>? LabDerivedItems = null,
+    // ADR 0050: ask requests (content-free), AI notes with their text, and content-free note decisions.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<LabAskRequestRecord>? LabAskRequests = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<LabOverlayRecord>? LabNotebookOverlays = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<LabOverlayDecisionRecord>? LabOverlayDecisions = null);
 
 public sealed record LearningCreationExport(Guid RequestId, long Epoch, string Status,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? CreatedAt,
