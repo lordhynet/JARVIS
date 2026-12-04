@@ -87,6 +87,18 @@ public sealed class AlgorithmLabTests
         Assert.Equal(32, AlgorithmLab.Sort("quick-sort", Enumerable.Range(0, 32).Reverse().ToArray()).Result.Count);
     }
 
+    // ADR 0055 §1a: within the input bounds every supported trace stays under the 5,000-step cap; the largest inputs are checked.
+    [Fact]
+    public void The_largest_inputs_stay_within_the_step_cap()
+    {
+        var worst = Enumerable.Range(0, AlgorithmLab.MaxElements).Reverse().ToArray();
+        foreach (var sort in new[] { "insertion-sort", "merge-sort", "quick-sort" })
+            Assert.True(AlgorithmLab.Sort(sort, worst).Steps.Count <= AlgorithmLab.MaxSteps, sort);
+        var dense = Enumerable.Range(0, AlgorithmLab.MaxEdges).Select(i => (i % AlgorithmLab.MaxNodes, (i * 7 + 3) % AlgorithmLab.MaxNodes)).ToArray();
+        Assert.True(AlgorithmLab.Walk("bfs", AlgorithmLab.MaxNodes, dense, 0).Steps.Count <= AlgorithmLab.MaxSteps);
+        Assert.True(AlgorithmLab.Walk("dfs", AlgorithmLab.MaxNodes, dense, 0).Steps.Count <= AlgorithmLab.MaxSteps);
+    }
+
     [Fact]
     public void The_same_input_always_gives_the_same_trace()
     {

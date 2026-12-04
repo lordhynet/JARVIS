@@ -19,14 +19,20 @@ public sealed record AlgorithmTrace(string Algorithm, string Version, IReadOnlyL
 public static class AlgorithmLab
 {
     public const string Version = "algorithms-v1";
-    public const int MaxElements = 32, MaxNodes = 20, MaxEdges = 60;
+    public const int MaxElements = 32, MaxNodes = 20, MaxEdges = 60, MaxSteps = 5_000;
     public static readonly IReadOnlyList<string> Supported = ["insertion-sort", "merge-sort", "quick-sort", "binary-search", "bfs", "dfs"];
 
     private sealed class Recorder(IReadOnlyList<int> input)
     {
         public readonly List<AlgorithmStep> Steps = [];
         public int Comparisons, Swaps;
-        public void Add(string op, IReadOnlyList<int> involved, IReadOnlyList<int> state, string? note = null) =>
+        // ADR 0055 §1a: the total work is bounded too, not only the input size.
+        public void Add(string op, IReadOnlyList<int> involved, IReadOnlyList<int> state, string? note = null)
+        {
+            Guard.Require(Steps.Count < MaxSteps, 400, $"That trace would take more than {MaxSteps} steps.");
+            AddStep(op, involved, state, note);
+        }
+        private void AddStep(string op, IReadOnlyList<int> involved, IReadOnlyList<int> state, string? note) =>
             Steps.Add(new(Steps.Count, op, involved.ToArray(), state.ToArray(), Comparisons, Swaps, note));
         public AlgorithmTrace Done(string name, IReadOnlyList<int> result) => new(name, Version, input.ToArray(), Steps, result.ToArray(), Comparisons, Swaps);
     }
