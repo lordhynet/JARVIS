@@ -64,6 +64,8 @@ public sealed class LabNotebookService(ICoreTransaction transaction, IDeviceGran
             var current = await Live(writes, notebookId, request.Incarnation, request.BaseRevision);
             var saved = current with { Revision = current.Revision + 1, Canvas = canvas, CanvasChecksum = Hash(canvas), UpdatedAt = now };
             await writes.SaveLabNotebookAsync(saved);
+            // ADR 0050 §3: the drawing moved on, so notes still proposed against the old revision are stale (accepted ones stay).
+            await LabNoteService.MarkStaleAsync(writes, saved, now);
             return saved;
         });
     }
@@ -78,6 +80,8 @@ public sealed class LabNotebookService(ICoreTransaction transaction, IDeviceGran
             var current = await Live(writes, notebookId, request.Incarnation, request.BaseRevision);
             var tombstone = current with { Revision = current.Revision + 1, Title = "", Canvas = null, CanvasChecksum = "", UpdatedAt = now, DeletedAt = now };
             await writes.SaveLabNotebookAsync(tombstone);
+            // ADR 0050 §3: deleting a notebook deletes its AI notes with their text.
+            await writes.DeleteLabOverlaysForNotebookAsync(OwnerScope, notebookId);
             return tombstone;
         });
     }
