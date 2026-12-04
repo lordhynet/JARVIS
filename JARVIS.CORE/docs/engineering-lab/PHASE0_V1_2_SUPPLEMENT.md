@@ -182,18 +182,18 @@ The terms were read on 30 November 2026 and are recorded here as the first regis
 | ID | Phase | Where it's proven | Status |
 |---|---|---|---|
 | V12-01 | 1 | Android CI (same application ID and signing, audio-only regression); owner phone, then tablet | Partly in place: #86 mode switch with regression suite. The device check is the owner's. |
-| V12-02 | 2 | Core overlay fences and stale-revision tests; Android layer UI | Not started |
-| V12-03 | 2 | Select-and-ask bound to revision; a test that **no AI call happens per stroke** | Not started |
+| V12-02 | 2 | Core overlay fences and stale-revision tests; Android layer UI | Built and merged (ADR 0050): Core #173, #175; phone model #180, screen #181. Not tried on a device; off until the owner sets `Lab:Ask:Enabled` and a route's `ImageInputTokensMax` |
+| V12-03 | 2 | Select-and-ask bound to revision; a test that **no AI call happens per stroke** | Built and merged (ADR 0050, ADR 0051): #176, #177, #178; asks only on an explicit Ask, bound to the notebook revision |
 | V12-04 | 2 | Exam payload tests (answer absent server-side); assisted flag never clears | Not started |
 | V12-05 | 3 | Pure simulator event-log and invariant tests | Blocked on #43 review |
 | V12-06 | 2 | Fixture pipeline in CI, plus one owner-approved real fetch | Not started; gated by §4 review |
 | V12-07 | 2 | SSRF, rebinding, redirect, MIME, size, licence-denial and quarantine tests | Not started |
-| V12-08 | 2 | Validation lifecycle, version pinning, retirement, deduplication | Not started |
+| V12-08 | 2 | Validation lifecycle, version pinning, retirement, deduplication | Lesson questions into practice built and merged (ADR 0049): #168, #169, #170, #172 |
 | V12-09 | 2 | Fake-clock recall (extending `LearningItem`), diagnostic replanning | Not started |
 | V12-10 | 3 | Timestamp notes; "transcript unavailable" fallback | Not started |
 | V12-11 | 3 | Capacity, algorithm and ERD labs. **SQL and code execution blocked by §5.** | Not started |
-| V12-12 | 2 | Concurrent reservation tests; exhausted budget leaves cached practice usable | Not started |
-| V12-13 | 3 | Owner-scope, revision and handoff tests | Not started |
+| V12-12 | 2 | Concurrent reservation tests; exhausted budget leaves cached practice usable | Lab budget tests merged: #182 (interactive lane, spent budget leaves Lab use free); budget concurrency stays covered by `PaidAiTests` and the PostgreSQL budget tests |
+| V12-13 | 3 | Owner-scope, revision and handoff tests | AI notes across two phones merged: #183. Knowledge graph, mistake library and replay are not covered |
 | V12-14 | all | Architecture test: no family, student or pilot routes, tables or migrations | Required in every Lab PR |
 
 ## 9. Decisions
