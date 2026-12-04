@@ -1,6 +1,6 @@
 # ADR 0054: Source-linked and timestamp notes
 
-Status: **proposed** (Engineering Lab Phase 3, V12-10). Not built. Each implementation slice needs its own exact-source review.
+Status: **proposed, revision 2** (Engineering Lab Phase 3, V12-10). R2 answers design review E54-1 (current display permission) and E54-2 (bounds). Not built. Each implementation slice needs its own exact-source review.
 
 ## Context
 - **The owner asked on 4 December 2026 to build every remaining area.**
@@ -23,15 +23,26 @@ A `LabSourceNote` has:
 - **optional links:** a notebook id (to sketch from this note), and a "question for later" flag (pause-to-question). A flagged note shows in the recall view (ADR 0053) as a question the owner wrote, never as a generated card.
 - `CreatedAt`, `UpdatedAt`, a revision (edits use `expectedRevision`; a stale one is a 409), and soft deletion.
 
-### 2. What is shown, and the honest fallback
-- **Document note:**
-  - It shows the anchored excerpt, read live from the stored version's text at the range, with a "go to this place" link.
-  - If the version's text was purged (source excluded) or the hash no longer matches, the note keeps the owner's own text and shows **"The source text for this place is no longer stored."** No excerpt is copied into the note.
-- **Video note:**
-  - It shows the link with the timestamp (`t=` for a site that supports it), and always the line **"Transcript unavailable: JARVIS hasn't seen this video."**
-  - Nothing is generated or summarised about the video, and no transcript is fetched.
-  - A permitted transcript source is a later ADR, under the source rules (ADR 0045, ADR 0047).
-- **Excluding a source never deletes the owner's notes.** Their excerpts just stop showing. Privacy erasure deletes notes like all Lab data.
+### 2. What is shown: the current source permission decides (E54-1)
+- **The owner's own text is always shown.** It's theirs, and it never depends on the source.
+- **Anything taken from or pointing at the source is shown only when the source's current policy allows it.** This is `SourceRegistryPolicy.Permitted(entry)`, read in the same canonical read as the notes, for the owner and the granted phone alike, through the existing actor, grant, unlocked and epoch checks. Holding the stored text, or matching its hash, proves identity, not permission.
+  - **A document excerpt** needs `Excerpt` to be currently permitted (`StoreFull` is never taken as `Excerpt`), the stored version's text to be present, and its `ContentHash` to equal the note's anchor hash.
+  - **An anchor link** (the page with `#:~:text=`, or a video with `t=`) needs `Link` to be currently permitted. An **excluded** source has no operations, so it has no link either. A paused, proposed or never-fetch source is link-only.
+- **When something is withheld, the note says why,** with one fixed reason. It never claims more than is true:
+  - `excerpt-not-permitted`: "This source doesn't currently allow excerpts." The text may still be stored.
+  - `source-text-gone`: "The source text for this place is no longer stored." The text was purged.
+  - `source-changed`: "The stored text no longer matches this note's place." The hash differs.
+  - `link-not-permitted`: "This source is excluded, so no link is shown."
+- **Video notes:** they always show "Transcript unavailable: JARVIS hasn't seen this video." Nothing is generated about the video, and no transcript is fetched. The timestamped link is shown only under the `Link` rule above.
+- **Re-authorisation is explicit:** when the owner approves the source again (or widens its permissions), excerpts and links come back on the next read, because they are computed, not stored. A stale create, edit or replay of a note can't restore access: no note carries any permission.
+- **Unchanged:** excluding a source never deletes the owner's notes. Privacy erasure deletes notes like all Lab data. Attribution and private-use labels show with any excerpt.
+
+### 2a. Bounds on anchors, excerpts and responses (E54-2)
+- **Anchors:** a document range may be at most **20,000 characters** long, otherwise a 400. It still lies inside the stored text.
+- **Each rendered excerpt** shows at most **500 characters** from the start of the range. If the range is longer, it is visibly truncated ("…", with `Truncated = true` and the full range kept in the anchor for navigation). Nothing from the source is copied into the note.
+- **Lists are paged:** `GET …/notes?after=<cursor>&limit=`, with a default and maximum of **50 notes** per page, stable order (document place, then timestamp, then id), and an opaque cursor on the last item.
+- **Per-page budget:** at most **25,000 excerpt characters** in total. Once a page reaches the budget, its remaining notes still come with the owner's text and anchor, but without an excerpt, marked `excerpt-deferred`, and the next page starts fresh. Every eligible note is returned exactly once across pages. Permission and purge fallbacks don't count against the budget, and they can't bypass it.
+- **No new cache, store or scheduler.** Excerpts are read from the existing stored version, as ADR 0047's excerpt rule already limits a stored excerpt to 2,000 characters.
 
 ### 3. Routes (owner key; phone with the Lab grant, read and create only)
 - `GET /api/lab/v1/sources/{key}/notes`, ordered by document place, then by timestamp.
@@ -59,6 +70,17 @@ A `LabSourceNote` has:
 3. **Phone:** the read list and the video note form.
 
 ## Required tests (fixtures; no fetch, no paid call)
+- **Permission (E54-1):** with notes created while the source is approved, then the source paused, its excerpt permission narrowed, its terms changed, marked never-fetch, or excluded:
+  - owner and granted-phone reads keep the owner's text;
+  - no excerpt is shown without the current `Excerpt` permission, and no link without `Link` (excluded);
+  - each withheld item has its own fixed reason;
+  - re-approval brings them back;
+  - no fetch or provider call happens.
+- **Bounds (E54-2):**
+  - a 20,001-character range is a 400;
+  - a long stored text anchored by 500 overlapping notes keeps each excerpt at 500 characters (truncated and marked) and each page within 50 notes and 25,000 excerpt characters;
+  - paging returns every note exactly once in stable order;
+  - excerpt-deferred notes still carry the owner's text.
 - **Anchors:** a range outside the text is a 400; a video URL outside the source root is a 400; a timestamp out of range is a 400.
 - **Video:** a note always carries the "Transcript unavailable" line, and no transcript field exists.
 - **Purge:** excluding the source keeps the note's own text, drops the excerpt, and shows the "no longer stored" line; the note's stored row holds no source text at any time.
