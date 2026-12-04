@@ -50,14 +50,23 @@ public sealed class LabNoteService(ICoreTransaction transaction, LabNotebookServ
                 Guard.Require(done.OverlayId == noteId && done.NotebookId == notebookId && done.Decision == decision, 409,
                     "That operation ID was already used for a different decision.");
                 var still = await writes.ReadLabOverlayAsync(OwnerScope, noteId);
+                // LNOTE1: a reject is terminal and always replays. An accept or undo is acknowledged only while its notebook and note
+                // still exist (NB2: current tombstone authority before acknowledging a non-terminal replay).
+                if (decision != LabOverlayDecision.Reject)
+                {
+                    Guard.Require(await writes.ReadLabNotebookAsync(OwnerScope, notebookId) is { DeletedAt: null }, 410, "This notebook was deleted.");
+                    Guard.Require(still is not null, 410, "That note was rejected and removed.");
+                }
                 return new LabNoteDecisionResult(noteId, decision, still is null ? null : View(still), true);
             }
             var notebook = await writes.ReadLabNotebookAsync(OwnerScope, notebookId);
             Guard.Require(notebook is not null, 404, "Notebook not found.");
+            // LNOTE2: a deleted notebook's notes are deleted with it, so this is checked before the note is read.
+            Guard.Require(notebook!.DeletedAt is null, 410, "This notebook was deleted.");
             var now = clock.GetUtcNow();
             var note = await writes.ReadLabOverlayAsync(OwnerScope, noteId);
             Guard.Require(note is not null && note.NotebookId == notebookId, 404, "There's no note with that ID.");
-            Guard.Require(notebook!.DeletedAt is null && notebook.Incarnation == note!.Incarnation, 410, "This notebook was deleted.");
+            Guard.Require(notebook.Incarnation == note!.Incarnation, 410, "This notebook was deleted.");
             Guard.Require(note.Revision == expectedRevision, 409, "That note changed. Reload it.");
             var current = notebook.Revision == note.ProposedAgainstRevision;
             LabOverlayRecord? after;
@@ -92,7 +101,7 @@ public sealed class LabNoteService(ICoreTransaction transaction, LabNotebookServ
     public static async Task<int> MarkStaleAsync(ICoreTransactionWrites writes, LabNotebook notebook, DateTimeOffset at)
     {
         var stale = (await writes.ListLabOverlaysAsync(OwnerScope, notebook.Id))
-            .Where(x => x.Status == LabOverlayStatus.Proposed && x.ProposedAgainstRevision < notebook.Revision).ToArray();
+            .Where(x => x.Incarnation == notebook.Incarnation && x.Status == LabOverlayStatus.Proposed && x.ProposedAgainstRevision < notebook.Revision).ToArray();
         foreach (var note in stale) await writes.SaveLabOverlayAsync(note with { Status = LabOverlayStatus.Stale, Revision = note.Revision + 1, UpdatedAt = at });
         return stale.Length;
     }

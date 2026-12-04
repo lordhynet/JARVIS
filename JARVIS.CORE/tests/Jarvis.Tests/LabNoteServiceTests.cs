@@ -118,9 +118,42 @@ public sealed class LabNoteServiceTests
         await w.Notebooks.DeleteAsync(Owner, w.Notebook, new(Guid.NewGuid(), w.Incarnation, 1));
         Assert.Null((await w.Host.Services.GetRequiredService<IPrivacyReader>().ExportAsync(DateTimeOffset.UtcNow)).LabNotebookOverlays);
         Assert.Equal(404, (await Refusal(() => w.Notes.ListAsync(Owner, w.Notebook))).Item1);
-        Assert.Equal(404, (await Refusal(() => w.Decide(note, LabOverlayDecision.Accept, 1))).Item1);
+        Assert.Equal((410, "This notebook was deleted."), await Refusal(() => w.Decide(note, LabOverlayDecision.Accept, 1)));   // LNOTE2
         Assert.Equal(403, (await Refusal(() => w.Notes.ListAsync(new(false, "lab-phone", "hash", LabProtocol.Unlocked), w.Notebook))).Item1);
         Assert.Equal(400, (await Refusal(() => w.Notes.DecideAsync(Owner, w.Notebook, note, Guid.Empty, LabOverlayDecision.Accept, 1))).Item1);
+    }
+
+    // LNOTE1: an accept or undo replays only while its notebook and note still exist; a reject always replays.
+    [Fact]
+    public async Task A_replayed_accept_is_refused_once_the_note_or_notebook_is_gone_but_a_replayed_reject_still_answers()
+    {
+        using var w = await Build(); Guid kept = Guid.NewGuid(), other = Guid.NewGuid(), accept = Guid.NewGuid(), reject = Guid.NewGuid(), acceptOther = Guid.NewGuid();
+        await w.Add(kept, 1); await w.Add(other, 1);
+        await w.Decide(kept, LabOverlayDecision.Accept, 1, accept);
+        await w.Decide(kept, LabOverlayDecision.Reject, 2, reject);
+        Assert.Equal((410, "That note was rejected and removed."), await Refusal(() => w.Decide(kept, LabOverlayDecision.Accept, 1, accept)));
+        Assert.True((await w.Decide(kept, LabOverlayDecision.Reject, 2, reject)).Replayed);
+        await w.Decide(other, LabOverlayDecision.Accept, 1, acceptOther);
+        await w.Notebooks.DeleteAsync(Owner, w.Notebook, new(Guid.NewGuid(), w.Incarnation, 1));
+        Assert.Equal((410, "This notebook was deleted."), await Refusal(() => w.Decide(other, LabOverlayDecision.Accept, 1, acceptOther)));
+        Assert.True((await w.Decide(kept, LabOverlayDecision.Reject, 2, reject)).Replayed);
+    }
+
+    // LNOTE2: a note from another incarnation of the notebook is refused as gone, and isn't marked stale by this one.
+    [Fact]
+    public async Task A_note_from_another_incarnation_is_refused_and_left_alone()
+    {
+        using var w = await Build(); var old = Guid.NewGuid();
+        await w.Store.ExecuteAsync(async x =>
+        {
+            await x.AddLabOverlayAsync(new(LabNotebookService.OwnerScope, old, w.Notebook, Guid.NewGuid(), Guid.NewGuid(), 0, "Old note", null,
+                LabOverlayStatus.Proposed, 1, false, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
+            return 0;
+        });
+        Assert.Equal((410, "This notebook was deleted."), await Refusal(() => w.Decide(old, LabOverlayDecision.Accept, 1)));
+        await w.Notebooks.SaveCanvasAsync(Owner, w.Notebook, new(Guid.NewGuid(), w.Incarnation, 1, "{}"));
+        var stored = await w.Store.ExecuteAsync(async x => (await x.ReadLabOverlayAsync(LabNotebookService.OwnerScope, old))!);
+        Assert.Equal((LabOverlayStatus.Proposed, 1), (stored.Status, stored.Revision));                // LNOTE-L1: not this incarnation's
     }
 
     [Fact]
