@@ -75,6 +75,25 @@ public sealed class CapacityLabTests
     public void Out_of_range_or_non_finite_input_is_refused(CapacityInput input) =>
         Assert.Equal(400, Assert.Throws<DomainException>(() => CapacityLab.Estimate(input)).StatusCode);
 
+    // ADR 0055 §1a: workers and writes are graded exactly; an under-required worker count is wrong even within 5 per cent. Continuous
+    // figures are graded within the tolerance, and every figure carries its unit and its grading rule.
+    [Fact]
+    public void Counts_are_graded_exactly_and_continuous_figures_within_tolerance()
+    {
+        var e = CapacityLab.Estimate(Payments with { PeakRequestsPerSecond = 30_000, PerWorkerRequestsPerSecond = 300, HeadroomPercent = 0 });
+        var workers = e.Figures.Single(f => f.Name == "Workers");
+        Assert.Equal((100d, CapacityGrading.Exact), (workers.Value, workers.Grading));
+        Assert.True(CapacityLab.Grade(workers, 100));
+        Assert.False(CapacityLab.Grade(workers, 96));                                   // within 5 per cent, but too few workers
+        Assert.False(CapacityLab.Grade(workers, 104));
+        Assert.Equal(CapacityGrading.Exact, e.Figures.Single(f => f.Name == "Writes per day").Grading);
+        var bandwidth = e.Figures.First(f => f.Unit == "bytes/s");
+        Assert.Equal(CapacityGrading.Approximate, bandwidth.Grading);
+        Assert.True(CapacityLab.Grade(bandwidth, bandwidth.Value * 1.04));
+        Assert.False(CapacityLab.Grade(bandwidth, bandwidth.Value * 1.06));
+        Assert.All(e.Figures, f => Assert.False(string.IsNullOrWhiteSpace(f.Unit)));
+    }
+
     [Fact]
     public void Prediction_tolerance_is_five_per_cent_and_exact_for_zero()
     {

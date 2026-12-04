@@ -7,7 +7,10 @@ public sealed record CapacityInput(double PeakRequestsPerSecond, double MeanPayl
     double PerWorkerRequestsPerSecond, double HeadroomPercent, int ReplicationFactor, double? PricePerGbMonth = null, double? PricePerWorkerMonth = null);
 
 /// <summary>One computed value, with the formula that produced it written out and the inputs it used.</summary>
-public sealed record CapacityFigure(string Name, double Value, string Unit, string Formula);
+/// <summary>How a figure is graded (ADR 0055 §1a): exact for counts (workers, writes per day), approximate (±5 per cent) for continuous quantities.</summary>
+public enum CapacityGrading { Exact, Approximate }
+
+public sealed record CapacityFigure(string Name, double Value, string Unit, string Formula, CapacityGrading Grading = CapacityGrading.Approximate);
 
 public sealed record CapacityEstimate(IReadOnlyList<CapacityFigure> Figures, string Caveat, string Version);
 
@@ -43,12 +46,13 @@ public static class CapacityLab
         {
             new("Bandwidth", bandwidth, "bytes/s", $"peak RPS × mean payload = {rps:G} × {bytes:G}"),
             new("Bandwidth", bandwidth * 8 / 1_000_000, "Mbit/s", $"bytes/s × 8 ÷ 1,000,000 = {bandwidth:G} × 8 ÷ 1,000,000"),
-            new("Writes per day", writesPerDay, "writes/day", $"peak RPS × write fraction × 86,400 = {rps:G} × {input.WriteFraction:G} × 86,400"),
+            new("Writes per day", writesPerDay, "writes/day", $"peak RPS × write fraction × 86,400 = {rps:G} × {input.WriteFraction:G} × 86,400", CapacityGrading.Exact),
             new("Storage per day", storedPerDay / BytesPerGb, "GB/day",
                 $"writes/day × mean payload × replication ÷ 1,000,000,000 = {writesPerDay:G} × {bytes:G} × {input.ReplicationFactor} ÷ 1,000,000,000"),
             new("Storage for retention", retained / BytesPerGb, "GB", $"storage per day × retention days = {storedPerDay / BytesPerGb:G} × {input.RetentionDays:G}"),
             new("Workers", workers, "workers",
-                $"ceil(peak RPS ÷ RPS per worker × (1 + headroom)) = ceil({rps:G} ÷ {input.PerWorkerRequestsPerSecond:G} × {1 + input.HeadroomPercent / 100:G})"),
+                $"ceil(peak RPS ÷ RPS per worker × (1 + headroom)) = ceil({rps:G} ÷ {input.PerWorkerRequestsPerSecond:G} × {1 + input.HeadroomPercent / 100:G})",
+                CapacityGrading.Exact),
         };
         if (input.PricePerGbMonth is { } perGb)
             figures.Add(new("Storage cost", retained / BytesPerGb * perGb, "per month", $"retained GB × price per GB-month = {retained / BytesPerGb:G} × {perGb:G}"));
@@ -56,6 +60,14 @@ public static class CapacityLab
             figures.Add(new("Worker cost", workers * perWorker, "per month", $"workers × price per worker-month = {workers:G} × {perWorker:G}"));
         return new(figures, Caveat, Version);
     }
+
+    /// <summary>
+    /// Grades a prediction for one figure by its own rule: exact figures (workers, writes) must match exactly, so an under-required
+    /// worker count is wrong even within 5 per cent; approximate figures use <see cref="WithinTolerance"/>.
+    /// </summary>
+    public static bool Grade(CapacityFigure figure, double prediction) => figure.Grading == CapacityGrading.Exact
+        ? double.IsFinite(prediction) && prediction == figure.Value
+        : WithinTolerance(prediction, figure.Value);
 
     /// <summary>Whether a prediction is within the stated tolerance (±5 per cent; exact for a zero answer).</summary>
     public static bool WithinTolerance(double prediction, double answer) =>
