@@ -21,9 +21,15 @@ public sealed record ReviewedTextRates(ModelRoute Route, decimal SearchUsdPerCal
     }
     // A single server-side call can bill every configured hop. Cache writes and reads
     // partition input tokens, so reserve all input at the largest reviewed input rate.
-    public decimal MaximumCost(int input) => new[] { Route }.Concat(Fallbacks).Sum(route =>
-        (input * Math.Max(route.InputUsdPerMillion, Math.Max(route.CacheWriteUsdPerMillion ?? 0, route.CacheReadUsdPerMillion ?? 0)) +
+    // ADR 0051 §4: each image is priced at each hop's own reviewed per-image maximum, in decimal (no integer overflow).
+    public decimal MaximumCost(int input, int images = 0)
+    {
+        var hops = new[] { Route }.Concat(Fallbacks).ToArray();
+        Guard.Require(images >= 0 && (images == 0 || hops.All(r => r.ImageInputTokensMax is > 0)), 403, "This route doesn't take images.");
+        return hops.Sum(route => ((input + (decimal)images * (route.ImageInputTokensMax ?? 0)) *
+            Math.Max(route.InputUsdPerMillion, Math.Max(route.CacheWriteUsdPerMillion ?? 0, route.CacheReadUsdPerMillion ?? 0)) +
             route.OutputLimit * route.OutputUsdPerMillion) / 1_000_000m) + SearchUsdPerCall;
+    }
 }
 
 public sealed record ReviewedVoiceRates(VoiceMode Mode, ModelRoute Route, RealtimePricing Pricing);
@@ -78,6 +84,16 @@ public sealed class RateCard(IConfiguration config, TimeProvider clock)
         Guard.Require(!reload.HasChanged, 409, "Transcription settings changed during route selection.");
         return (model!, rate, key!);
     }
+    public const string ImageInputTokensMaxKey = "ImageInputTokensMax";
+    // ADR 0051 §3: absent means the route takes no images; anything but a whole number from 1 to 100,000 is a configuration error.
+    private static int? ImageMaximum(string? value)
+    {
+        if (value is null) return null;
+        Guard.Require(int.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var tokens) &&
+            tokens is > 0 and <= 100_000, 503, "Configure a reviewed per-image token maximum from 1 to 100,000.");
+        return tokens;
+    }
+
     public ReviewedTextRates ReadText(string profile, TextCapability capability, ReasoningDataClass dataClass, int? requestedLimit = null)
     {
         var reload = config.GetReloadToken(); var legacy = profile == "LegacyInterview";
@@ -113,6 +129,7 @@ public sealed class RateCard(IConfiguration config, TimeProvider clock)
         var cacheRead = config.GetValue<decimal?>(prefix + ConfigKeys.CacheReadUsdPerMillion);
         Guard.Require(cacheWrite is null or > 0 && cacheRead is null or > 0 && (!caching || provider == ProviderIds.Anthropic && cacheWrite > 0 && cacheRead > 0),
             503, "Prompt caching requires reviewed positive cache-write and cache-read rates on an Anthropic route.");
+        var imageMax = ImageMaximum(config[prefix + ImageInputTokensMaxKey]);
         var fallbacks = config.GetSection(prefix + ConfigKeys.Fallbacks).GetChildren().ToArray();
         Guard.Require(fallbacks.Length <= 3 && (fallbacks.Length == 0 || provider == ProviderIds.Anthropic), 503, "Configure at most three explicit Anthropic fallback rate cards.");
         var fallbackRoutes = new List<ModelRoute>();
@@ -126,13 +143,19 @@ public sealed class RateCard(IConfiguration config, TimeProvider clock)
             Guard.Require(fallbackInput > 0 && fallbackOutput > 0 && fallbackModel != model && fallbackRoutes.All(r => r.Model != fallbackModel) &&
                 fallbackWrite is null or > 0 && fallbackRead is null or > 0 && (!caching || fallbackWrite > 0 && fallbackRead > 0),
                 503, "Fallback models must be distinct and have complete reviewed rates, including enabled caching.");
-            var fallbackRevision = PrivacyData.Hash(JsonSerializer.Serialize(new { fallbackModel, fallbackDate, fallbackInput, fallbackOutput, fallbackWrite, fallbackRead, cap }));
+            var fallbackImage = ImageMaximum(fallback[ImageInputTokensMaxKey]);
+            // ADR 0051: the per-image maximum is part of the revision only when set, so existing revisions are unchanged.
+            var fallbackRevision = PrivacyData.Hash(fallbackImage is null
+                ? JsonSerializer.Serialize(new { fallbackModel, fallbackDate, fallbackInput, fallbackOutput, fallbackWrite, fallbackRead, cap })
+                : JsonSerializer.Serialize(new { fallbackModel, fallbackDate, fallbackInput, fallbackOutput, fallbackWrite, fallbackRead, cap, fallbackImage }));
             fallbackRoutes.Add(new(provider, fallbackModel!, profile, "text-routing-v1", fallbackRevision, fallbackDate, fallbackInput, fallbackOutput,
-                cap, capability, dataClass, CacheWriteUsdPerMillion: fallbackWrite, CacheReadUsdPerMillion: fallbackRead));
+                cap, capability, dataClass, CacheWriteUsdPerMillion: fallbackWrite, CacheReadUsdPerMillion: fallbackRead, ImageInputTokensMax: fallbackImage));
         }
-        var revision = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { provider, model, date, input, output, cap, search, allowed, caching, cacheWrite, cacheRead, fallbackRoutes }))));
+        var revision = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(imageMax is null
+            ? JsonSerializer.Serialize(new { provider, model, date, input, output, cap, search, allowed, caching, cacheWrite, cacheRead, fallbackRoutes })
+            : JsonSerializer.Serialize(new { provider, model, date, input, output, cap, search, allowed, caching, cacheWrite, cacheRead, fallbackRoutes, imageMax }))));
         var route = new ModelRoute(provider, model!, profile, "text-routing-v1", revision, date, input, output, cap, capability, dataClass,
-            CacheWriteUsdPerMillion: cacheWrite, CacheReadUsdPerMillion: cacheRead);
+            CacheWriteUsdPerMillion: cacheWrite, CacheReadUsdPerMillion: cacheRead, ImageInputTokensMax: imageMax);
         var limits = new BudgetLimits(config.GetValue(ConfigKeys.DailyLimitUsd, 2m), config.GetValue(ConfigKeys.MonthlyLimitUsd, 50m),
             config.GetValue(ConfigKeys.BackgroundLimitUsd, 15m), config.GetValue(ConfigKeys.VoiceLimitUsd, 30m), config.GetValue(ConfigKeys.InteractiveLimitUsd, 5m),
             ForgeMonthlyGbp: ForgeSettings.MonthlyAllowanceGbp(config));

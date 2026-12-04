@@ -38,13 +38,30 @@ public sealed class TextReasoningService(RateCard cards, IEnumerable<ITextReason
         Guard.Require(Enum.IsDefined(task.Capability) && Enum.IsDefined(task.DataClass) && Enum.IsDefined(task.Lane) &&
             task.Messages.Count is > 0 and <= 24 && task.Messages.All(m => m.Role is ChatRoles.User or ChatRoles.Assistant && !string.IsNullOrWhiteSpace(m.Text)), 400, "Invalid normalized reasoning request.");
         Guard.Require(!string.IsNullOrWhiteSpace(task.Instructions) && Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(task)) <= 180000, 400, "Reasoning context exceeded its bound.");
+        // ADR 0051 §2-§3: an image is checked before any route, attempt or reservation. The serialised task above never holds it.
+        var images = task.Images ?? [];
+        if (images.Count > 0)
+        {
+            Guard.Require(images.Count <= ReasoningImages.MaximumPerTask, 400, "Send at most one image.");
+            ReasoningImages.Validate(images[0]);
+            Guard.Require(task.Messages[^1].Role == ChatRoles.User, 400, "An image goes with the last user message.");
+            Guard.Require(task.DoNotCacheResult, 400, "A request with an image must not keep its reply.");
+            Guard.Require(task.DataClass == ReasoningDataClass.Personal, 403, "An image is sent only as personal data.");
+        }
         var rates = cards.ReadText(task.Profile, task.Capability, task.DataClass, task.OutputLimit);
         rates = rates with { Route = rates.Route with { CloudConsent = task.AllowCloudProcessing },
             Fallbacks = rates.Fallbacks.Select(r => r with { CloudConsent = task.AllowCloudProcessing }).ToArray() };
         Guard.Require(adapters.TryGetValue(rates.Route.Provider, out var adapter), 503, "The selected provider adapter is not installed. No fallback was attempted.");
         Guard.Require(adapter.Capabilities.Contains(task.Capability), 403, "The selected adapter cannot supply the required evidence or output capability. No fallback was attempted.");
+        if (images.Count > 0)
+        {
+            Guard.Require(rates.Route.ImageInputTokensMax is > 0 && rates.Fallbacks.All(r => r.ImageInputTokensMax is > 0), 403, "This route doesn't take images.");
+            Guard.Require(adapter.AcceptsImages, 403, "The selected adapter can't send images. No fallback was attempted.");
+        }
         budget.RequireConfigured();
-        var fingerprint = PrivacyData.Hash(JsonSerializer.Serialize(new { task, rates.Route }));
+        // ADR 0051 §1: a text-only task keeps its exact fingerprint; an image task adds the image's hash, never its bytes.
+        var fingerprint = images.Count == 0 ? PrivacyData.Hash(JsonSerializer.Serialize(new { task, rates.Route }))
+            : PrivacyData.Hash(JsonSerializer.Serialize(new { task, rates.Route, image = ReasoningImages.Sha256(images[0]) }));
         var cached = await store.UpdateAsync(s => {
             ManagedAi.RequireSourceCurrent(s, task.ScopeId, clock.GetUtcNow());
             if (s.ProviderAttempts.TryGetValue(task.OperationId, out var previous)) {
@@ -90,7 +107,7 @@ public sealed class TextReasoningService(RateCard cards, IEnumerable<ITextReason
             } catch { await Refused(CancellationToken.None); throw; }
         }
         return new(cached ? null : new AgentToolCharge(task.OperationId, task.ScopeId, rates.Route.Provider, rates.Route.Model,
-            rates.MaximumCost(Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(task)) + 32768), rates.Limits, task.Lane),
+            rates.MaximumCost(Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(task)) + 32768, images.Count), rates.Limits, task.Lane),
             cached ? task.OperationId : null, Dispatch, Refused);
     }
 }
