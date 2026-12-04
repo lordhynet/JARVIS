@@ -407,7 +407,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val strokes = view.selected.mapNotNull { document.stroke(it) }.filter { it.layer == InkLayer.Owner && it in document.visible }
         val box = LabNotesPolicy.bounds(strokes)
         if (box == null || !LabNotesPolicy.askable(question, strokes)) return
-        val generation = synchronized(inkLock) { notesGeneration }
+        val (generation, actionInk) = synchronized(inkLock) { notesGeneration to inkGeneration }
         val key = LabNotesPolicy.askKey(id, sync.revision, strokes.map { it.id }, question)
         val requestId = pendingAsks.claim(key)
         notesState.update { it.copy(busy = true, notice = null) }
@@ -431,7 +431,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             } catch (error: Exception) {
                 // A refusal is final for this request; only an unreachable Core keeps its ID for a retry.
                 if (LabNotesPolicy.failure(error, revoked(error)) != LabNoteFailure.Retry) pendingAsks.release(key, requestId)
-                noteFailed(client, generation, error, id, sync.revision)
+                noteFailed(client, generation, error, NoteAction(id, sync.revision, actionInk))
             }
         }
     }
@@ -445,7 +445,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         if (decision != LabNoteDecision.Reject && notesFence.current() != note.proposedAgainstRevision) {
             notesFence.publish { revision -> notesState.update { it.copy(notice = DRAWING_MOVED, revision = revision) } }; return
         }
-        val generation = synchronized(inkLock) { notesGeneration }
+        val (generation, actionInk) = synchronized(inkLock) { notesGeneration to inkGeneration }
         val key = "${note.id}:${decision.wire}:${note.revision}"
         val operation = pendingDecisions.claim(key)
         notesState.update { it.copy(busy = true, notice = null) }
@@ -463,34 +463,44 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 }
             } catch (error: Exception) {
                 if (LabNotesPolicy.failure(error, revoked(error)) != LabNoteFailure.Retry) pendingDecisions.release(key, operation)
-                noteFailed(client, generation, error, id, note.proposedAgainstRevision)
+                noteFailed(client, generation, error, NoteAction(id, note.proposedAgainstRevision, actionInk))
             }
         }
     }
 
-    /** [notebook] and [revision] name the drawing a refused ask or decision was made against, for a 409. */
-    private suspend fun noteFailed(client: CoreApi, generation: Int, error: Exception, notebook: String? = null, revision: Long? = null) {
+    /** The drawing a refused ask or decision was made against, and the ink generation it belonged to (LNS5). */
+    private data class NoteAction(val notebook: String, val revision: Long, val inkGeneration: Int)
+
+    private fun noteRecovery(client: CoreApi, generation: Int, action: NoteAction) = LabNoteRecovery(notesFence,
+        read = { client.labNotebook(locked(), it).revision },
+        classify = { LabNotesPolicy.failure(it, revoked(it)) },
+        authority = { labRefused(client, it) },
+        stillCurrent = {
+            notesCurrent(client, generation) && synchronized(inkLock) { inkGeneration == action.inkGeneration } &&
+                InkStore.notebookId(getApplication()) == action.notebook
+        },
+        present = { outcome, revision ->
+            notesState.update { it.copy(loading = false, busy = false, revision = revision, notice = when (outcome) {
+                LabNoteRecovery.Outcome.Ahead -> CORE_NEWER
+                LabNoteRecovery.Outcome.Gone -> GONE
+                else -> DRAWING_MOVED
+            }) }
+        },
+        // The action's own ink generation: inkSyncNotice does nothing for a generation that has been replaced.
+        conflict = { inkSyncNotice(action.inkGeneration, CORE_NEWER, conflict = true) })
+
+    private suspend fun noteFailed(client: CoreApi, generation: Int, error: Exception, action: NoteAction? = null) {
         if (error is CancellationException) throw error
         when (LabNotesPolicy.failure(error, revoked(error))) {
             LabNoteFailure.Revoke, LabNoteFailure.GrantLost, LabNoteFailure.Locked -> labRefused(client, error)
             LabNoteFailure.Gone -> if (notesCurrent(client, generation)) notesState.update { it.copy(loading = false, busy = false, notice = error.message ?: GONE) }
             // LNS2: a 409 means Core holds a newer drawing; re-judge the notes so the obsolete offer goes, not just a notice.
-            // Not every 409 is a moved drawing (a changed note, a used undo), so Core's own notebook revision decides. When Core is
-            // ahead, the refused revision is contradicted until reconciliation gives this phone a newer one, and the existing
-            // ink-conflict choices (reload, merge, save a copy) are offered. If Core can't be read, the revision is contradicted
-            // anyway (Accept and Undo withheld; Reject stays) without claiming Core is newer.
-            LabNoteFailure.DrawingChanged -> {
-                val core = if (notebook == null || revision == null) null else try { client.labNotebook(locked(), notebook).revision }
-                    catch (read: Exception) { if (read is CancellationException) throw read; null }
-                val ahead = core != null && revision != null && core > revision
-                if (notebook != null && revision != null && (ahead || core == null)) notesFence.contradict(notebook, revision)
-                notesFence.publish { current ->
-                    if (notesCurrent(client, generation)) notesState.update {
-                        it.copy(loading = false, busy = false, notice = if (ahead) CORE_NEWER else error.message ?: DRAWING_MOVED, revision = current)
-                    }
+            // Not every 409 is a moved drawing, so Core's own notebook revision decides, through LabNoteRecovery (LNS2, LNS4, LNS5).
+            LabNoteFailure.DrawingChanged ->
+                if (action != null) noteRecovery(client, generation, action).afterRefusal(action.notebook, action.revision)
+                else notesFence.publish { current ->
+                    if (notesCurrent(client, generation)) notesState.update { it.copy(loading = false, busy = false, notice = error.message ?: DRAWING_MOVED, revision = current) }
                 }
-                if (ahead) inkSyncNotice(synchronized(inkLock) { inkGeneration }, CORE_NEWER, conflict = true)
-            }
             LabNoteFailure.Refused ->
                 if (notesCurrent(client, generation)) notesState.update { it.copy(loading = false, busy = false, notice = error.message ?: REFUSED) }
             LabNoteFailure.Retry -> if (notesCurrent(client, generation)) notesState.update { it.copy(loading = false, busy = false, notice = LabSourcesReducer.UNREACHABLE) }

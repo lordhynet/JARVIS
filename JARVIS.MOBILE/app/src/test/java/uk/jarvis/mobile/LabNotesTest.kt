@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.async
 import uk.jarvis.mobile.contracts.CoreLabProtocol
 
 /** ADR 0050 on the phone: the routes it may reach, which strokes a box selects, the image size, the decisions offered and failures. */
@@ -160,6 +161,72 @@ class LabNotesTest {
         assertEquals(LabNotesPolicy.NO_REVISION, published.get())
         // And a completion that starts after the edit reads the edit's state, not anything earlier.
         assertEquals(LabNotesPolicy.NO_REVISION, fence.publish { it })
+    }
+
+    // LNS4/LNS5: the post-409 recovery, driven through its real transitions with recorded effects.
+    private class Recorded(var local: Pair<String, Long>? = "nb" to 1L, var current: Boolean = true) {
+        val fence = LabNotesFence { local }
+        val authority = mutableListOf<Exception>()
+        val presented = mutableListOf<Pair<LabNoteRecovery.Outcome, Long>>()
+        var conflicts = 0
+        // The phone's own rule for "revoked": a privacy change or a 401.
+        private fun revoked(e: Exception) = e is CorePrivacyException || e is CoreHttpException && e.status == 401
+        fun recovery(read: suspend (String) -> Long) = LabNoteRecovery(fence, read, { LabNotesPolicy.failure(it, revoked(it)) },
+            { authority += it }, { current }, { o, r -> presented += o to r }, { conflicts++ })
+    }
+
+    // LNS4: a recovery read refused for a known loss of authority goes to the Lab's handler and nothing else happens; other failures
+    // leave Core's revision unknown (Accept and Undo withheld, no conflict prompt); cancellation propagates untouched.
+    @Test
+    fun aRecoveryReadRefusedForAuthorityGoesToTheLabsHandlerOnly() = kotlinx.coroutines.runBlocking {
+        val losses = listOf(CoreHttpException(401, "x"), CorePrivacyException(), CoreHttpException(403, "x", CoreLabProtocol.REFUSAL_NOT_GRANTED),
+            CoreHttpException(403, "x", CoreLabProtocol.REFUSAL_LOCKED))
+        for (loss in losses) {
+            val r = Recorded()
+            assertEquals(LabNoteRecovery.Outcome.Authority, r.recovery { throw loss }.afterRefusal("nb", 1))
+            assertEquals(listOf<Exception>(loss), r.authority)
+            assertTrue(r.presented.isEmpty()); assertEquals(0, r.conflicts)
+            assertEquals(1L, r.fence.current())                                          // no recovery mutation
+        }
+        for (other in listOf<Exception>(CoreHttpException(403, "x"), java.io.IOException("offline"), CoreHttpException(503, "x"))) {
+            val r = Recorded()
+            assertEquals(LabNoteRecovery.Outcome.Unknown, r.recovery { throw other }.afterRefusal("nb", 1))
+            assertTrue(r.authority.isEmpty()); assertEquals(0, r.conflicts)
+            assertEquals(listOf(LabNoteRecovery.Outcome.Unknown to LabNotesPolicy.NO_REVISION), r.presented)
+        }
+        val gone = Recorded()
+        assertEquals(LabNoteRecovery.Outcome.Gone, gone.recovery { throw CoreHttpException(410, "x") }.afterRefusal("nb", 1))
+        assertEquals(1L, gone.fence.current()); assertEquals(0, gone.conflicts)
+        val cancelled = Recorded()
+        val thrown = runCatching { cancelled.recovery { throw kotlinx.coroutines.CancellationException("closed") }.afterRefusal("nb", 1) }.exceptionOrNull()
+        assertTrue(thrown is kotlinx.coroutines.CancellationException)
+        assertTrue(cancelled.authority.isEmpty() && cancelled.presented.isEmpty()); assertEquals(1L, cancelled.fence.current())
+    }
+
+    // LNS5: a recovery read held across a close and reopen (or a reload, or a switch of notebook or client) changes nothing when it
+    // finally answers, even that Core is ahead. A still-current answer presents the normal choices; one about something else contradicts
+    // nothing.
+    @Test
+    fun anOldRecoveryAnswerChangesNothingAndACurrentOneOffersReconciliation() = kotlinx.coroutines.runBlocking {
+        val old = Recorded()
+        val answer = kotlinx.coroutines.CompletableDeferred<Long>()
+        val pending = async { old.recovery { answer.await() }.afterRefusal("nb", 1) }
+        kotlinx.coroutines.yield()
+        old.current = false; old.local = "nb" to 3L                                      // closed, reopened and reloaded meanwhile
+        answer.complete(2)                                                                // A's answer: Core was ahead of A's revision 1
+        assertEquals(LabNoteRecovery.Outcome.Stale, pending.await())
+        assertTrue(old.presented.isEmpty()); assertEquals(0, old.conflicts)
+        assertEquals(3L, old.fence.current())                                            // the newer drawing's revision is untouched
+        old.local = "nb" to 1L; assertEquals(1L, old.fence.current())                    // and nothing was contradicted
+
+        val now = Recorded()
+        assertEquals(LabNoteRecovery.Outcome.Ahead, now.recovery { 2L }.afterRefusal("nb", 1))
+        assertEquals(listOf(LabNoteRecovery.Outcome.Ahead to LabNotesPolicy.NO_REVISION), now.presented)
+        assertEquals(1, now.conflicts)                                                    // reload, merge or save a copy is offered
+
+        val other = Recorded()
+        assertEquals(LabNoteRecovery.Outcome.NotMoved, other.recovery { 1L }.afterRefusal("nb", 1))
+        assertEquals(listOf(LabNoteRecovery.Outcome.NotMoved to 1L), other.presented); assertEquals(0, other.conflicts)
     }
 
     // LNS1: an older request completing after the notes were closed and reopened releases only its own ID; the newer request under the

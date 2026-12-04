@@ -80,6 +80,51 @@ internal class LabNotesFence(private val local: () -> Pair<String, Long>?) {
     @Synchronized fun <T> publish(write: (Long) -> T): T = write(current())
 }
 
+/**
+ * What follows a 409 on an ask or decision (ADR 0050, LNS2 to LNS5). Not every 409 is a moved drawing, so Core's own notebook
+ * revision is read. The calls are injected so the real transitions can be tested:
+ *
+ * - LNS4: the read can itself fail with a known loss of authority (401 or a privacy change, grant loss, the device locked). That goes
+ *   straight to the Lab's existing handler ([authority], which ignores a client that has been replaced) and nothing else happens.
+ *   Cancellation propagates. Any other failure leaves Core's revision unknown.
+ * - LNS5: every effect (contradiction, the notes' revision and notice, the ink-conflict prompt) is applied only while [stillCurrent]
+ *   says the action's own client, notes and ink generations and notebook are still the open ones, checked and applied together under
+ *   the fence. An answer that arrives after a close, reopen, reload or switch changes nothing.
+ */
+internal class LabNoteRecovery(
+    private val fence: LabNotesFence,
+    private val read: suspend (notebook: String) -> Long,
+    private val classify: (Exception) -> LabNoteFailure,
+    private val authority: (Exception) -> Unit,
+    private val stillCurrent: () -> Boolean,
+    private val present: (Outcome, revision: Long) -> Unit,
+    private val conflict: () -> Unit,
+) {
+    /** Ahead: Core holds a newer drawing. Unknown: Core couldn't be read. NotMoved: the 409 was about something else. */
+    enum class Outcome { Authority, Ahead, Unknown, NotMoved, Gone, Stale }
+
+    suspend fun afterRefusal(notebook: String, revision: Long): Outcome {
+        val core = try { read(notebook) } catch (error: Exception) {
+            if (error is kotlin.coroutines.cancellation.CancellationException) throw error
+            when (classify(error)) {
+                LabNoteFailure.Revoke, LabNoteFailure.GrantLost, LabNoteFailure.Locked -> { authority(error); return Outcome.Authority }
+                LabNoteFailure.Gone -> return commit(Outcome.Gone, notebook, revision)
+                else -> null
+            }
+        }
+        return commit(when { core == null -> Outcome.Unknown; core > revision -> Outcome.Ahead; else -> Outcome.NotMoved }, notebook, revision)
+    }
+
+    private fun commit(outcome: Outcome, notebook: String, revision: Long): Outcome = synchronized(fence) {
+        if (!stillCurrent()) return Outcome.Stale
+        // A revision Core is ahead of, or one that couldn't be confirmed, is withheld until reconciliation (Reject stays).
+        if (outcome == Outcome.Ahead || outcome == Outcome.Unknown) fence.contradict(notebook, revision)
+        fence.publish { current -> present(outcome, current) }
+        if (outcome == Outcome.Ahead) conflict()
+        outcome
+    }
+}
+
 internal object LabNotesPolicy {
     /** The notes' view of the drawing when it isn't exactly Core's copy (unsynced edits, a sync in flight): no Accept or Undo. */
     const val NO_REVISION = -1L
