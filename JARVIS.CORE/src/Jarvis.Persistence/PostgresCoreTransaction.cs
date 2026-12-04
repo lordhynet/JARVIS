@@ -341,6 +341,23 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
             Guard.Require(await ReadLabOverlayDecisionAsync(decision.OwnerScope, decision.OperationId) is null, 409, "That decision was already recorded.");
             db.LabOverlayDecisions.Add(LabOverlayDecisionRow.From(decision));
         }
+        public async Task<LabPlanRevisionRecord?> ReadLatestLabPlanRevisionAsync(string ownerScope) =>
+            (await db.LabPlanRevisions.Where(x => x.OwnerScope == ownerScope).OrderByDescending(x => x.Revision).FirstOrDefaultAsync(ct))?.Contract();
+        public async Task<LabPlanRevisionRecord?> ReadLabPlanRevisionByRequestAsync(string ownerScope, Guid requestId) =>
+            (await db.LabPlanRevisions.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope && x.RequestId == requestId, ct))?.Contract();
+        public async Task<IReadOnlyList<LabPlanRevisionRecord>> ListLabPlanRevisionsAsync(string ownerScope, int limit) =>
+            (await db.LabPlanRevisions.AsNoTracking().Where(x => x.OwnerScope == ownerScope).OrderByDescending(x => x.Revision)
+                .Take(Math.Clamp(limit, 1, LabPlanLimits.Revisions)).ToListAsync(ct)).Select(x => x.Contract()).ToArray();
+        public async Task AddLabPlanRevisionAsync(LabPlanRevisionRecord revision)
+        {
+            var latest = await db.LabPlanRevisions.Where(x => x.OwnerScope == revision.OwnerScope).MaxAsync(x => (int?)x.Revision, ct) ?? 0;
+            Guard.Require(revision.Revision == latest + 1, 409, "The plan changed. Reload it and try again.");
+            Guard.Require(!await db.LabPlanRevisions.AnyAsync(x => x.OwnerScope == revision.OwnerScope && x.RequestId == revision.RequestId, ct), 409,
+                "That plan request was already recorded.");
+            db.LabPlanRevisions.Add(LabPlanRevisionRow.From(revision));
+            db.LabPlanRevisions.RemoveRange(await db.LabPlanRevisions
+                .Where(x => x.OwnerScope == revision.OwnerScope && x.Revision <= revision.Revision - LabPlanLimits.Revisions).ToListAsync(ct));
+        }
         public async Task<int> CountPublishedLabItemsAsync(string ownerScope)
         {
             const int published = (int)LabDerivedItemStatus.Published;
