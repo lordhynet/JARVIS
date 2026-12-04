@@ -87,6 +87,28 @@ public sealed class ExamRevealTests
         Assert.Equal(404, await Status(() => f.Drills.RevealAsync(exam.Drill.Id, 5, new(Guid.NewGuid(), first.Drill.Revision), default)));
     }
 
+    // E206-1: only the identical request replays, even after the exam moved on; the same id with a different expected revision is refused.
+    // E206-2: a fresh request for an already-revealed step is refused with no change, so receipts and revisions can't grow, completed
+    // drills included; old accepted requests still replay.
+    [Fact]
+    public async Task Reveal_receipts_bind_their_revision_and_cannot_grow_by_repetition()
+    {
+        var f = new Fixture(); await f.Init();
+        var exam = await f.Start(exam: true);
+        var original = new RevealExamStepRequest(Guid.NewGuid(), exam.Drill.Revision);
+        await f.Drills.RevealAsync(exam.Drill.Id, 0, original, default);
+        await f.Answer((await f.Store.ReadAsync(s => s.TrainingDrills[exam.Drill.Id])));          // the exam moves on and completes
+        var after = await f.Store.ReadAsync(s => s.TrainingDrills[exam.Drill.Id]);
+        Assert.Equal("Completed", after.Status);
+        Assert.Equal(after.Revision, (await f.Drills.RevealAsync(exam.Drill.Id, 0, original, default)).Drill.Revision);   // identical replay
+        Assert.Equal(409, await Status(() => f.Drills.RevealAsync(exam.Drill.Id, 0, original with { ExpectedRevision = 999 }, default)));
+        for (var i = 0; i < 3; i++)
+            Assert.Equal(409, await Status(() => f.Drills.RevealAsync(exam.Drill.Id, 0, new(Guid.NewGuid(), after.Revision), default)));
+        var final = await f.Store.ReadAsync(s => s.TrainingDrills[exam.Drill.Id]);
+        Assert.Equal((after.Revision, 1), (final.Revision, final.Exam!.RevealedBy!.Count));
+        Assert.Equal(new ExamRevealReceipt(0, exam.Drill.Revision), final.Exam.RevealedBy[original.RequestId]);
+    }
+
     [Fact]
     public async Task Without_an_exam_attempts_and_drills_serialise_as_before()
     {

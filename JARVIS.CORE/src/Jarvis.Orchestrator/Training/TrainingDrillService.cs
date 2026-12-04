@@ -149,15 +149,20 @@ public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader ses
         Guard.Require(drill!.Exam is not null, 409, "Only an exam step can be revealed.");
         if (drill.Exam.RevealedBy?.TryGetValue(request.RequestId, out var revealed) == true)
         {
-            Guard.Require(revealed == stepIndex, 409, "That reveal request was used for another step.");
+            // Only the identical request replays: same step and the revision it originally expected (E206-1).
+            Guard.Require(revealed.Step == stepIndex && revealed.ExpectedRevision == request.ExpectedRevision, 409,
+                "That reveal request was used for different input.");
             return View(s, drill);
         }
         Guard.Require(s.TrainingDrills.Values.All(d => d.Exam?.RevealedBy?.ContainsKey(request.RequestId) != true), 409, "That reveal request was used for another exam.");
         Guard.Require(drill.Revision == request.ExpectedRevision, 409, "The exam changed. Reload it before revealing.");
         Guard.Require(drill.Status != "Cancelled", 409, "A cancelled exam can't be revealed.");
         Guard.Require(stepIndex >= 0 && stepIndex < drill.Steps.Count, 404, "That step isn't in this exam.");
+        // A step is revealed once: a fresh request for it changes nothing, so it is refused and state stays bounded (E206-2).
+        Guard.Require(drill.Exam.AssistedSteps?.Contains(stepIndex) != true, 409, "That step is already revealed. Reload the exam to see it.");
         var assisted = (drill.Exam.AssistedSteps ?? []).Append(stepIndex).Distinct().Order().ToArray();
-        var reveals = new Dictionary<Guid, int>(drill.Exam.RevealedBy ?? new Dictionary<Guid, int>()) { [request.RequestId] = stepIndex };
+        var reveals = new Dictionary<Guid, ExamRevealReceipt>(drill.Exam.RevealedBy ?? new Dictionary<Guid, ExamRevealReceipt>())
+            { [request.RequestId] = new ExamRevealReceipt(stepIndex, request.ExpectedRevision) };
         var updated = ExamPolicy.Close(drill with { Revision = drill.Revision + 1, Exam = drill.Exam with { AssistedSteps = assisted, RevealedBy = reveals } }, [stepIndex]);
         s.TrainingDrills[id] = updated;
         // An answer already saved for this step becomes assisted, and its card is rebuilt without it.

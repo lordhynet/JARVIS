@@ -35,8 +35,10 @@ public sealed record TrainingDrill(Guid Id, Guid SessionId, TrainingMode Mode, G
 public sealed record TrainingDrillExam(DateTimeOffset StartedAt, IReadOnlyList<int> ClosedSteps,
     // ADR 0052 §3: steps revealed before or after their answer. Only ever grows; omitted when none.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<int>? AssistedSteps = null,
-    // Each reveal request id, bound to the step it revealed, so a replay returns the same result and other input is refused.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyDictionary<Guid, int>? RevealedBy = null);
+    // Each accepted reveal request id, bound to the step it revealed and the revision it expected, so only the identical request replays.
+    // At most one per step: a fresh request for an already-revealed step is refused, so this never grows past the step count.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyDictionary<Guid, ExamRevealReceipt>? RevealedBy = null);
+public sealed record ExamRevealReceipt(int Step, int ExpectedRevision);
 public sealed record RevealExamStepRequest(Guid RequestId, int ExpectedRevision);
 
 // The language a practice drill is in, and the versions of the authored catalogue and profiles it was started under.
