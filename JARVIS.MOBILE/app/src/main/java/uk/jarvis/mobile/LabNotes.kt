@@ -39,7 +39,23 @@ data class InkBox(val left: Float, val top: Float, val right: Float, val bottom:
     }
 }
 
+/**
+ * LNS1: request and operation IDs kept until Core answers, one per key. A completion releases only the exact ID it was sent with, so
+ * an older request finishing after the notes were closed and reopened can never remove a newer request's ID under the same key, and
+ * that newer request's retry still replays instead of asking again.
+ */
+internal class LabPendingIds {
+    private val ids = HashMap<String, String>()
+    @Synchronized fun claim(key: String): String = ids.getOrPut(key) { java.util.UUID.randomUUID().toString() }
+    @Synchronized fun release(key: String, id: String) { if (ids[key] == id) ids.remove(key) }
+    @Synchronized fun held(key: String): String? = ids[key]
+    @Synchronized fun clear() = ids.clear()
+}
+
 internal object LabNotesPolicy {
+    /** The notes' view of the drawing when it isn't exactly Core's copy (unsynced edits, a sync in flight): no Accept or Undo. */
+    const val NO_REVISION = -1L
+
     /** Whether the open notebook is exactly Core's copy: created there, nothing unsynced, not deleted. Only then is a question asked. */
     fun askReady(sync: InkSyncState, ops: Int): Boolean =
         sync.incarnation != null && !sync.deletedOnCore && sync.pendingOperation == null && !InkSyncPolicy.needsSync(sync, ops)
@@ -107,8 +123,16 @@ internal object LabNotesPolicy {
         }
     }
 
-    /** The text shown with a note: its label, and why it's greyed when the drawing has moved on. */
-    fun caption(note: LabNoteDto): String = if (note.status == "Stale") "$LABEL · $STALE" else LABEL
+    /**
+     * The text shown with a note: its label, and why it's greyed when the drawing has moved on. LNS2: a proposed note is shown as
+     * moved on as soon as the current drawing isn't the one it was written against, before Core's own Stale reaches the list.
+     */
+    fun caption(note: LabNoteDto, currentRevision: Long = note.proposedAgainstRevision): String =
+        if (moved(note, currentRevision)) "$LABEL · $STALE" else LABEL
+
+    /** Whether a note is shown greyed: Core marked it Stale, or it is proposed against a drawing that has since changed. */
+    fun moved(note: LabNoteDto, currentRevision: Long): Boolean =
+        note.status == "Stale" || note.status == "Proposed" && note.proposedAgainstRevision != currentRevision
 
     /** What a failed ask or decision means. Losses of authority go through the Lab's own paths, as for every other Lab request. */
     fun failure(error: Exception, revoked: Boolean): LabNoteFailure = when {

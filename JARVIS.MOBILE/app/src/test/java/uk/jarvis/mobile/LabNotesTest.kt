@@ -97,6 +97,40 @@ class LabNotesTest {
         assertEquals("AI note, not verified · Your drawing changed since this was written.", LabNotesPolicy.caption(proposed.copy(status = "Stale")))
     }
 
+    // LNS2: notes are judged against the drawing as it is now. With unsynced edits only Reject is offered; once Core holds a newer
+    // revision, a proposed note shows as moved on before Core's own Stale arrives, and an accepted one stays accepted without Undo.
+    @Test
+    fun notesAreJudgedAgainstTheCurrentDrawing() {
+        val proposed = LabNoteDto(id = note, proposedAgainstRevision = 3, status = "Proposed")
+        val accepted = proposed.copy(status = "Accepted")
+        for (n in listOf(proposed, accepted)) assertEquals(listOf(LabNoteDecision.Reject), LabNotesPolicy.decisionsFor(n, LabNotesPolicy.NO_REVISION))
+        assertTrue(LabNotesPolicy.moved(proposed, 4)); assertTrue(LabNotesPolicy.moved(proposed, LabNotesPolicy.NO_REVISION))
+        assertFalse(LabNotesPolicy.moved(proposed, 3))
+        assertFalse(LabNotesPolicy.moved(accepted, 4))                                                   // ADR 0050 keeps accepted notes
+        assertEquals("AI note, not verified · Your drawing changed since this was written.", LabNotesPolicy.caption(proposed, 4))
+        assertEquals("AI note, not verified", LabNotesPolicy.caption(accepted, 4))
+    }
+
+    // LNS1: an older request completing after the notes were closed and reopened releases only its own ID; the newer request under the
+    // same key keeps its ID, so its retry replays. The same holds for decision operations.
+    @Test
+    fun anOlderCompletionNeverReleasesANewerRequestsId() {
+        val ids = LabPendingIds()
+        val a = ids.claim("k")
+        assertEquals(a, ids.claim("k"))                    // a retry in the same session reuses the ID
+        ids.clear()                                        // the notes close (background, access check)
+        val b = ids.claim("k")                             // a new explicit ask, same notebook, revision, selection and question
+        assertTrue(a != b)
+        ids.release("k", a)                                // A's late answer or refusal arrives
+        assertEquals(b, ids.held("k")); assertEquals(b, ids.claim("k"))   // B timed out: its retry still carries B
+        ids.release("k", b)
+        assertNull(ids.held("k"))
+        val decisions = LabPendingIds()
+        val first = decisions.claim("n:Accept:1"); decisions.clear(); val second = decisions.claim("n:Accept:1")
+        decisions.release("n:Accept:1", first)
+        assertEquals(second, decisions.held("n:Accept:1"))
+    }
+
     @Test
     fun failuresAreReadAsForOtherLabRequests() {
         assertEquals(LabNoteFailure.Revoke, LabNotesPolicy.failure(CoreHttpException(401, "x"), revoked = true))

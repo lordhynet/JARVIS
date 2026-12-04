@@ -62,7 +62,7 @@ fun LabNotesSection(view: LabNotesView, strokes: List<InkStroke>, load: () -> Un
                 label = { Text("Your question") }, modifier = Modifier.fillMaxWidth(), enabled = !view.busy)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { ask(question) }, Modifier.heightIn(min = 48.dp),
-                    enabled = !view.busy && question.trim().length in 1..LabNotesPolicy.MAX_QUESTION && view.selected.isNotEmpty()) {
+                    enabled = !view.busy && !view.loading && question.trim().length in 1..LabNotesPolicy.MAX_QUESTION && view.selected.isNotEmpty()) {
                     Text(if (view.busy) "Asking…" else "Ask", color = JarvisColors.Text)
                 }
                 OutlinedButton(onClick = { question = ""; cancelSelecting() }, Modifier.heightIn(min = 48.dp), enabled = !view.busy) {
@@ -74,11 +74,12 @@ fun LabNotesSection(view: LabNotesView, strokes: List<InkStroke>, load: () -> Un
         if (view.shown && !view.loading && view.notes.isEmpty()) Text("No AI notes on this notebook.", color = JarvisColors.Muted, fontSize = 13.sp)
         for (note in view.notes) {
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(JarvisColors.MintDeep).semantics { contentDescription = "AI note" }) {
-                Text(LabNotesPolicy.caption(note), color = if (note.status == "Stale") JarvisColors.Muted else JarvisColors.Amber, fontSize = 12.sp)
-                Text(note.text, color = if (note.status == "Stale") JarvisColors.Muted else JarvisColors.Text, fontSize = 14.sp)
+                val moved = LabNotesPolicy.moved(note, view.revision)
+                Text(LabNotesPolicy.caption(note, view.revision), color = if (moved) JarvisColors.Muted else JarvisColors.Amber, fontSize = 12.sp)
+                Text(note.text, color = if (moved) JarvisColors.Muted else JarvisColors.Text, fontSize = 14.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (decision in LabNotesPolicy.decisionsFor(note, view.revision))
-                        OutlinedButton(onClick = { decide(note, decision) }, Modifier.heightIn(min = 48.dp), enabled = !view.busy) {
+                        OutlinedButton(onClick = { decide(note, decision) }, Modifier.heightIn(min = 48.dp), enabled = !view.busy && !view.loading) {
                             Text(decision.label, color = JarvisColors.Text)
                         }
                 }
@@ -108,10 +109,7 @@ private fun SelectionCanvas(strokes: List<InkStroke>, box: InkBox?, selected: Se
     ) {
         for (stroke in strokes) {
             val color = if (stroke.id in selected) JarvisColors.Amber else JarvisColors.Mint.copy(alpha = 0.5f)
-            for (i in 1 until stroke.points.size) {
-                val a = stroke.points[i - 1]; val b = stroke.points[i]
-                drawLine(color, Offset(a.x * density, a.y * density), Offset(b.x * density, b.y * density), stroke.widthDp * density)
-            }
+            drawInk(stroke.points, color, stroke.widthDp, density)   // LNS3: as the main canvas draws it, a dot included
         }
         (box ?: start?.let { s -> end?.let { e -> InkBox.spanning(s.x, s.y, e.x, e.y) } })?.let { b ->
             drawRect(Color.White, Offset(b.left * density, b.top * density), Size(b.width * density, b.height * density), style = Stroke(2f))

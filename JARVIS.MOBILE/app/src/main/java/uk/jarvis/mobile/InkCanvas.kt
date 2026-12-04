@@ -113,7 +113,7 @@ fun InkCanvas(strokes: List<InkStroke>, onStroke: (InkStroke) -> Unit, onUndo: (
     }
 }
 
-private fun DrawScope.drawInk(points: List<InkPoint>, color: Color, widthDp: Float, density: Float) {
+internal fun DrawScope.drawInk(points: List<InkPoint>, color: Color, widthDp: Float, density: Float) {
     if (points.isEmpty()) return
     if (points.size == 1) { drawCircle(color, widthDp * density / 2, Offset(points[0].x * density, points[0].y * density)); return }
     val path = Path().apply {
