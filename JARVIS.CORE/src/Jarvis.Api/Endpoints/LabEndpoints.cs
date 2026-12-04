@@ -40,6 +40,10 @@ public static class LabEndpoints
         group.MapPost("/notebooks/{id:guid}/delete", (Guid id, DeleteLabNotebookRequest request, HttpContext context, LabNotebookService notebooks, CancellationToken ct) =>
         { RequireEpoch(context); return notebooks.DeleteAsync(Actor(context), id, request, ct); });
         // ADR 0050 §3: a notebook's AI notes, and the owner's accept, reject or undo on one.
+        // ADR 0050 §1: one explicit question about part of a notebook. The phone needs only its Lab grant (owner answer 2).
+        group.MapPost("/notebooks/{id:guid}/ask", (Guid id, Jarvis.Api.Ingestion.LabAskInput request, HttpContext context,
+            Jarvis.Api.Ingestion.LabAskService asks, CancellationToken ct) =>
+        { RequireEpoch(context); return asks.AskAsync(Actor(context), id, request, ct); });
         group.MapGet("/notebooks/{id:guid}/notes", (Guid id, HttpContext context, LabNoteService notes, CancellationToken ct) =>
             notes.ListAsync(Actor(context), id, ct));
         group.MapPost("/notebooks/{id:guid}/notes/{noteId:guid}/decision", (Guid id, Guid noteId, LabNoteDecisionRequest request, HttpContext context,
