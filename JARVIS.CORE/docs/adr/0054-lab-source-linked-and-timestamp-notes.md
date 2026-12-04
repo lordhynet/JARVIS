@@ -83,7 +83,7 @@ A `LabSourceNote` has:
   - excerpt-deferred notes still carry the owner's text.
 - **Anchors:** a range outside the text is a 400; a video URL outside the source root is a 400; a timestamp out of range is a 400.
 - **Video:** a note always carries the "Transcript unavailable" line, and no transcript field exists.
-- **Purge:** excluding the source keeps the note's own text, drops the excerpt, and shows the "no longer stored" line; the note's stored row holds no source text at any time.
+- **Purge and exclusion:** excluding the source keeps the note's own text and shows `excerpt-not-permitted` and `link-not-permitted` (permission is checked first); a source whose text was purged but which is permitted again shows `source-text-gone`; the note's stored row holds no source text at any time.
 - **Edits:** a stale `expectedRevision` is a 409; create is idempotent per request id; delete is idempotent.
 - **Caps:** the per-owner and per-source caps.
 - **Privacy:** notes are in export and gone after erase; PostgreSQL round trip.
