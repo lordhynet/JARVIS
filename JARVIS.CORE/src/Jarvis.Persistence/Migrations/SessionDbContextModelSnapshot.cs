@@ -718,6 +718,67 @@ namespace Jarvis.Persistence.Migrations
                     b.ToTable("InterviewRecordings", (string)null);
                 });
 
+            modelBuilder.Entity("Jarvis.Persistence.LabAskRequestRow", b =>
+                {
+                    b.Property<string>("OwnerScope")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("Epoch")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("Incarnation")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ModelRoute")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<Guid>("NotebookId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Origin")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<Guid?>("OverlayId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("Paid")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<Guid?>("ReservationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("Revision")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("SelectionHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("State")
+                        .HasColumnType("integer");
+
+                    b.HasKey("OwnerScope", "RequestId");
+
+                    b.ToTable("LabAskRequests", (string)null);
+                });
+
             modelBuilder.Entity("Jarvis.Persistence.LabDerivationRequestRow", b =>
                 {
                     b.Property<string>("OwnerScope")
@@ -955,6 +1016,70 @@ namespace Jarvis.Persistence.Migrations
                     b.ToTable("LabMutationReceipts", (string)null);
                 });
 
+            modelBuilder.Entity("Jarvis.Persistence.LabNotebookOverlayRow", b =>
+                {
+                    b.Property<string>("OwnerScope")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<float?>("AnchorHeight")
+                        .HasColumnType("real");
+
+                    b.Property<float?>("AnchorWidth")
+                        .HasColumnType("real");
+
+                    b.Property<float?>("AnchorX")
+                        .HasColumnType("real");
+
+                    b.Property<float?>("AnchorY")
+                        .HasColumnType("real");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("Incarnation")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("NotebookId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("ProposedAgainstRevision")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<bool>("UndoUsed")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("OwnerScope", "Id");
+
+                    b.HasIndex("OwnerScope", "NotebookId");
+
+                    b.HasIndex("OwnerScope", "RequestId")
+                        .IsUnique();
+
+                    b.ToTable("LabNotebookOverlays", (string)null);
+                });
+
             modelBuilder.Entity("Jarvis.Persistence.LabNotebookRow", b =>
                 {
                     b.Property<string>("OwnerScope")
@@ -1001,6 +1126,35 @@ namespace Jarvis.Persistence.Migrations
                     b.HasIndex("OwnerScope", "UpdatedAt");
 
                     b.ToTable("LabNotebooks", (string)null);
+                });
+
+            modelBuilder.Entity("Jarvis.Persistence.LabOverlayDecisionRow", b =>
+                {
+                    b.Property<string>("OwnerScope")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<Guid>("OperationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("At")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Decision")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("NotebookId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("OverlayId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("ResultRevision")
+                        .HasColumnType("integer");
+
+                    b.HasKey("OwnerScope", "OperationId");
+
+                    b.ToTable("LabOverlayDecisions", (string)null);
                 });
 
             modelBuilder.Entity("Jarvis.Persistence.LabSourceChangeRow", b =>

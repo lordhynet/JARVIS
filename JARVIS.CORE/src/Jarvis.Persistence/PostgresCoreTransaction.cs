@@ -277,6 +277,70 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
             var stored = await db.LabDerivedItems.Where(x => x.OwnerScope == ownerScope).Where(committed).ToListAsync(ct);
             return stored.Concat(db.LabDerivedItems.Local.Where(x => x.OwnerScope == ownerScope)).Distinct().ToList();
         }
+        // ADR 0050. SQL sees committed values only; tracked rows (added, changed or deleted in this transaction) are merged in.
+        public async Task<LabAskRequestRecord?> ReadLabAskRequestAsync(string ownerScope, Guid requestId) =>
+            (db.LabAskRequests.Local.SingleOrDefault(x => x.OwnerScope == ownerScope && x.RequestId == requestId) ??
+                await db.LabAskRequests.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope && x.RequestId == requestId, ct))?.Contract();
+        public async Task<int> CountLabAskRequestsAsync(string ownerScope) =>
+            await db.LabAskRequests.CountAsync(x => x.OwnerScope == ownerScope, ct) +
+            db.ChangeTracker.Entries<LabAskRequestRow>().Count(e => e.State == EntityState.Added && e.Entity.OwnerScope == ownerScope);
+        public async Task SaveLabAskRequestAsync(LabAskRequestRecord request)
+        {
+            var row = db.LabAskRequests.Local.SingleOrDefault(x => x.OwnerScope == request.OwnerScope && x.RequestId == request.RequestId) ??
+                await db.LabAskRequests.SingleOrDefaultAsync(x => x.OwnerScope == request.OwnerScope && x.RequestId == request.RequestId, ct);
+            if (row is null) { row = new() { OwnerScope = request.OwnerScope, RequestId = request.RequestId }; db.LabAskRequests.Add(row); }
+            row.Apply(request);
+        }
+        private bool Live(LabNotebookOverlayRow row) => db.Entry(row).State is not (EntityState.Deleted or EntityState.Detached);
+        private async Task<LabNotebookOverlayRow?> OverlayRowAsync(string ownerScope, Guid id)
+        {
+            var row = db.LabNotebookOverlays.Local.SingleOrDefault(x => x.OwnerScope == ownerScope && x.Id == id) ??
+                await db.LabNotebookOverlays.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope && x.Id == id, ct);
+            return row is not null && Live(row) ? row : null;
+        }
+        private async Task<List<LabNotebookOverlayRow>> NotebookOverlayRowsAsync(string ownerScope, Guid notebookId)
+        {
+            var stored = await db.LabNotebookOverlays.Where(x => x.OwnerScope == ownerScope && x.NotebookId == notebookId).ToListAsync(ct);
+            return stored.Concat(db.LabNotebookOverlays.Local.Where(x => x.OwnerScope == ownerScope && x.NotebookId == notebookId)).Distinct().Where(Live).ToList();
+        }
+        public async Task AddLabOverlayAsync(LabOverlayRecord overlay)
+        {
+            Guard.Require(overlay.Revision == 1 && overlay.Text.Length is > 0 and <= LabAskLimits.NoteMax, 409, "A new note starts at revision 1 with its text.");
+            var exists = db.LabNotebookOverlays.Local.Any(x => x.OwnerScope == overlay.OwnerScope && (x.Id == overlay.Id || x.RequestId == overlay.RequestId)) ||
+                await db.LabNotebookOverlays.AnyAsync(x => x.OwnerScope == overlay.OwnerScope && (x.Id == overlay.Id || x.RequestId == overlay.RequestId), ct);
+            Guard.Require(!exists, 409, "That request already stored its note.");
+            var row = new LabNotebookOverlayRow { OwnerScope = overlay.OwnerScope, Id = overlay.Id }; row.Apply(overlay); db.LabNotebookOverlays.Add(row);
+        }
+        public async Task<LabOverlayRecord?> ReadLabOverlayAsync(string ownerScope, Guid id) => (await OverlayRowAsync(ownerScope, id))?.Contract();
+        public async Task<IReadOnlyList<LabOverlayRecord>> ListLabOverlaysAsync(string ownerScope, Guid notebookId) =>
+            (await NotebookOverlayRowsAsync(ownerScope, notebookId)).OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).Select(x => x.Contract()).ToArray();
+        // Revision is the row's concurrency token, so a stale save fails the transaction as well as this check.
+        public async Task SaveLabOverlayAsync(LabOverlayRecord overlay)
+        {
+            var row = await OverlayRowAsync(overlay.OwnerScope, overlay.Id);
+            Guard.Require(row is not null && overlay.Revision == row.Revision + 1, 409, "That note changed at the same time. Reload it.");
+            row!.Apply(overlay);
+        }
+        public async Task DeleteLabOverlayAsync(string ownerScope, Guid id)
+        {
+            var row = await OverlayRowAsync(ownerScope, id);
+            Guard.Require(row is not null, 404, "There's no note with that ID.");
+            db.LabNotebookOverlays.Remove(row!);
+        }
+        public async Task<int> DeleteLabOverlaysForNotebookAsync(string ownerScope, Guid notebookId)
+        {
+            var rows = await NotebookOverlayRowsAsync(ownerScope, notebookId);
+            db.LabNotebookOverlays.RemoveRange(rows);
+            return rows.Count;
+        }
+        public async Task<LabOverlayDecisionRecord?> ReadLabOverlayDecisionAsync(string ownerScope, Guid operationId) =>
+            (db.LabOverlayDecisions.Local.SingleOrDefault(x => x.OwnerScope == ownerScope && x.OperationId == operationId) ??
+                await db.LabOverlayDecisions.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope && x.OperationId == operationId, ct))?.Contract();
+        public async Task AddLabOverlayDecisionAsync(LabOverlayDecisionRecord decision)
+        {
+            Guard.Require(await ReadLabOverlayDecisionAsync(decision.OwnerScope, decision.OperationId) is null, 409, "That decision was already recorded.");
+            db.LabOverlayDecisions.Add(LabOverlayDecisionRow.From(decision));
+        }
         public async Task<int> CountPublishedLabItemsAsync(string ownerScope)
         {
             const int published = (int)LabDerivedItemStatus.Published;
