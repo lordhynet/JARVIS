@@ -51,7 +51,7 @@ public sealed class LabAskService(ICoreTransaction transaction, IPrivacyReader p
             "A request ID, notebook, incarnation and revision are required.");
         var question = (input.Question ?? "").Trim();
         Guard.Require(question.Length is > 0 and <= LabAskLimits.QuestionMax, 400, $"Ask a question of at most {LabAskLimits.QuestionMax} characters.");
-        Guard.Require(input.Strokes is not null && input.Strokes.All(id => !string.IsNullOrEmpty(id)), 400, "A selected stroke ID is missing.");   // LCINV-L1
+        Guard.Require(input.Strokes is not null, 400, "Select part of the drawing first.");
         byte[] png;
         try { png = Convert.FromBase64String(input.Image ?? ""); }
         catch (FormatException) { throw new DomainException(400, "An image must be a PNG."); }

@@ -46,6 +46,7 @@ public static class LabCanvasInspector
     {
         Guard.Require(selected is { Count: > 0 }, 400, "Select part of the drawing first.");
         Guard.Require(selected!.Count <= MaximumSelected, 400, $"Select at most {MaximumSelected} strokes.");
+        Guard.Require(selected.All(id => !string.IsNullOrEmpty(id)), 400, "A selected stroke ID is missing.");   // LCINV-L1
         Guard.Require(selected.Distinct(StringComparer.Ordinal).Count() == selected.Count, 400, "A stroke was selected twice.");
         var visible = VisibleOwnerStrokes(canvas);
         Guard.Require(selected.All(visible.Contains), 400, "The selection includes a stroke that isn't in your drawing now.");

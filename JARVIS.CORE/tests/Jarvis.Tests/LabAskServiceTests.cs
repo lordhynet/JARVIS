@@ -110,7 +110,7 @@ public sealed class LabAskServiceTests
         using var lab = await Build();
         Assert.Equal(400, (await Refusal(() => lab.Ask(lab.Input(question: "")))).Item1);
         Assert.Equal(400, (await Refusal(() => lab.Ask(lab.Input(question: new string('q', 501))))).Item1);
-        Assert.Equal(400, (await Refusal(() => lab.Ask(lab.Input(strokes: ["a", ""])))).Item1);                    // LCINV-L1
+        Assert.Equal((400, "A selected stroke ID is missing."), await Refusal(() => lab.Ask(lab.Input(strokes: ["a", ""]))));   // LCINV-L1
         Assert.Equal(400, (await Refusal(() => lab.Ask(lab.Input(strokes: ["a", "zz"])))).Item1);                  // not in the drawing
         Assert.Equal(400, (await Refusal(() => lab.Ask(lab.Input(image: "not base64!")))).Item1);
         Assert.Equal(400, (await Refusal(() => lab.Ask(lab.Input(image: Convert.ToBase64String(ImageInputGatingTests.Png(2000, 10)))))).Item1);
