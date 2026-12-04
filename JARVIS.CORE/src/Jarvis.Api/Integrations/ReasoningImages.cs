@@ -32,17 +32,4 @@ public static class ReasoningImages
     /// <summary>The image's SHA-256 as lower-case hex: what a task's fingerprint carries instead of its bytes (ADR 0051 §1).</summary>
     public static string Sha256(ReasoningImage image) => Convert.ToHexString(SHA256.HashData(image.Data)).ToLowerInvariant();
 
-    /// <summary>
-    /// ADR 0051 §2 and §4: an adapter builds its payload with this placeholder where the image goes, so the size cap, the reservation
-    /// check and the fingerprint all measure text only. The image is put in only when the HTTP body is built, and only into a JSON
-    /// string value that is exactly the placeholder (one, or the request is refused).
-    /// </summary>
-    public static string Placeholder(Guid operationId) => $"jarvis-image:{operationId:N}";
-
-    public static string Insert(string textJson, Guid operationId, string replacement)
-    {
-        var quoted = "\"" + Placeholder(operationId) + "\"";
-        Guard.Require(textJson.Split(quoted).Length == 2, 400, "The request text can't be sent with an image.");
-        return textJson.Replace(quoted, "\"" + replacement + "\"", StringComparison.Ordinal);
-    }
 }

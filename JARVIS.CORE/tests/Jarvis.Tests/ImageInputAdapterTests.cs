@@ -7,6 +7,7 @@ using Jarvis.Contracts;
 using Jarvis.Orchestrator.Intelligence;
 using Jarvis.Orchestrator.Runtime;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Jarvis.Tests;
@@ -118,13 +119,74 @@ public sealed class ImageInputAdapterTests
         await AssertKeptNowhere(host.Services, image, task.OperationId);
     }
 
-    [Fact]
-    public void The_image_goes_only_where_the_placeholder_is_a_whole_json_string()
+    private static WebApplicationFactory<Program> OpenAi(ProviderFactory root) => root.WithWebHostBuilder(b =>
     {
-        var id = Guid.NewGuid(); var placeholder = ReasoningImages.Placeholder(id);
-        var json = JsonSerializer.Serialize(new { a = placeholder, b = "text mentioning " + placeholder });
-        Assert.Equal(JsonSerializer.Serialize(new { a = "IMG", b = "text mentioning " + placeholder }), ReasoningImages.Insert(json, id, "IMG"));
-        Assert.Equal(400, Assert.Throws<DomainException>(() => ReasoningImages.Insert(JsonSerializer.Serialize(new { a = placeholder, b = placeholder }), id, "IMG")).StatusCode);
-        Assert.Equal(400, Assert.Throws<DomainException>(() => ReasoningImages.Insert("{}", id, "IMG")).StatusCode);
+        b.UseSetting($"AI:{Profile}:Model", "gpt-4.1-mini"); b.UseSetting($"AI:{Profile}:RateCardModel", "gpt-4.1-mini");
+        b.UseSetting($"AI:{Profile}:RateCardDate", DateTime.UtcNow.ToString("yyyy-MM-dd"));
+        b.UseSetting($"AI:{Profile}:InputUsdPerMillion", "0.4"); b.UseSetting($"AI:{Profile}:OutputUsdPerMillion", "1.6");
+        b.UseSetting($"AI:{Profile}:{RateCard.ImageInputTokensMaxKey}", "1600");
+    });
+
+    private static WebApplicationFactory<Program> Anthropic(ProviderFactory root) => root.WithWebHostBuilder(b =>
+    {
+        b.UseSetting("Anthropic:ApiKey", "fixture-anthropic-key");
+        b.UseSetting($"AI:{Profile}:Provider", "anthropic"); b.UseSetting($"AI:{Profile}:Model", Claude); b.UseSetting($"AI:{Profile}:RateCardModel", Claude);
+        b.UseSetting($"AI:{Profile}:RateCardDate", DateTime.UtcNow.ToString("yyyy-MM-dd"));
+        b.UseSetting($"AI:{Profile}:AllowedDataClasses:0", "Personal");
+        b.UseSetting($"AI:{Profile}:InputUsdPerMillion", "2"); b.UseSetting($"AI:{Profile}:OutputUsdPerMillion", "4");
+        b.UseSetting($"AI:{Profile}:{RateCard.ImageInputTokensMaxKey}", "1600");
+    });
+
+    private static HttpResponseMessage OpenAiReply() => new(HttpStatusCode.OK) { Content = new StringContent(
+        """{"status":"completed","usage":{"input_tokens":900,"output_tokens":20},"output":[{"type":"message","content":[{"type":"output_text","text":"Fine."}]}]}""",
+        Encoding.UTF8, "application/json") };
+
+    private static HttpResponseMessage AnthropicReply() => new(HttpStatusCode.OK) { Content = JsonContent.Create(new { model = Claude, stop_reason = "end_turn",
+        usage = new { input_tokens = 1500, output_tokens = 30, cache_creation_input_tokens = 0, cache_read_input_tokens = 0 },
+        content = new[] { new { type = "text", text = "Fine." } } }) };
+
+    // IMGA1: no text can collide with how the image is put into the request. A message that is exactly the old marker is sent as
+    // written, with the image beside it, on both adapters.
+    [Theory]
+    [InlineData("openai")]
+    [InlineData("anthropic")]
+    public async Task Any_message_text_is_sent_as_written_with_the_image(string provider)
+    {
+        var image = ImageInputGatingTests.Png(64, 48, 2_000); var operation = Guid.NewGuid(); var text = $"jarvis-image:{operation:N}";
+        JsonElement sent = default;
+        using var root = new ProviderFactory(async request =>
+        {
+            sent = (await request.Content!.ReadFromJsonAsync<JsonElement>()).Clone();
+            return provider == "openai" ? OpenAiReply() : AnthropicReply();
+        });
+        using var host = provider == "openai" ? OpenAi(root) : Anthropic(root);
+        var task = Task(image) with { OperationId = operation, Messages = [new(ChatRoles.User, text)] };
+        Assert.Equal("Fine.", (await host.Services.GetRequiredService<ITextReasoningProvider>().ReasonAsync(task, default)).Text);
+        var parts = (provider == "openai" ? sent.GetProperty("input") : sent.GetProperty("messages")).EnumerateArray().Last().GetProperty("content").EnumerateArray().ToArray();
+        if (provider == "openai")
+            Assert.Equal((text, "data:image/png;base64," + Convert.ToBase64String(image)),
+                (parts[0].GetProperty("text").GetString(), parts[1].GetProperty("image_url").GetString()));
+        else
+            Assert.Equal((Convert.ToBase64String(image), text), (parts[0].GetProperty("source").GetProperty("data").GetString(), parts[1].GetProperty("text").GetString()));
+    }
+
+    // IMGA-L1 (ADR 0051 §5): after a provider error and after a dropped connection, nothing of the image is kept anywhere, and the
+    // error says nothing of it.
+    [Theory]
+    [InlineData("openai", "error")]
+    [InlineData("openai", "dropped")]
+    [InlineData("anthropic", "error")]
+    [InlineData("anthropic", "dropped")]
+    public async Task A_failed_or_uncertain_call_keeps_nothing_of_the_image(string provider, string failure)
+    {
+        var image = ImageInputGatingTests.Png(64, 48, 3_000);
+        using var root = new ProviderFactory(request => failure == "error"
+            ? System.Threading.Tasks.Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent("{}", Encoding.UTF8, "application/json") })
+            : throw new HttpRequestException("connection dropped"));
+        using var host = provider == "openai" ? OpenAi(root) : Anthropic(root);
+        var task = Task(image);
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => host.Services.GetRequiredService<ITextReasoningProvider>().ReasonAsync(task, default));
+        Assert.DoesNotContain(Convert.ToBase64String(image)[..32], error.ToString());
+        await AssertKeptNowhere(host.Services, image, task.OperationId);
     }
 }

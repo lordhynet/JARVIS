@@ -28,22 +28,27 @@ public sealed class OpenAiResponsesAdapter(ManagedAi ai) : ITextReasoningAdapter
     public async Task<AdapterTextResult> ExecuteAsync(TextReasoningTask task, ReviewedTextRates rates, CancellationToken ct)
     {
         var image = task.Images is { Count: > 0 } images ? images[0] : null;
-        object input = image is not null
-            ? task.Messages.Select((m, i) => i == task.Messages.Count - 1
-                ? (object)new { role = m.Role, content = new object[] { new { type = "input_text", text = m.Text },
-                    new { type = "input_image", image_url = ReasoningImages.Placeholder(task.OperationId), detail = ImageDetail } } }
-                : new { role = m.Role, content = m.Text }).ToArray()
-            : task.Messages.Count == 1 && task.Messages[0].Role == ChatRoles.User ? task.Messages[0].Text :
-            task.Messages.Select(m => new { role = m.Role, content = m.Text }).ToArray();
         var model = rates.Route.Model; var max_output_tokens = rates.Route.OutputLimit; var instructions = task.Instructions;
-        object payload = task.Capability switch {
-            TextCapability.GroundedPublicSearch => new { model, store = false, max_output_tokens, instructions, input,
-                tools = new[] { new { type = "web_search", search_context_size = "low" } }, max_tool_calls = 1, include = new[] { "web_search_call.action.sources" } },
-            TextCapability.JsonReasoning => new { model, store = false, max_output_tokens, instructions, input, text = new { format = new { type = "json_object" } } },
-            _ => (object)new { model, store = false, max_output_tokens, instructions, input }
-        };
+        // IMGA1: built with an empty image URL to measure and fingerprint, and with the data URL to send. Text-only input is unchanged.
+        object Build(string imageUrl)
+        {
+            object input = image is not null
+                ? task.Messages.Select((m, i) => i == task.Messages.Count - 1
+                    ? (object)new { role = m.Role, content = new object[] { new { type = "input_text", text = m.Text },
+                        new { type = "input_image", image_url = imageUrl, detail = ImageDetail } } }
+                    : new { role = m.Role, content = m.Text }).ToArray()
+                : task.Messages.Count == 1 && task.Messages[0].Role == ChatRoles.User ? task.Messages[0].Text :
+                task.Messages.Select(m => new { role = m.Role, content = m.Text }).ToArray();
+            return task.Capability switch {
+                TextCapability.GroundedPublicSearch => new { model, store = false, max_output_tokens, instructions, input,
+                    tools = new[] { new { type = "web_search", search_context_size = "low" } }, max_tool_calls = 1, include = new[] { "web_search_call.action.sources" } },
+                TextCapability.JsonReasoning => new { model, store = false, max_output_tokens, instructions, input, text = new { format = new { type = "json_object" } } },
+                _ => (object)new { model, store = false, max_output_tokens, instructions, input }
+            };
+        }
+        var payload = Build("");
         var result = await ai.TextAsync(task.OperationId, task.ScopeId, task.Profile, payload, task.Lane, ct, rates, preReserved: true, cacheResult: !task.DoNotCacheResult,
-            image: image);
+            image: image, imagePayload: image is null ? null : Build("data:image/png;base64," + Convert.ToBase64String(image.Data)));
         var text = ManagedAi.Output(result); var citations = new List<GroundingCitation>();
         if (task.Capability == TextCapability.GroundedPublicSearch) {
             foreach (var item in result.GetProperty("output").EnumerateArray()) if (item.TryGetProperty("content", out var contents))
@@ -80,18 +85,24 @@ public sealed class AnthropicMessagesAdapter(IHttpClientFactory clients, IRuntim
         Guard.Require(task.Capability != TextCapability.GroundedPublicSearch && rates.Route.Provider == Provider, 403, "Selected adapter cannot supply that capability.");
         var image = task.Images is { Count: > 0 } images ? images[0] : null;
         Guard.Require(image is null || task.DoNotCacheResult, 403, "A request with an image must not keep its reply.");
-        var payload = new Dictionary<string, object> {
-            ["model"] = rates.Route.Model, ["max_tokens"] = rates.Route.OutputLimit,
-            ["system"] = rates.PromptCachingEnabled ? new object[] { new { type = "text", text = task.Instructions,
-                cache_control = new { type = "ephemeral", ttl = "5m" } } } : task.Instructions,
-            ["messages"] = task.Messages.Select((m, i) => image is not null && i == task.Messages.Count - 1
-                ? (object)new { role = m.Role, content = new object[] {
-                    new { type = "image", source = new { type = "base64", media_type = ReasoningImages.Png, data = ReasoningImages.Placeholder(task.OperationId) } },
-                    new { type = "text", text = m.Text } } }
-                : new { role = m.Role, content = m.Text }).ToArray()
-        };
-        if (rates.Fallbacks.Count > 0) payload["fallbacks"] = rates.Fallbacks.Select(r => new { model = r.Model, max_tokens = r.OutputLimit }).ToArray();
-        // ADR 0051: json is the text-only payload; the image is priced at each hop's reviewed maximum and inserted only into the body.
+        // IMGA1: built with empty image data to measure and fingerprint, and with the base64 data to send. Text-only payloads are unchanged.
+        Dictionary<string, object> Build(string imageData)
+        {
+            var built = new Dictionary<string, object> {
+                ["model"] = rates.Route.Model, ["max_tokens"] = rates.Route.OutputLimit,
+                ["system"] = rates.PromptCachingEnabled ? new object[] { new { type = "text", text = task.Instructions,
+                    cache_control = new { type = "ephemeral", ttl = "5m" } } } : task.Instructions,
+                ["messages"] = task.Messages.Select((m, i) => image is not null && i == task.Messages.Count - 1
+                    ? (object)new { role = m.Role, content = new object[] {
+                        new { type = "image", source = new { type = "base64", media_type = ReasoningImages.Png, data = imageData } },
+                        new { type = "text", text = m.Text } } }
+                    : new { role = m.Role, content = m.Text }).ToArray()
+            };
+            if (rates.Fallbacks.Count > 0) built["fallbacks"] = rates.Fallbacks.Select(r => new { model = r.Model, max_tokens = r.OutputLimit }).ToArray();
+            return built;
+        }
+        var payload = Build("");
+        // ADR 0051: json is the text-only payload; the image is priced at each hop's reviewed maximum and is only in the body sent.
         var json = JsonSerializer.Serialize(payload);
         var fingerprint = PrivacyData.Hash(Provider + task.Profile + json + (image is null ? "" : "\n" + ReasoningImages.Sha256(image)));
         var previous = await store.ReadAsync(s => s.ProviderResults.GetValueOrDefault(task.OperationId), ct);
@@ -107,8 +118,7 @@ public sealed class AnthropicMessagesAdapter(IHttpClientFactory clients, IRuntim
             using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.anthropic.com/v1/messages");
             request.Headers.Add("x-api-key", rates.ApiKey); request.Headers.Add("anthropic-version", ApiVersion);
             if (rates.Fallbacks.Count > 0) request.Headers.Add("anthropic-beta", FallbackBeta);
-            request.Content = new StringContent(image is null ? json : ReasoningImages.Insert(json, task.OperationId, Convert.ToBase64String(image.Data)),
-                Encoding.UTF8, "application/json");
+            request.Content = new StringContent(image is null ? json : JsonSerializer.Serialize(Build(Convert.ToBase64String(image.Data))), Encoding.UTF8, "application/json");
             using var response = await Jarvis.Api.Operations.CoreObservability.SendAsync(clients.CreateClient("providers"), request, Provider, ct);
             ProviderRetryAfter.RequireSuccess(response, clock.GetUtcNow());
             result = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: ct);
