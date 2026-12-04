@@ -354,6 +354,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     /** Under inkLock: the open notebook is [id]; notes of any other notebook are retired and cleared from the screen (LNS6). */
     private fun followNotebookLocked(id: String?): Boolean = notesSession.follow(id).also { if (it) notesState.value = LabNotesView() }
 
+    /**
+     * LNS6: a currentness check and the notes change it allows, in one inkLock commit, the lock the Lab closes and switches notebook
+     * under. Nothing a retired request does can reach a newer view.
+     */
+    private fun publishNotesIfCurrent(client: CoreApi, generation: Int, change: (LabNotesView) -> LabNotesView) =
+        synchronized(inkLock) { if (notesCurrent(client, generation)) notesState.update(change) }
+
     /** Under inkLock: admits a notes request captured for [captured] only if it is still the open notebook (LNS6). */
     private fun admitNotesLocked(captured: String): LabNotesSession.Admission? =
         notesSession.admit(captured, InkStore.notebookId(getApplication()))?.also { if (it.cleared) notesState.value = LabNotesView() }
@@ -380,8 +387,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         if (state.value.lab != LabStatus.Granted || locked() || notesState.value.loading || notesState.value.busy) return
         val (id, _, _) = syncedNotebook() ?: run { notesState.update { it.copy(shown = true, notice = NOT_SYNCED) }; return }
         // LNS6: an id captured before a switch of notebook is dropped here; it never changes which notebook the notes follow.
-        val (generation, changes) = synchronized(inkLock) { admitNotesLocked(id)?.let { it.generation to notesChanges } } ?: return
-        notesState.update { it.copy(shown = true, loading = true, notice = null) }
+        // Admission and the loading flag commit together: a switch can't land between them and leave the new notebook "loading".
+        val (generation, changes) = synchronized(inkLock) {
+            admitNotesLocked(id)?.let { admitted -> notesState.update { it.copy(shown = true, loading = true, notice = null) }; admitted.generation to notesChanges }
+        } ?: return
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val list = client.labNotes(locked(), id)
@@ -417,10 +426,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val box = LabNotesPolicy.bounds(strokes)
         if (box == null || !LabNotesPolicy.askable(question, strokes)) return
         // LNS6: a selection or note from a notebook that has since been switched away from is not acted on.
-        val (generation, actionInk) = synchronized(inkLock) { admitNotesLocked(id)?.takeIf { !it.cleared }?.let { it.generation to inkGeneration } } ?: return
         val key = LabNotesPolicy.askKey(id, sync.revision, strokes.map { it.id }, question)
-        val requestId = pendingAsks.claim(key)
-        notesState.update { it.copy(busy = true, notice = null) }
+        // Admission, the request ID and the busy flag commit together under inkLock.
+        val (generation, actionInk, requestId) = synchronized(inkLock) {
+            admitNotesLocked(id)?.takeIf { !it.cleared }?.let { admitted ->
+                val claimed = pendingAsks.claim(key); notesState.update { it.copy(busy = true, notice = null) }
+                Triple(admitted.generation, inkGeneration, claimed)
+            }
+        } ?: return
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val image = android.util.Base64.encodeToString(LabSelectionImage.png(strokes, box), android.util.Base64.NO_WRAP)
@@ -456,10 +469,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             notesFence.publish { revision -> notesState.update { it.copy(notice = DRAWING_MOVED, revision = revision) } }; return
         }
         // LNS6: a selection or note from a notebook that has since been switched away from is not acted on.
-        val (generation, actionInk) = synchronized(inkLock) { admitNotesLocked(id)?.takeIf { !it.cleared }?.let { it.generation to inkGeneration } } ?: return
         val key = "${note.id}:${decision.wire}:${note.revision}"
-        val operation = pendingDecisions.claim(key)
-        notesState.update { it.copy(busy = true, notice = null) }
+        // Admission, the operation ID and the busy flag commit together under inkLock.
+        val (generation, actionInk, operation) = synchronized(inkLock) {
+            admitNotesLocked(id)?.takeIf { !it.cleared }?.let { admitted ->
+                val claimed = pendingDecisions.claim(key); notesState.update { it.copy(busy = true, notice = null) }
+                Triple(admitted.generation, inkGeneration, claimed)
+            }
+        } ?: return
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val result = client.labDecide(locked(), id, note.id, LabNoteDecisionBody(operation, decision.wire, note.revision))
@@ -505,17 +522,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         if (error is CancellationException) throw error
         when (LabNotesPolicy.failure(error, revoked(error))) {
             LabNoteFailure.Revoke, LabNoteFailure.GrantLost, LabNoteFailure.Locked -> labRefused(client, error)
-            LabNoteFailure.Gone -> if (notesCurrent(client, generation)) notesState.update { it.copy(loading = false, busy = false, notice = error.message ?: GONE) }
+            LabNoteFailure.Gone -> publishNotesIfCurrent(client, generation) { it.copy(loading = false, busy = false, notice = error.message ?: GONE) }
             // LNS2: a 409 means Core holds a newer drawing; re-judge the notes so the obsolete offer goes, not just a notice.
             // Not every 409 is a moved drawing, so Core's own notebook revision decides, through LabNoteRecovery (LNS2, LNS4, LNS5).
             LabNoteFailure.DrawingChanged ->
                 if (action != null) noteRecovery(client, generation, action).afterRefusal(action.notebook, action.revision)
-                else notesFence.publish { current ->
-                    if (notesCurrent(client, generation)) notesState.update { it.copy(loading = false, busy = false, notice = error.message ?: DRAWING_MOVED, revision = current) }
+                else notesFence.publish { current ->   // fence, then inkLock
+                    publishNotesIfCurrent(client, generation) { it.copy(loading = false, busy = false, notice = error.message ?: DRAWING_MOVED, revision = current) }
                 }
-            LabNoteFailure.Refused ->
-                if (notesCurrent(client, generation)) notesState.update { it.copy(loading = false, busy = false, notice = error.message ?: REFUSED) }
-            LabNoteFailure.Retry -> if (notesCurrent(client, generation)) notesState.update { it.copy(loading = false, busy = false, notice = LabSourcesReducer.UNREACHABLE) }
+            LabNoteFailure.Refused -> publishNotesIfCurrent(client, generation) { it.copy(loading = false, busy = false, notice = error.message ?: REFUSED) }
+            LabNoteFailure.Retry -> publishNotesIfCurrent(client, generation) { it.copy(loading = false, busy = false, notice = LabSourcesReducer.UNREACHABLE) }
         }
     }
 

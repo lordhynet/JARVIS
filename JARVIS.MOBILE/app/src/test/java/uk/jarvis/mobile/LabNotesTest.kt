@@ -2,6 +2,7 @@ package uk.jarvis.mobile
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -302,6 +303,35 @@ class LabNotesTest {
         assertEquals(LabNotesSession.Admission(b, false), s.admit("B", open = "B"))   // B's own requests are admitted
         val failed = LabNotesSession(); failed.admit("A", "A"); val g = failed.generation
         assertEquals(LabNotesSession.Admission(g, false), failed.admit("A", "A"))      // a failed copy left A open: A still admitted
+    }
+
+    // LNS6 R8: admission and its initial effects (pending ID, loading or busy flag) are one commit under the lifecycle lock, the lock a
+    // switch of notebook takes. A switch attempted right after admission waits; when it runs it clears the view, so the newer notebook
+    // is never left loading or holding the old request's ID. Real threads, bounded waits; the same shape as the ViewModel's admission.
+    @Test
+    fun aSwitchCantLandBetweenAdmissionAndItsInitialEffects() {
+        val s = LabNotesSession(); val lifecycle = Any()
+        var view = View()
+        s.follow("A")
+        val admitted = java.util.concurrent.CountDownLatch(1); val go = java.util.concurrent.CountDownLatch(1)
+        val load = Thread {
+            synchronized(lifecycle) {
+                val a = s.admit("A", "A") ?: return@synchronized
+                admitted.countDown(); go.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                s.asks.claim("q"); view = view.copy(loading = true, revision = a.generation.toLong())
+            }
+        }
+        load.start()
+        assertTrue(admitted.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        val copy = Thread { synchronized(lifecycle) { if (s.follow("B")) view = View() } }   // what a committed copy does
+        copy.start()
+        copy.join(300); assertTrue(copy.isAlive)                          // the switch waits for the admission's effects
+        go.countDown()
+        load.join(5000); copy.join(5000)
+        assertFalse(load.isAlive || copy.isAlive)
+        assertEquals(View(), view)                                         // B starts clean: not loading, nothing from A
+        assertNull(s.asks.held("q")); assertEquals("B", s.notebook)
+        assertNotNull(s.admit("B", "B"))                                   // and B's own refresh is admitted
     }
 
     // LNS1: an older request completing after the notes were closed and reopened releases only its own ID; the newer request under the
