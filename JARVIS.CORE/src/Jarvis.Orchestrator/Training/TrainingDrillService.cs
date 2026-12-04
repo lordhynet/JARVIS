@@ -138,6 +138,10 @@ public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader ses
         s.TrainingDrills[id] = updated; return View(s, updated);
     }, ct);
     // ADR 0052: every drill view passes through the withholding rule, read from the same state.
-    public static TrainingDrillView View(RuntimeState state, TrainingDrill drill) => new(ExamPolicy.Project(drill, ExamPolicy.Withheld(state)),
-        drill.AttemptIds.Select(id => state.TrainingAttempts[id]).Where(x => x.DeletedAt is null).ToList());
+    public static TrainingDrillView View(RuntimeState state, TrainingDrill drill)
+    {
+        var withheld = ExamPolicy.Withheld(state);
+        return new(ExamPolicy.Project(drill, withheld),
+            drill.AttemptIds.Select(id => state.TrainingAttempts[id]).Where(x => x.DeletedAt is null).Select(x => ExamPolicy.Project(x, withheld)).ToList());
+    }
 }

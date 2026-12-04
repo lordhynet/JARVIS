@@ -39,7 +39,7 @@ public sealed class TrainingQueryHandlers(IRuntimeReader reader, TimeProvider cl
     public Task<TrainingAttempt> HandleAsync(GetTraining q, CancellationToken ct = default) => reader.ReadAsync(s =>
     {
         Guard.Require(s.TrainingAttempts.TryGetValue(q.Id, out var attempt) && attempt.DeletedAt is null, 404, "Training attempt not found.");
-        return attempt;
+        return ExamPolicy.Project(attempt, ExamPolicy.Withheld(s));   // ADR 0052: same state read
     }, ct);
     public Task<IReadOnlyList<TrainingAttemptSummary>> HandleAsync(ListTraining q, CancellationToken ct = default) =>
         reader.ReadAsync<IReadOnlyList<TrainingAttemptSummary>>(s => s.TrainingAttempts.Values

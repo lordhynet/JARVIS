@@ -111,4 +111,40 @@ public sealed class ExamSinkTests
         Assert.Contains(Sentinel, JsonSerializer.Serialize(replayed));
         Assert.Equal((1, reservations), (calls, await store.ReadAsync(s => s.UsageReservations.Count)));
     }
+
+    // Review R3 of E201-1: the same stored feedback isn't exposed through ordinary history reads while the question is open in an exam:
+    // the attempt detail, the old drill's detail and its start replay. Stored feedback is untouched and shows again after the exam closes.
+    [Fact]
+    public async Task History_reads_hide_earlier_ai_feedback_while_its_question_is_open_in_an_exam()
+    {
+        var calls = 0; const string text = "I would check the invariant before committing.";
+        using var host = new ProviderFactory(_ => { calls++; return Task.FromResult(Feedback("I would check the invariant")); });
+        using var client = host.Client();
+        var services = host.Services; var drills = services.GetRequiredService<TrainingDrillService>(); var training = services.GetRequiredService<TrainingService>();
+        var q = QuestionBank.All.First(x => DrillCatalog.Supports(TrainingMode.RapidDrill, x));
+        var start = new StartTrainingDrillRequest(Guid.NewGuid(), await Session(services), TrainingMode.RapidDrill, q.Id);
+        var ordinary = await drills.StartAsync(start, default);
+        var step = ordinary.Drill.Steps[0];
+        var answer = await training.SubmitAsync(new(Guid.NewGuid(), ordinary.Drill.SessionId, step.QuestionId, step.QuestionVersion, TrainingMode.RapidDrill,
+            text, DrillId: ordinary.Drill.Id, StepIndex: 0), default);
+        await services.GetRequiredService<AiCoach>().TechnicalAsync(answer.Id, new(Guid.NewGuid(), answer.Revision, answer.TextRevision, true), default);
+        Task<string> Attempt() => client.GetStringAsync($"/api/training/attempts/{answer.Id}");
+        Task<string> Drill() => client.GetStringAsync($"/api/training/drills/{ordinary.Drill.Id}");
+        async Task<string> Replay() => JsonSerializer.Serialize(await drills.StartAsync(start, default));
+        foreach (var read in new[] { Attempt(), Drill(), Replay() }) Assert.Contains(Sentinel, await read);   // control: shown with no exam
+
+        var exam = await drills.StartAsync(new(Guid.NewGuid(), await Session(services), TrainingMode.RapidDrill, q.Id, Exam: true), default);
+        foreach (var read in new[] { Attempt(), Drill(), Replay() })
+        {
+            var body = await read;
+            Assert.DoesNotContain(Sentinel, body);
+            Assert.Contains(text, body);                                                  // the owner's own answer stays
+        }
+        var stored = await services.GetRequiredService<IRuntimeStore>().ReadAsync(st => st.TrainingAttempts[answer.Id]);
+        Assert.Contains(Sentinel, JsonSerializer.Serialize(stored));                     // stored history unchanged
+
+        await drills.CancelAsync(exam.Drill.Id, exam.Drill.Revision, default);
+        foreach (var read in new[] { Attempt(), Drill(), Replay() }) Assert.Contains(Sentinel, await read);
+        Assert.Equal(1, calls);
+    }
 }

@@ -29,9 +29,19 @@ public static class TrainingEndpoints
         group.MapGet("/dashboard", (string? timeZone, IQueryHandler<GetTrainingDashboard, TrainingDashboard> h, CancellationToken ct) => h.HandleAsync(new(timeZone ?? "Europe/London"), ct));
         group.MapGet("/sessions/{id:guid}/attempts", (Guid id, IQueryHandler<ListTraining, IReadOnlyList<TrainingAttemptSummary>> h, CancellationToken ct) => h.HandleAsync(new(id), ct));
         group.MapGet("/attempts/{id:guid}", (Guid id, IQueryHandler<GetTraining, TrainingAttempt> h, CancellationToken ct) => h.HandleAsync(new(id), ct));
-        group.MapPost("/attempts", (SubmitTrainingAnswerRequest request, ICommandHandler<SubmitTraining, TrainingAttempt> h, CancellationToken ct) => h.HandleAsync(new(request), ct));
-        group.MapPost("/attempts/{id:guid}/assessments", (Guid id, SelfAssessmentRequest request, ICommandHandler<AssessTraining, TrainingAttempt> h, CancellationToken ct) => h.HandleAsync(new(id, request), ct));
-        group.MapPatch("/attempts/{id:guid}/answer", (Guid id, CorrectTrainingAnswerRequest request, ICommandHandler<CorrectTraining, TrainingAttempt> h, CancellationToken ct) => h.HandleAsync(new(id, request), ct));
+        // ADR 0052: every attempt these return is projected with the withheld set read after the write.
+        group.MapPost("/attempts", (SubmitTrainingAnswerRequest request, ICommandHandler<SubmitTraining, TrainingAttempt> h, IRuntimeReader reader, CancellationToken ct) =>
+            Projected(h.HandleAsync(new(request), ct), reader, ct));
+        group.MapPost("/attempts/{id:guid}/assessments", (Guid id, SelfAssessmentRequest request, ICommandHandler<AssessTraining, TrainingAttempt> h, IRuntimeReader reader, CancellationToken ct) =>
+            Projected(h.HandleAsync(new(id, request), ct), reader, ct));
+        group.MapPatch("/attempts/{id:guid}/answer", (Guid id, CorrectTrainingAnswerRequest request, ICommandHandler<CorrectTraining, TrainingAttempt> h, IRuntimeReader reader, CancellationToken ct) =>
+            Projected(h.HandleAsync(new(id, request), ct), reader, ct));
         group.MapDelete("/attempts/{id:guid}", (Guid id, int expectedRevision, ICommandHandler<DeleteTraining, bool> h, CancellationToken ct) => h.HandleAsync(new(id, expectedRevision), ct));
+    }
+
+    private static async Task<TrainingAttempt> Projected(Task<TrainingAttempt> write, IRuntimeReader reader, CancellationToken ct)
+    {
+        var attempt = await write;
+        return ExamPolicy.Project(attempt, await reader.ReadExamWithheldAsync(ct));
     }
 }

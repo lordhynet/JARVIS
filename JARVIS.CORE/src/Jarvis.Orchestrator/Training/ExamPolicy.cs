@@ -47,6 +47,17 @@ public static class ExamPolicy
     public static LearningItem Project(LearningItem card, IReadOnlySet<(Guid QuestionId, int Version)> withheld) =>
         withheld.Count > 0 && withheld.Any(w => w.QuestionId == card.Id) ? card with { Answer = "" } : card;
 
+    /// <summary>
+    /// An attempt as it may be shown (review E201-1 R3): AI-written feedback is built from the reference, so while any version of the
+    /// attempt's question is withheld, the rationale of every AI assessment is left out. The owner's own answer, the scores and the
+    /// evidence quoted from that answer stay; stored history is unchanged, and the canonical assessment (derived from the list) agrees.
+    /// </summary>
+    public static TrainingAttempt Project(TrainingAttempt attempt, IReadOnlySet<(Guid QuestionId, int Version)> withheld) =>
+        withheld.Count > 0 && withheld.Any(w => w.QuestionId == attempt.QuestionId) && attempt.Assessments.Any(Ai)
+            ? attempt with { Assessments = attempt.Assessments.Select(a => Ai(a) ? a with { Scores = a.Scores.Select(s => s with { Rationale = null }).ToArray() } : a).ToArray() }
+            : attempt;
+    private static bool Ai(TrainingAssessment assessment) => assessment.Source.StartsWith("ai:", StringComparison.Ordinal);
+
     /// <summary>An exam closes a step when its attempt is saved, and every step when cancelled. ClosedSteps only grows.</summary>
     public static TrainingDrill Close(TrainingDrill drill, IEnumerable<int> steps) => drill.Exam is { } exam
         ? drill with { Exam = exam with { ClosedSteps = exam.ClosedSteps.Concat(steps).Distinct().Order().ToArray() } }
