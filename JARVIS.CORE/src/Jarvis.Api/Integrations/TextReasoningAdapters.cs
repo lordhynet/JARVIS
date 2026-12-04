@@ -13,6 +13,8 @@ public interface ITextReasoningAdapter
 {
     string Provider { get; }
     IReadOnlySet<TextCapability> Capabilities { get; }
+    // ADR 0051 §3: whether this adapter sends an image with the last user message. None does until it is built and reviewed.
+    bool AcceptsImages => false;
     Task<AdapterTextResult> ExecuteAsync(TextReasoningTask task, ReviewedTextRates rates, CancellationToken ct);
 }
 
