@@ -81,6 +81,31 @@ internal class LabNotesFence(private val local: () -> Pair<String, Long>?) {
 }
 
 /**
+ * LNS6: the notes on screen belong to one notebook. [generation] fences every notes request (a result whose generation has moved on is
+ * dropped) and the pending request and operation IDs belong to it too. [follow] is told the open notebook whenever the notes are used
+ * and after any change of notebook (a copy saved as a new notebook, a fresh start after damage): a different notebook retires
+ * everything from the previous one. A failed switch leaves the same notebook open, so nothing is retired. [retire] is the Lab closing.
+ * Callers hold the Lab's lifecycle lock (the ViewModel's inkLock).
+ */
+internal class LabNotesSession {
+    var generation = 0; private set
+    var notebook: String? = null; private set
+    val asks = LabPendingIds()
+    val decisions = LabPendingIds()
+
+    fun retire() { generation++; notebook = null; asks.clear(); decisions.clear() }
+
+    /** Returns true when [open] is a different notebook, so the notes view must be cleared. */
+    fun follow(open: String?): Boolean {
+        if (notebook == open) return false
+        val switched = notebook != null
+        if (switched) retire()
+        notebook = open
+        return switched
+    }
+}
+
+/**
  * What follows a 409 on an ask or decision (ADR 0050, LNS2 to LNS5). Not every 409 is a moved drawing, so Core's own notebook
  * revision is read. The calls are injected so the real transitions can be tested:
  *

@@ -262,6 +262,27 @@ class LabNotesTest {
         assertEquals(reopened, r.view)
     }
 
+    // LNS6: notes belong to one notebook. Following the same notebook keeps them; a switch (a copy committed as a new notebook, a fresh
+    // start) retires them: the generation moves on so delayed list, ask and decision results for the old notebook are dropped, and its
+    // pending IDs go. A failed switch leaves the same notebook open and retires nothing. Closing the Lab retires everything.
+    @Test
+    fun switchingNotebookRetiresTheOldNotebooksNotes() {
+        val s = LabNotesSession()
+        assertFalse(s.follow("A"))                                       // the first notebook: nothing to retire
+        val a = s.generation
+        val ask = s.asks.claim("q"); s.decisions.claim("d")
+        assertFalse(s.follow("A")); assertEquals(a, s.generation)       // same notebook (also a failed copy): A's context stays
+        assertEquals(ask, s.asks.held("q"))
+        assertTrue(s.follow("B"))                                        // the copy committed: B is open
+        assertTrue(s.generation != a)                                    // A's delayed results no longer match
+        assertNull(s.asks.held("q")); assertNull(s.decisions.held("d"))
+        assertEquals("B", s.notebook)
+        val b = s.generation
+        assertFalse(s.follow("B")); assertEquals(b, s.generation)       // B's own later requests are current
+        s.retire(); assertTrue(s.generation != b); assertNull(s.notebook) // the Lab closed
+        assertFalse(s.follow("B"))                                       // reopening starts afresh without a second retirement
+    }
+
     // LNS1: an older request completing after the notes were closed and reopened releases only its own ID; the newer request under the
     // same key keeps its ID, so its retry replays. The same holds for decision operations.
     @Test
