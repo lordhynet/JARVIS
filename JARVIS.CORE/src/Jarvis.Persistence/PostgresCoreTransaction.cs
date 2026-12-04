@@ -341,6 +341,25 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
             Guard.Require(await ReadLabOverlayDecisionAsync(decision.OwnerScope, decision.OperationId) is null, 409, "That decision was already recorded.");
             db.LabOverlayDecisions.Add(LabOverlayDecisionRow.From(decision));
         }
+        public async Task<LabSourceNoteRecord?> ReadLabSourceNoteAsync(string ownerScope, Guid id) =>
+            (db.LabSourceNotes.Local.SingleOrDefault(x => x.OwnerScope == ownerScope && x.Id == id) ??
+                await db.LabSourceNotes.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope && x.Id == id, ct))?.Contract();
+        public async Task<LabSourceNoteRecord?> ReadLabSourceNoteByRequestAsync(string ownerScope, Guid requestId) =>
+            (db.LabSourceNotes.Local.SingleOrDefault(x => x.OwnerScope == ownerScope && x.RequestId == requestId) ??
+                await db.LabSourceNotes.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope && x.RequestId == requestId, ct))?.Contract();
+        public async Task<IReadOnlyList<LabSourceNoteRecord>> ListLabSourceNotesAsync(string ownerScope, string sourceKey) =>
+            (await db.LabSourceNotes.AsNoTracking().Where(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey && x.DeletedAt == null).ToListAsync(ct))
+                .Select(x => x.Contract()).ToArray();
+        public async Task<(int Owner, int Source)> CountLabSourceNotesAsync(string ownerScope, string sourceKey) =>
+            (await db.LabSourceNotes.CountAsync(x => x.OwnerScope == ownerScope && x.DeletedAt == null, ct),
+             await db.LabSourceNotes.CountAsync(x => x.OwnerScope == ownerScope && x.SourceKey == sourceKey && x.DeletedAt == null, ct));
+        public async Task SaveLabSourceNoteAsync(LabSourceNoteRecord note)
+        {
+            var row = db.LabSourceNotes.Local.SingleOrDefault(x => x.OwnerScope == note.OwnerScope && x.Id == note.Id) ??
+                await db.LabSourceNotes.SingleOrDefaultAsync(x => x.OwnerScope == note.OwnerScope && x.Id == note.Id, ct);
+            if (row is null) { row = new LabSourceNoteRow(); row.Apply(note); db.LabSourceNotes.Add(row); }
+            else row.Apply(note);
+        }
         public async Task<LabPlanRevisionRecord?> ReadLatestLabPlanRevisionAsync(string ownerScope) =>
             (await db.LabPlanRevisions.Where(x => x.OwnerScope == ownerScope).OrderByDescending(x => x.Revision).FirstOrDefaultAsync(ct))?.Contract();
         public async Task<LabPlanRevisionRecord?> ReadLabPlanRevisionByRequestAsync(string ownerScope, Guid requestId) =>
