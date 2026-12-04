@@ -36,6 +36,17 @@ public static class ExamPolicy
         };
     }
 
+    /// <summary>A bank question as it may be shown: a withheld version has no reference and no follow-ups.</summary>
+    public static TrainingQuestion Project(TrainingQuestion question, IReadOnlySet<(Guid QuestionId, int Version)> withheld) =>
+        IsWithheld(withheld, question.Id, question.Version) ? question with { Reference = "", FollowUps = [], Withheld = true } : question;
+
+    /// <summary>
+    /// A card as it may be shown. Cards carry no question version, so the rule is conservative by identity: the card of a question with
+    /// any withheld version shows its prompt only. A missing version is never taken as safe to disclose.
+    /// </summary>
+    public static LearningItem Project(LearningItem card, IReadOnlySet<(Guid QuestionId, int Version)> withheld) =>
+        withheld.Count > 0 && withheld.Any(w => w.QuestionId == card.Id) ? card with { Answer = "" } : card;
+
     /// <summary>An exam closes a step when its attempt is saved, and every step when cancelled. ClosedSteps only grows.</summary>
     public static TrainingDrill Close(TrainingDrill drill, IEnumerable<int> steps) => drill.Exam is { } exam
         ? drill with { Exam = exam with { ClosedSteps = exam.ClosedSteps.Concat(steps).Distinct().Order().ToArray() } }

@@ -67,7 +67,9 @@ public sealed record GeneratedDrillState(LearningDomain Topic, PendingNeed? Pend
 public sealed record TrainingDrillView(TrainingDrill Drill, IReadOnlyList<TrainingAttempt> Answers);
 public enum AssessmentDimension { TechnicalAccuracy, Specificity, PersonalOwnership, ArchitectureReasoning, TradeOffs, CommunicationStructure, RecallStability }
 public sealed record TrainingQuestion(Guid Id, int Version, LearningDomain Domain, string Title,
-    string Prompt, string Reference, IReadOnlyList<string> FollowUps, string SourceUrl);
+    string Prompt, string Reference, IReadOnlyList<string> FollowUps, string SourceUrl,
+    // ADR 0052: set only on a response, while this question version is in an open exam step. Never stored.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? Withheld = null);
 public sealed record SubmitTrainingAnswerRequest(Guid RequestId, Guid SessionId, Guid QuestionId,
     int QuestionVersion, TrainingMode Mode, string? Text, bool Skipped = false, Guid? DrillId = null, int? StepIndex = null);
 public sealed record DimensionScore(AssessmentDimension Dimension, int? Value, string? Evidence, string? Rationale);

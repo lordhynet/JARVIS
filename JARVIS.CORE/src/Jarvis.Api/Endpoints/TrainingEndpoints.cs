@@ -1,6 +1,7 @@
 using Jarvis.Contracts;
 using Jarvis.Orchestrator.Cqrs;
 using Jarvis.Orchestrator.Cqrs.Training;
+using Jarvis.Orchestrator.Runtime;
 using Jarvis.Orchestrator.Training;
 
 namespace Jarvis.Api.Endpoints;
@@ -10,7 +11,12 @@ public static class TrainingEndpoints
     public static void MapTrainingEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/training").WithTags("Training").RequireAuthorization(Jarvis.Api.Security.CorePolicies.Owner);
-        group.MapGet("/questions", () => QuestionBank.All);
+        // ADR 0052: the bank withholds a question version that is open in an exam.
+        group.MapGet("/questions", (IRuntimeReader reader, CancellationToken ct) => reader.ReadAsync(s =>
+        {
+            var withheld = ExamPolicy.Withheld(s);
+            return QuestionBank.All.Select(q => ExamPolicy.Project(q, withheld)).ToArray();
+        }, ct));
         group.MapGet("/modes", () => DrillCatalog.Modes);
         group.MapPost("/drills", (StartTrainingDrillRequest r, ICommandHandler<StartTrainingDrill, TrainingDrillView> h, CancellationToken ct) => h.HandleAsync(new(r), ct));
         group.MapGet("/drills/{id:guid}", (Guid id, IQueryHandler<GetTrainingDrill, TrainingDrillView> h, CancellationToken ct) => h.HandleAsync(new(id), ct));

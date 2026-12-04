@@ -29,8 +29,13 @@ public sealed class TrainingQueryHandlers(IRuntimeReader reader, TimeProvider cl
     public Task<IReadOnlyList<LearningItem>> HandleAsync(ListTrainingCards q, CancellationToken ct = default) =>
         // Owner-wide: authored cards in bank order, then retained AI-generated cards from every conversation, each carrying its
         // own GeneratedQuestionId as the origin label. Purged generated cards are already removed by generated purge.
-        reader.ReadAsync<IReadOnlyList<LearningItem>>(s => QuestionBank.All.Where(x => s.Learning.ContainsKey(x.Id)).Select(x => s.Learning[x.Id])
-            .Concat(s.Learning.Values.Where(x => x.GeneratedQuestionId == x.Id).OrderBy(x => x.CreatedAt).ThenBy(x => x.Id)).ToList(), ct);
+        reader.ReadAsync<IReadOnlyList<LearningItem>>(s =>
+        {
+            var withheld = ExamPolicy.Withheld(s);   // ADR 0052: same state read as the cards
+            return QuestionBank.All.Where(x => s.Learning.ContainsKey(x.Id)).Select(x => s.Learning[x.Id])
+                .Concat(s.Learning.Values.Where(x => x.GeneratedQuestionId == x.Id).OrderBy(x => x.CreatedAt).ThenBy(x => x.Id))
+                .Select(x => ExamPolicy.Project(x, withheld)).ToList();
+        }, ct);
     public Task<TrainingAttempt> HandleAsync(GetTraining q, CancellationToken ct = default) => reader.ReadAsync(s =>
     {
         Guard.Require(s.TrainingAttempts.TryGetValue(q.Id, out var attempt) && attempt.DeletedAt is null, 404, "Training attempt not found.");
