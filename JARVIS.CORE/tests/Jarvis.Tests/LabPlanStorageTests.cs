@@ -58,6 +58,27 @@ public sealed class LabPlanStorageTests
         Assert.Null(await Do(w => w.ReadLabPlanRevisionByRequestAsync(owner, first.RequestId)));
         Assert.Equal(3, (await Do(w => w.ListLabPlanRevisionsAsync(owner, 3))).Count);
 
+        // E204-1: inside one transaction the staged revision is read back (latest, by request, list), the next one builds on it, and
+        // the pruning it causes is visible; a rolled-back transaction leaves the committed rows exactly as they were.
+        const int Cap = LabPlanLimits.Revisions;
+        var inside = await Do(async w =>
+        {
+            var staged = Plan(Cap + 2); await w.AddLabPlanRevisionAsync(staged);
+            var latest = (await w.ReadLatestLabPlanRevisionAsync(owner))!.Revision;
+            var byRequest = (await w.ReadLabPlanRevisionByRequestAsync(owner, staged.RequestId))!.Revision;
+            await w.AddLabPlanRevisionAsync(Plan(Cap + 3));
+            var list = await w.ListLabPlanRevisionsAsync(owner, Cap);
+            return (latest, byRequest, list.Count, list[0].Revision, list[^1].Revision);
+        });
+        Assert.Equal((Cap + 2, Cap + 2, Cap, Cap + 3, 4), inside);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Do<int>(async w =>
+        {
+            await w.AddLabPlanRevisionAsync(Plan(Cap + 4)); await w.AddLabPlanRevisionAsync(Plan(Cap + 5));
+            throw new InvalidOperationException("abort");
+        }));
+        var kept = await Do(w => w.ListLabPlanRevisionsAsync(owner, Cap));
+        Assert.Equal((Cap, Cap + 3, 4), (kept.Count, kept[0].Revision, kept[^1].Revision));
+
         var privacy = services.GetRequiredService<IPrivacyStore>();
         Assert.Equal(LabPlanLimits.Revisions, (await privacy.ExportAsync(DateTimeOffset.UtcNow)).LabPlanRevisions!.Count);
         var status = await privacy.StatusAsync();
