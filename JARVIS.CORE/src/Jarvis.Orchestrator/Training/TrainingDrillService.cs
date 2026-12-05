@@ -102,6 +102,14 @@ public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader ses
     internal static TrainingDrill Create(RuntimeState s, StartTrainingDrillRequest request, DateTimeOffset now)
     {
             Guard.Require(s.TrainingDrills.Count < MaximumDrills, 409, "Drill history is full.");
+            // ADR 0055 plan slice 3: a lab exercise is reached only here, pinned, as an exam rapid drill with no topic, so its worked
+            // solution is withheld by the exam rule from the moment the task exists. It gets no card and no ordinary drill.
+            if (request.QuestionId is Guid lab && Jarvis.Orchestrator.Lab.LabExercises.Contains(lab))
+            {
+                Guard.Require(request.Exam == true && request.Mode == TrainingMode.RapidDrill && request.Topic is null, 400, AuthoredQuestions.LabExamOnly);
+                var question = AuthoredQuestions.Get(lab);
+                return new TrainingDrill(request.RequestId, request.SessionId, request.Mode, lab, 1, "Active", now, DrillCatalog.Build(request.Mode, [question]), [], null);
+            }
             // Topic filtering happens first, so priority, due ordering and shuffling only ever see that topic.
             var candidates = QuestionBank.All.Where(q => (request.Topic is null || q.Domain == request.Topic) && DrillCatalog.Supports(request.Mode, q)).ToList();
             if (request.Mode == TrainingMode.SpacedReview) candidates = candidates.Where(q => s.Learning.TryGetValue(q.Id, out var card) && card.DueAt <= now).ToList();
