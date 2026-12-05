@@ -132,6 +132,25 @@ public sealed record LabOverlayRecord(string OwnerScope, Guid Id, Guid NotebookI
 public enum LabOverlayDecision { Accept, Reject, Undo }
 
 // One owner decision on a note, content-free; ResultRevision is the note's revision after it (0 for a reject, whose row is gone).
+// ADR 0053 §3: one saved ordering of Lab topics. Append-only per owner (Revision 1, 2, …; at most LabPlanLimits.Revisions kept, oldest
+// first out), bound to the request that made it (InputHash). Holds topic keys and counts only, never card text.
+public sealed record LabPlanRevisionRecord(string OwnerScope, int Revision, Guid RequestId, string InputHash, DateTimeOffset At,
+    IReadOnlyList<LearningDomain> Order, IReadOnlyList<LearningDomain> Pins, IReadOnlyList<LearningDomain> Skips, string EvidenceJson);
+public static class LabPlanLimits { public const int Revisions = 500; }
+
+// ADR 0054: an owner's note on a source. Text is the owner's own words; the anchor is either a character range (Start, Length) in a stored
+// version with that version's ContentHash, or a video URL under the source root with a timestamp. No source text is ever stored here.
+// Revision advances on each edit; DeletedAt marks a soft delete. RequestId makes create idempotent.
+public sealed record LabSourceNoteRecord(string OwnerScope, Guid Id, Guid RequestId, string SourceKey, string Text,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? VersionSequence, [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? Start, [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? Length, [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ContentHash,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? VideoUrl, [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? TimestampSeconds,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? NotebookId, bool QuestionForLater, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, int Revision,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? DeletedAt = null);
+public static class LabSourceNoteLimits
+{
+    public const int PerOwner = 5_000, PerSource = 500, TextMax = 2_000, RangeMax = 20_000, TimestampMax = 86_400;
+}
+
 public sealed record LabOverlayDecisionRecord(string OwnerScope, Guid OperationId, Guid OverlayId, Guid NotebookId, LabOverlayDecision Decision,
     int ResultRevision, DateTimeOffset At);
 

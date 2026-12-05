@@ -341,6 +341,69 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
             Guard.Require(await ReadLabOverlayDecisionAsync(decision.OwnerScope, decision.OperationId) is null, 409, "That decision was already recorded.");
             db.LabOverlayDecisions.Add(LabOverlayDecisionRow.From(decision));
         }
+        // E207-2: notes as this transaction sees them: committed rows that aren't tracked here, plus the tracked rows in their staged
+        // state (added or edited, a soft delete or a source move included), deduplicated by owner and id, as the memory store's union.
+        private async Task<IReadOnlyList<LabSourceNoteRow>> LiveNotesAsync(string ownerScope, string? sourceKey)
+        {
+            var tracked = db.ChangeTracker.Entries<LabSourceNoteRow>().Where(e => e.Entity.OwnerScope == ownerScope).ToArray();
+            var trackedIds = tracked.Select(e => e.Entity.Id).ToArray();
+            var committed = await db.LabSourceNotes.AsNoTracking()
+                .Where(x => x.OwnerScope == ownerScope && x.DeletedAt == null && (sourceKey == null || x.SourceKey == sourceKey) && !trackedIds.Contains(x.Id))
+                .ToListAsync(ct);
+            var staged = tracked.Where(e => e.State != EntityState.Deleted).Select(e => e.Entity)
+                .Where(x => x.DeletedAt == null && (sourceKey == null || x.SourceKey == sourceKey));
+            return committed.Concat(staged).ToArray();
+        }
+        private async Task<int> CountLiveNotesAsync(string ownerScope, string? sourceKey)
+        {
+            var tracked = db.ChangeTracker.Entries<LabSourceNoteRow>().Where(e => e.Entity.OwnerScope == ownerScope).ToArray();
+            var trackedIds = tracked.Select(e => e.Entity.Id).ToArray();
+            return await db.LabSourceNotes.CountAsync(x => x.OwnerScope == ownerScope && x.DeletedAt == null &&
+                       (sourceKey == null || x.SourceKey == sourceKey) && !trackedIds.Contains(x.Id), ct) +
+                   tracked.Count(e => e.State != EntityState.Deleted && e.Entity.DeletedAt == null && (sourceKey == null || e.Entity.SourceKey == sourceKey));
+        }
+        public async Task<LabSourceNoteRecord?> ReadLabSourceNoteAsync(string ownerScope, Guid id) =>
+            (db.LabSourceNotes.Local.SingleOrDefault(x => x.OwnerScope == ownerScope && x.Id == id) ??
+                await db.LabSourceNotes.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope && x.Id == id, ct))?.Contract();
+        public async Task<LabSourceNoteRecord?> ReadLabSourceNoteByRequestAsync(string ownerScope, Guid requestId) =>
+            (db.LabSourceNotes.Local.SingleOrDefault(x => x.OwnerScope == ownerScope && x.RequestId == requestId) ??
+                await db.LabSourceNotes.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope && x.RequestId == requestId, ct))?.Contract();
+        public async Task<IReadOnlyList<LabSourceNoteRecord>> ListLabSourceNotesAsync(string ownerScope, string sourceKey) =>
+            (await LiveNotesAsync(ownerScope, sourceKey)).Select(x => x.Contract()).ToArray();
+        public async Task<(int Owner, int Source)> CountLabSourceNotesAsync(string ownerScope, string sourceKey) =>
+            (await CountLiveNotesAsync(ownerScope, null), await CountLiveNotesAsync(ownerScope, sourceKey));
+        public async Task SaveLabSourceNoteAsync(LabSourceNoteRecord note)
+        {
+            // E207-1: one note per owner and request id, refused before staging (the unique index stays the backstop).
+            Guard.Require(!db.LabSourceNotes.Local.Any(x => x.OwnerScope == note.OwnerScope && x.RequestId == note.RequestId && x.Id != note.Id) &&
+                !await db.LabSourceNotes.AnyAsync(x => x.OwnerScope == note.OwnerScope && x.RequestId == note.RequestId && x.Id != note.Id, ct), 409,
+                "That request id already belongs to another note.");
+            var row = db.LabSourceNotes.Local.SingleOrDefault(x => x.OwnerScope == note.OwnerScope && x.Id == note.Id) ??
+                await db.LabSourceNotes.SingleOrDefaultAsync(x => x.OwnerScope == note.OwnerScope && x.Id == note.Id, ct);
+            if (row is null) { row = new LabSourceNoteRow(); row.Apply(note); db.LabSourceNotes.Add(row); }
+            else row.Apply(note);
+        }
+        // E204-1: the owner's plan rows as this transaction sees them. Loading tracks the committed rows (at most the 500 retained),
+        // and Local merges them with this transaction's staged additions and leaves out its staged removals, as the memory store does.
+        private async Task<IReadOnlyList<LabPlanRevisionRow>> OwnerPlansAsync(string ownerScope)
+        {
+            await db.LabPlanRevisions.Where(x => x.OwnerScope == ownerScope).LoadAsync(ct);
+            return db.LabPlanRevisions.Local.Where(x => x.OwnerScope == ownerScope).OrderByDescending(x => x.Revision).ToArray();
+        }
+        public async Task<LabPlanRevisionRecord?> ReadLatestLabPlanRevisionAsync(string ownerScope) =>
+            (await OwnerPlansAsync(ownerScope)).FirstOrDefault()?.Contract();
+        public async Task<LabPlanRevisionRecord?> ReadLabPlanRevisionByRequestAsync(string ownerScope, Guid requestId) =>
+            (await OwnerPlansAsync(ownerScope)).SingleOrDefault(x => x.RequestId == requestId)?.Contract();
+        public async Task<IReadOnlyList<LabPlanRevisionRecord>> ListLabPlanRevisionsAsync(string ownerScope, int limit) =>
+            (await OwnerPlansAsync(ownerScope)).Take(Math.Clamp(limit, 1, LabPlanLimits.Revisions)).Select(x => x.Contract()).ToArray();
+        public async Task AddLabPlanRevisionAsync(LabPlanRevisionRecord revision)
+        {
+            var plans = await OwnerPlansAsync(revision.OwnerScope);
+            Guard.Require(revision.Revision == (plans.FirstOrDefault()?.Revision ?? 0) + 1, 409, "The plan changed. Reload it and try again.");
+            Guard.Require(!plans.Any(x => x.RequestId == revision.RequestId), 409, "That plan request was already recorded.");
+            db.LabPlanRevisions.Add(LabPlanRevisionRow.From(revision));
+            db.LabPlanRevisions.RemoveRange(plans.Where(x => x.Revision <= revision.Revision - LabPlanLimits.Revisions));
+        }
         public async Task<int> CountPublishedLabItemsAsync(string ownerScope)
         {
             const int published = (int)LabDerivedItemStatus.Published;
