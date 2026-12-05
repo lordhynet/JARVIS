@@ -29,6 +29,14 @@ public static class LabEndpoints
         var group = app.MapGroup(Prefix).WithTags("Engineering Lab").RequireAuthorization(CorePolicies.LabDevice);
         group.MapGet("/access", (HttpContext context) =>
             new LabAccessView(true, context.User.HasClaim("jarvis_actor", "owner") ? "owner" : "device"));
+        // ADR 0055 §3a and §4: free calculators and the exercise catalogue, for the owner and a granted Lab device. Calculators return
+        // the full result and store nothing; exercises show the task and fixed inputs, never a solution. No AI call.
+        group.MapPost("/labs/capacity", (CapacityInput input) => CapacityLab.Estimate(input));
+        group.MapPost("/labs/algorithm", (LabAlgorithmRequest request) => LabCalculators.Algorithm(request));
+        group.MapPost("/labs/data-model", (DataModel model) => DataModelLab.Check(model));
+        group.MapGet("/labs/exercises", () => LabExercises.All.Select(LabCalculators.View).ToArray());
+        group.MapGet("/labs/exercises/{key}", (string key) =>
+            LabExercises.All.SingleOrDefault(x => x.Key == key) is { } e ? LabCalculators.View(e) : throw new DomainException(404, "There's no exercise with that key."));
         group.MapGet("/notebooks", (HttpContext context, LabNotebookService notebooks, CancellationToken ct) =>
             notebooks.ListAsync(Actor(context), ct));
         group.MapGet("/notebooks/{id:guid}", (Guid id, HttpContext context, LabNotebookService notebooks, CancellationToken ct) =>
