@@ -229,12 +229,16 @@ public sealed class LabAccessTests
         var status = Assert.Single(pin, e => e.Metadata.GetMetadata<Microsoft.AspNetCore.Routing.HttpMethodMetadata>()!.HttpMethods.Contains("GET"));
         Assert.Equal([CorePolicies.Owner], status.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy));
         Assert.All(pin.Except([status]), e => Assert.Equal([CorePolicies.LabSourcePinManage], e.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy)));
+        // ADR 0053: the recall queue and its evidence are the owner's study data; a Lab device grant (the phone) is refused.
+        var recall = lab.Where(e => e.RoutePattern.RawText!.StartsWith(LabEndpoints.Prefix + "/recall", StringComparison.OrdinalIgnoreCase)).ToArray();
+        Assert.Equal([LabEndpoints.Prefix + "/recall/", LabEndpoints.Prefix + "/recall/evidence"], recall.Select(e => e.RoutePattern.RawText!).Order(StringComparer.Ordinal));
+        Assert.All(recall, e => Assert.Equal([CorePolicies.Owner], e.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy)));
         // ADR 0054: editing and deleting a source note are the owner's; a granted phone may only list and create (phone routes).
         var notes = lab.Where(e => e.RoutePattern.RawText!.StartsWith(LabEndpoints.Prefix + "/notes", StringComparison.OrdinalIgnoreCase)).ToArray();
         Assert.Equal([LabEndpoints.Prefix + "/notes/{id:guid}", LabEndpoints.Prefix + "/notes/{id:guid}/delete"], notes.Select(e => e.RoutePattern.RawText!).Order(StringComparer.Ordinal));
         Assert.All(notes, e => Assert.Equal([CorePolicies.Owner], e.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy)));
-        // Outside the source registry, the PIN, lesson review and publishing, and note edits, nothing in the Lab is owner-only by this exception.
-        Assert.All(lab.Except(sources).Except(pin).Except(lessons).Except(notes), e => Assert.Contains(e.Metadata.GetOrderedMetadata<IAuthorizeData>(), a => a.Policy == CorePolicies.LabDevice));
+        // Outside the source registry, the PIN, lesson review and publishing, the recall queue and note edits, nothing in the Lab is owner-only by this exception.
+        Assert.All(lab.Except(sources).Except(pin).Except(lessons).Except(recall).Except(notes), e => Assert.Contains(e.Metadata.GetOrderedMetadata<IAuthorizeData>(), a => a.Policy == CorePolicies.LabDevice));
         Assert.DoesNotContain(endpoints, e => e.RoutePattern.RawText is { } raw &&
             (raw.Contains("pilot", StringComparison.OrdinalIgnoreCase) || raw.Contains("student", StringComparison.OrdinalIgnoreCase) ||
              raw.Contains("cohort", StringComparison.OrdinalIgnoreCase)));

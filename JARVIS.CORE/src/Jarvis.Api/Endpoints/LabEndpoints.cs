@@ -142,6 +142,18 @@ public static class LabEndpoints
             })
             .WithTags("Engineering Lab sources").RequireAuthorization(CorePolicies.Owner);
 
+        // ADR 0053 §1–§2: the Lab recall queue sized to a session, and per-topic evidence as counts. Owner only, read-only: the topic
+        // order is computed from the evidence and marked not saved until plan revisions exist. Nothing is written, generated or paid.
+        var recall = app.MapGroup(Prefix + "/recall").WithTags("Engineering Lab recall").RequireAuthorization(CorePolicies.Owner);
+        recall.MapGet("", (int? minutes, IRuntimeReader reader, TimeProvider clock, CancellationToken ct) => reader.ReadAsync(s =>
+        {
+            var now = clock.GetUtcNow();
+            var order = LabRecall.Order(LabRecall.Evidence(s, now));
+            return new LabRecallQueueView(minutes ?? 30, order, LabRecall.Queue(s, now, minutes ?? 30, order), PlanSaved: false);
+        }, ct));
+        recall.MapGet("/evidence", (IRuntimeReader reader, TimeProvider clock, CancellationToken ct) =>
+            reader.ReadAsync(s => LabRecall.Evidence(s, clock.GetUtcNow()), ct));
+
         // The source registry on the phone (ADR 0045 and 0046): a granted Lab device may read it, and may apply one owner action
         // per verified PIN. Two requests per action: a challenge for the exact action, then the action with that challenge and
         // the PIN. The device never becomes the owner; Core re-checks its grant, credential and unlocked report at each step.
@@ -227,3 +239,6 @@ public static class LabEndpoints
         }
     }
 }
+
+/// <summary>ADR 0053 §1: the recall queue for a session, the topic order it used, and whether that order is a saved plan revision.</summary>
+public sealed record LabRecallQueueView(int Minutes, IReadOnlyList<LearningDomain> Order, IReadOnlyList<LearningItem> Cards, bool PlanSaved);
