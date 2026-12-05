@@ -87,6 +87,27 @@ public sealed class InterviewRecordService(ICoreTransaction transaction, TimePro
             return new InterviewRecordView(revised, (await w.ListInterviewQuestionsAsync(Owner, recordId)).Where(q => q.DeletedAt is null).ToArray());
         }, ct);
 
+    /// <summary>ADR 0056 §3: the deterministic comparison of the record's questions against the owner's current stories and CV claims.</summary>
+    public Task<InterviewComparisonView> CompareAsync(Guid id, CancellationToken ct) => transaction.ExecuteAsync(async w =>
+    {
+        var record = Live(await w.ReadInterviewRecordAsync(Owner, id));
+        return InterviewComparison.For(record, await w.ListInterviewQuestionsAsync(Owner, id), w.Runtime.Stories.Values);
+    }, ct);
+
+    /// <summary>The owner confirms a weak or generic mark, or clears it (null), at the expected record revision. A mark isn't content.</summary>
+    public Task<InterviewRecordView> MarkQuestionAsync(Guid recordId, Guid questionId, MarkInterviewQuestionRequest request, CancellationToken ct) =>
+        transaction.ExecuteAsync(async w =>
+        {
+            var record = Current(await w.ReadInterviewRecordAsync(Owner, recordId), request.ExpectedRecordRevision);
+            var question = (await w.ListInterviewQuestionsAsync(Owner, recordId)).SingleOrDefault(q => q.Id == questionId);
+            Guard.Require(question is not null, 404, "There's no question with that id.");
+            var now = clock.GetUtcNow();
+            await w.SaveInterviewQuestionAsync(InterviewRecords.Revise(question!, question! with { Weak = request.Weak }, now));
+            var revised = record with { UpdatedAt = now, Revision = record.Revision + 1 };
+            await w.SaveInterviewRecordAsync(revised);
+            return new InterviewRecordView(revised, (await w.ListInterviewQuestionsAsync(Owner, recordId)).Where(q => q.DeletedAt is null).ToArray());
+        }, ct);
+
     private static InterviewRecord Live(InterviewRecord? record)
     {
         Guard.Require(record is { DeletedAt: null }, 404, "There's no interview with that id.");
