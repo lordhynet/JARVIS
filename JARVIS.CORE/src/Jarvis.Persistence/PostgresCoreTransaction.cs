@@ -341,22 +341,26 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
             Guard.Require(await ReadLabOverlayDecisionAsync(decision.OwnerScope, decision.OperationId) is null, 409, "That decision was already recorded.");
             db.LabOverlayDecisions.Add(LabOverlayDecisionRow.From(decision));
         }
+        // E204-1: the owner's plan rows as this transaction sees them. Loading tracks the committed rows (at most the 500 retained),
+        // and Local merges them with this transaction's staged additions and leaves out its staged removals, as the memory store does.
+        private async Task<IReadOnlyList<LabPlanRevisionRow>> OwnerPlansAsync(string ownerScope)
+        {
+            await db.LabPlanRevisions.Where(x => x.OwnerScope == ownerScope).LoadAsync(ct);
+            return db.LabPlanRevisions.Local.Where(x => x.OwnerScope == ownerScope).OrderByDescending(x => x.Revision).ToArray();
+        }
         public async Task<LabPlanRevisionRecord?> ReadLatestLabPlanRevisionAsync(string ownerScope) =>
-            (await db.LabPlanRevisions.Where(x => x.OwnerScope == ownerScope).OrderByDescending(x => x.Revision).FirstOrDefaultAsync(ct))?.Contract();
+            (await OwnerPlansAsync(ownerScope)).FirstOrDefault()?.Contract();
         public async Task<LabPlanRevisionRecord?> ReadLabPlanRevisionByRequestAsync(string ownerScope, Guid requestId) =>
-            (await db.LabPlanRevisions.SingleOrDefaultAsync(x => x.OwnerScope == ownerScope && x.RequestId == requestId, ct))?.Contract();
+            (await OwnerPlansAsync(ownerScope)).SingleOrDefault(x => x.RequestId == requestId)?.Contract();
         public async Task<IReadOnlyList<LabPlanRevisionRecord>> ListLabPlanRevisionsAsync(string ownerScope, int limit) =>
-            (await db.LabPlanRevisions.AsNoTracking().Where(x => x.OwnerScope == ownerScope).OrderByDescending(x => x.Revision)
-                .Take(Math.Clamp(limit, 1, LabPlanLimits.Revisions)).ToListAsync(ct)).Select(x => x.Contract()).ToArray();
+            (await OwnerPlansAsync(ownerScope)).Take(Math.Clamp(limit, 1, LabPlanLimits.Revisions)).Select(x => x.Contract()).ToArray();
         public async Task AddLabPlanRevisionAsync(LabPlanRevisionRecord revision)
         {
-            var latest = await db.LabPlanRevisions.Where(x => x.OwnerScope == revision.OwnerScope).MaxAsync(x => (int?)x.Revision, ct) ?? 0;
-            Guard.Require(revision.Revision == latest + 1, 409, "The plan changed. Reload it and try again.");
-            Guard.Require(!await db.LabPlanRevisions.AnyAsync(x => x.OwnerScope == revision.OwnerScope && x.RequestId == revision.RequestId, ct), 409,
-                "That plan request was already recorded.");
+            var plans = await OwnerPlansAsync(revision.OwnerScope);
+            Guard.Require(revision.Revision == (plans.FirstOrDefault()?.Revision ?? 0) + 1, 409, "The plan changed. Reload it and try again.");
+            Guard.Require(!plans.Any(x => x.RequestId == revision.RequestId), 409, "That plan request was already recorded.");
             db.LabPlanRevisions.Add(LabPlanRevisionRow.From(revision));
-            db.LabPlanRevisions.RemoveRange(await db.LabPlanRevisions
-                .Where(x => x.OwnerScope == revision.OwnerScope && x.Revision <= revision.Revision - LabPlanLimits.Revisions).ToListAsync(ct));
+            db.LabPlanRevisions.RemoveRange(plans.Where(x => x.Revision <= revision.Revision - LabPlanLimits.Revisions));
         }
         public async Task<int> CountPublishedLabItemsAsync(string ownerScope)
         {
