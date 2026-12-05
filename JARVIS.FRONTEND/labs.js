@@ -39,6 +39,13 @@ export function initLabs({ api, node, button, notice }) {
   async function estimate() {
     clearTimeout(timer);
     const token = generation, mine = ++sequence;
+    // E227-1: a blank box is a missing assumption, never a zero (an explicit 0 is a real value). Nothing is sent until all seven are
+    // given, and any older answer still on its way is dropped by the sequence above.
+    const missing = CAPACITY.filter(spec => fields[spec.key].value.trim() === '');
+    if (missing.length) {
+      const hint = node('p', `Fill in ${missing.map(spec => spec.label.toLowerCase()).join(', ')} to see the estimate.`); hint.dataset.capacityMissing = '';
+      result.replaceChildren(hint); return;
+    }
     const body = Object.fromEntries(CAPACITY.map(spec => [spec.key, Number(fields[spec.key].value)]));
     try {
       const view = await api('/lab/v1/labs/capacity', body, 'POST');
@@ -59,10 +66,16 @@ export function initLabs({ api, node, button, notice }) {
   const format = value => Number.isInteger(value) ? value.toLocaleString('en-GB') : value.toLocaleString('en-GB', { maximumFractionDigits: 2 });
 
   return {
-    async load() { await estimate(); },
-    clear() {
-      generation++; clearTimeout(timer); result.replaceChildren();
-      for (const spec of CAPACITY) { fields[spec.key].value = String(spec.value); sliders[spec.key].value = String(spec.value); }
+    async load() {
+      // After an erase the shell blanks every panel field (after clear() ran), so a fully blank form means "start again": the public
+      // defaults come back rather than seven missing values.
+      if (CAPACITY.every(spec => fields[spec.key].value === '')) restoreDefaults();
+      await estimate();
     },
+    clear() { generation++; clearTimeout(timer); result.replaceChildren(); restoreDefaults(); },
   };
+
+  function restoreDefaults() {
+    for (const spec of CAPACITY) { fields[spec.key].value = String(spec.value); sliders[spec.key].value = String(spec.value); }
+  }
 }
