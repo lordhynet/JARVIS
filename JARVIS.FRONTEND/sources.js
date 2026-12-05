@@ -196,6 +196,90 @@ export function initSources({ api, node, button, notice }) {
     } catch (error) { if (token === generation) notice(error.message, true); }
   }
 
+  // ADR 0054: the owner's notes on a source. Core decides what is shown: the owner's text always; an excerpt or a link only under the
+  // source's current permission, otherwise a fixed reason. Video notes always say the transcript is unavailable. Writes carry the epoch.
+  const pendingNotes = new Map();
+  async function showNotes(source, box, after = null) {
+    const token = generation;
+    try {
+      const page = await api(`/lab/v1/sources/${encodeURIComponent(source.key)}/notes${after ? `?after=${encodeURIComponent(after)}` : ''}`);
+      if (token !== generation) return;
+      if (!after) box.replaceChildren(node('h4', 'Notes'), noteForm(source, box));
+      box.querySelector('[data-more-notes]')?.remove();
+      if (!after && !page.notes.length) box.append(node('p', 'No notes yet.'));
+      for (const note of page.notes) box.append(noteCard(source, box, note));
+      if (page.next) { const more = button('More notes', () => showNotes(source, box, page.next)); more.dataset.moreNotes = 'true'; box.append(more); }
+    } catch (error) { if (token === generation) notice(error.message, true); }
+  }
+
+  function noteCard(source, box, note) {
+    const card = node('div', '', 'list-item'); card.dataset.note = note.id;
+    card.append(node('p', note.text));
+    if (note.videoNotice) card.append(node('p', `${note.videoNotice} At ${note.timestampSeconds} s.`));
+    else card.append(node('p', `Version ${note.versionSequence}, characters ${note.start}–${note.start + note.length}`));
+    if (note.excerpt) {
+      const quote = node('blockquote', note.truncated ? `${note.excerpt}…` : note.excerpt); quote.dataset.excerpt = 'true'; card.append(quote);
+      card.append(node('p', `${note.licence}${note.privateUseOnly ? ' · private use only' : ''}`));
+    }
+    if (note.link) card.append(link('Open the source', note.link));
+    for (const withheld of note.withheld) { const why = node('p', withheld.message); why.dataset.withheld = withheld.reason; card.append(why); }
+    if (note.questionForLater) card.append(node('p', 'Question for later'));
+    const actions = node('div', '', 'actions');
+    // Edit in place: the owner's text and the question-for-later flag, against the revision shown (a stale one is refused).
+    const editor = document.createElement('textarea'); editor.setAttribute('aria-label', 'Edit note'); editor.maxLength = 2000; editor.hidden = true;
+    const save = button('Save note', async () => {
+      const token = generation;
+      try {
+        await api(`/lab/v1/notes/${note.id}`, { expectedRevision: note.revision, text: editor.value, questionForLater: note.questionForLater }, 'PUT', false,
+          { 'X-Jarvis-Data-Epoch': String(loadedEpoch) });
+        if (token === generation) await showNotes(source, box);
+      } catch (error) { if (token === generation) notice(error.message, true); }
+    });
+    save.hidden = true;
+    card.append(editor, save);
+    actions.append(button('Edit', () => { editor.value = note.text; editor.hidden = false; save.hidden = false; }), button('Delete', async () => {
+      const token = generation;
+      try {
+        await api(`/lab/v1/notes/${note.id}/delete`, {}, 'POST', false, { 'X-Jarvis-Data-Epoch': String(loadedEpoch) });
+        if (token === generation) await showNotes(source, box);
+      } catch (error) { if (token === generation) notice(error.message, true); }
+    }));
+    card.append(actions);
+    return card;
+  }
+
+  // Add a note: to a stored page (version, start and length of the place) or to a video under the source (URL and time). A request id
+  // is kept per form until Core answers, so a retry after a dropped connection replays instead of adding twice.
+  function noteForm(source, box) {
+    const form = node('form', '', 'stack'); form.dataset.noteForm = source.key;
+    const field = (label, type = 'text') => { const input = document.createElement('input'); input.type = type; input.setAttribute('aria-label', label); return input; };
+    const text = document.createElement('textarea'); text.setAttribute('aria-label', 'Note'); text.maxLength = 2000;
+    const version = field('Version', 'number'), start = field('Start', 'number'), length = field('Length', 'number');
+    const video = field('Video address', 'url'), time = field('Time in seconds', 'number');
+    const later = field('Question for later', 'checkbox');
+    form.append(node('p', 'Add a note to a stored page place, or to a video and a time.'), text, version, start, length, video, time, later,
+      button('Add note', async event => {
+        event?.preventDefault?.();
+        const token = generation;
+        try {
+          if (loadedEpoch === null) throw Error('Refresh the sources before adding a note.');
+          const body = video.value
+            ? { text: text.value, videoUrl: video.value, timestampSeconds: Number(time.value), questionForLater: later.checked }
+            : { text: text.value, versionSequence: Number(version.value), start: Number(start.value), length: Number(length.value), questionForLater: later.checked };
+          const key = `${source.key}:${JSON.stringify(body)}`;
+          if (!pendingNotes.has(key)) pendingNotes.set(key, crypto.randomUUID());
+          await api(`/lab/v1/sources/${encodeURIComponent(source.key)}/notes`, { requestId: pendingNotes.get(key), ...body }, 'POST', false,
+            { 'X-Jarvis-Data-Epoch': String(loadedEpoch) });
+          pendingNotes.delete(key);
+          if (token === generation) { form.reset(); await showNotes(source, box); }
+        } catch (error) {
+          if (error.status === 409 || error.status === 400) pendingNotes.clear();
+          if (token === generation) notice(error.message, true);
+        }
+      }));
+    return form;
+  }
+
   function lessonCard(source, item) {
     const card = node('div', '', 'list-item'); card.dataset.lesson = item.id;
     const answer = item.content ? JSON.parse(item.content) : null;
@@ -311,7 +395,9 @@ export function initSources({ api, node, button, notice }) {
       actions.append(button('Stored pages', () => showVersions(source, stored)));
       const lessons = node('div', '', 'stack'); lessons.dataset.lessons = source.key;
       actions.append(button('Lessons', () => showLessons(source, lessons)));
-      row.append(actions, stored, lessons);
+      const notes = node('div', '', 'stack'); notes.dataset.notes = source.key;
+      actions.append(button('Notes', () => showNotes(source, notes)));
+      row.append(actions, stored, lessons, notes);
       // Only a source that may store pages gets the form: Core refuses a fetch for one cleared only to derive exercises.
       if (source.state === 'Approved' && /(StoreFull|Excerpt)/.test(source.permitted || '')) row.append(fetchForm(source));
       if (source.state !== 'Excluded') row.append(topicForm(source), requestedForm(source), termsForm(source));
