@@ -13,3 +13,10 @@ public sealed record Story(Guid Id, StoryContent Content, int Version,
     DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
 public sealed record CreateStoryRequest(Guid RequestId, StoryContent Content);
 public sealed record UpdateStoryRequest(int ExpectedVersion, StoryContent Content);
+
+// ADR 0057 §1a: the owner's mark on one saved CV claim. The claim's identity is (StoryId, ClaimHash), the hash of its normalised text, so a
+// reorder keeps the mark and an edit is a new claim. StoryVersion is the story version the mark was made against; RequestId makes a mark
+// idempotent. Holds no claim text.
+public sealed record CvClaimStatus(Guid StoryId, string ClaimHash, string Mark, DateTimeOffset MarkedAt, int StoryVersion, Guid RequestId);
+public sealed record MarkCvClaimRequest(Guid RequestId, int ExpectedStoryVersion, string Mark);
+public sealed record CvClaimCardRequest(Guid RequestId, int ExpectedStoryVersion);
