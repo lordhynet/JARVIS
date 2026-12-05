@@ -61,7 +61,8 @@ export function initLabs({ api, node, button, notice }) {
   function whole(input, label) { if (!/^-?\d+$/.test(input.value.trim())) throw Error(`${label}: use a whole number.`); return Number(input.value.trim()); }
 
   async function trace() {
-    const token = generation; stop();
+    // E228-1: stopping redraws the player, so no Pause stays on screen while the new trace loads.
+    const token = generation; stop(true);
     try {
       const graph = algorithm.value === 'bfs' || algorithm.value === 'dfs';
       const body = graph
@@ -70,7 +71,7 @@ export function initLabs({ api, node, button, notice }) {
         : { algorithm: algorithm.value, values: numbers(values, 'Values'), ...(algorithm.value === 'binary-search' ? { target: whole(target, 'Target') } : {}) };
       const view = await api('/lab/v1/labs/algorithm', body, 'POST');
       if (token !== generation) return;
-      traced = view; steps = view.steps; position = 0; render();
+      stop(); traced = view; steps = view.steps; position = 0; render();                        // a new trace always starts paused
     } catch (error) { if (token === generation) { traced = null; steps = []; player.replaceChildren(); notice(error.message, true); } }
   }
 
@@ -86,7 +87,8 @@ export function initLabs({ api, node, button, notice }) {
     const controls = node('div', '', 'actions');
     const back = button('Back', () => { stop(); if (position > 0) { position--; render(); } });
     const forward = button('Step', () => { stop(); if (position < steps.length - 1) { position++; render(); } });
-    const play = button(playing ? 'Pause' : 'Play', () => playing ? stop(true) : run());
+    // The action matches the label it was drawn with: Pause only ever stops, Play only ever starts.
+    const play = playing ? button('Pause', () => stop(true)) : button('Play', () => run());
     const reset = button('Reset', () => { stop(); position = 0; render(); });
     back.disabled = position === 0; forward.disabled = position === steps.length - 1;
     controls.append(back, forward, play, reset);
@@ -94,6 +96,7 @@ export function initLabs({ api, node, button, notice }) {
       node('p', `Result ${list(traced.result)} · ${traced.comparisons} comparisons · ${traced.swaps} swaps · ${traced.version}`));
   }
   function run() {
+    if (playing || !traced) return;                                                        // never two timers
     if (position >= steps.length - 1) position = 0;
     playing = setInterval(() => { if (position < steps.length - 1) { position++; render(); } else stop(true); }, 600); render();
   }

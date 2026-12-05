@@ -66,3 +66,39 @@ test('the algorithm defaults come back after the erase wipe', async ({ page }) =
   await panel.getByRole('button', { name: 'Trace', exact: true }).click();
   await expect(panel.locator('[data-algorithm-player]').getByText('Result [1, 2, 3] · 3 comparisons · 2 swaps · algorithms-v1')).toBeVisible();
 });
+
+// E228-1: while a new trace's answer is held, no Pause stays on screen (stopping redraws the player); the controls shown only do what
+// they say; and the new trace arrives paused at its first step and doesn't advance on its own.
+test('a held new trace never leaves a playing player behind', async ({ page }) => {
+  let hold = false, release, held = false;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route(url => url.pathname === '/api/lab/v1/labs/algorithm', async route => {
+    if (hold) { hold = false; const response = await route.fetch(); held = true; await gate; return route.fulfill({ response }); }
+    return route.continue();
+  });
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill('browser-test-only-key');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Lab calculators', exact: true }).click();
+  const panel = page.locator('[data-panel=labs]'); const player = panel.locator('[data-algorithm-player]');
+  await panel.getByLabel('Algorithm', { exact: true }).selectOption('insertion-sort');
+  await panel.getByRole('button', { name: 'Trace', exact: true }).click();
+  await player.getByRole('button', { name: 'Play', exact: true }).click();
+  await expect(player.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+
+  hold = true;
+  await panel.getByLabel('Algorithm', { exact: true }).selectOption('merge-sort');
+  await panel.getByLabel('Values', { exact: true }).fill('5, 4, 3, 2, 1');
+  await panel.getByRole('button', { name: 'Trace', exact: true }).click();
+  await expect.poll(() => held).toBe(true);
+  await expect(player.getByRole('button', { name: 'Pause', exact: true })).toHaveCount(0);           // nothing left to resume by mistake
+  const shown = await player.locator('[data-step]').getAttribute('data-step');
+  await page.waitForTimeout(1300);
+  await expect(player.locator('[data-step]')).toHaveAttribute('data-step', shown);                    // and the old trace isn't playing
+
+  release();
+  await expect(player.getByText(/^merge-sort on \[5, 4, 3, 2, 1\]/)).toBeVisible();
+  await expect(player.locator('[data-step="0"]')).toBeVisible();
+  await page.waitForTimeout(1300);
+  await expect(player.locator('[data-step="0"]')).toBeVisible();                                     // the new trace starts paused
+  await expect(player.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
+});
