@@ -37,6 +37,9 @@ public static class LabEndpoints
         group.MapGet("/labs/exercises", () => LabExercises.All.Select(LabCalculators.View).ToArray());
         group.MapGet("/labs/exercises/{key}", (string key) =>
             LabExercises.All.SingleOrDefault(x => x.Key == key) is { } e ? LabCalculators.View(e) : throw new DomainException(404, "There's no exercise with that key."));
+        // ADR 0055 plan D55-I1: the Lab attempt list and replay, over the same canonical attempts the interview readers leave out.
+        group.MapGet("/labs/attempts", (IRuntimeReader reader, CancellationToken ct) => reader.ReadAsync(LabAttempts.List, ct));
+        group.MapGet("/labs/attempts/{id:guid}", (Guid id, IRuntimeReader reader, CancellationToken ct) => reader.ReadAsync(s => LabAttempts.Replay(s, id), ct));
         group.MapGet("/notebooks", (HttpContext context, LabNotebookService notebooks, CancellationToken ct) =>
             notebooks.ListAsync(Actor(context), ct));
         group.MapGet("/notebooks/{id:guid}", (Guid id, HttpContext context, LabNotebookService notebooks, CancellationToken ct) =>
