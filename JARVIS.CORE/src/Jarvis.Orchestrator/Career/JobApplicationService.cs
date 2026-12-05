@@ -12,6 +12,8 @@ namespace Jarvis.Orchestrator.Career;
 public sealed class JobApplicationService(ICoreTransaction transaction, TimeProvider clock)
 {
     public const string CareerWorkflow = "career-plan";
+    /// <summary>ADR 0057 §2: the notification text is generic; the company, role and contact never reach a notice or a lock screen.</summary>
+    public const string FollowUpTitle = "A job application follow-up is due";
     private const string Owner = JobApplications.OwnerScope;
 
     public Task<IReadOnlyList<JobApplication>> ListAsync(Guid? goalId, CancellationToken ct) => transaction.ExecuteAsync<IReadOnlyList<JobApplication>>(async w =>
@@ -53,14 +55,17 @@ public sealed class JobApplicationService(ICoreTransaction transaction, TimeProv
         };
         JobApplications.Validate(updated);
         await w.SaveJobApplicationAsync(updated);
+        if (updated.NextFollowUp != current.NextFollowUp) RetireNotice(w.Runtime, current, updated.UpdatedAt);
         return updated;
     }, ct);
 
     /// <summary>Moves the status at the expected revision; the move is recorded with its time, and an invalid move is a 409.</summary>
     public Task<JobApplication> MoveAsync(Guid id, MoveJobApplicationRequest request, CancellationToken ct) => transaction.ExecuteAsync(async w =>
     {
-        var moved = JobApplications.Move(Current(await w.ReadJobApplicationAsync(Owner, id), request.ExpectedRevision), request.Status ?? "", clock.GetUtcNow());
+        var current = Current(await w.ReadJobApplicationAsync(Owner, id), request.ExpectedRevision);
+        var moved = JobApplications.Move(current, request.Status ?? "", clock.GetUtcNow());
         await w.SaveJobApplicationAsync(moved);
+        if (moved.Status is Rejected or Withdrawn) RetireNotice(w.Runtime, current, moved.UpdatedAt);           // a closed application needs no follow-up
         return moved;
     }, ct);
 
@@ -72,6 +77,7 @@ public sealed class JobApplicationService(ICoreTransaction transaction, TimeProv
         if (found!.DeletedAt is not null) return true;
         var current = Current(found, expectedRevision);
         await w.SaveJobApplicationAsync(current with { DeletedAt = clock.GetUtcNow(), UpdatedAt = clock.GetUtcNow(), Revision = current.Revision + 1 });
+        RetireNotice(w.Runtime, current, clock.GetUtcNow());
         return true;
     }, ct);
 
@@ -87,6 +93,34 @@ public sealed class JobApplicationService(ICoreTransaction transaction, TimeProv
             (await w.ListJobApplicationsAsync(Owner)).Where(a => a.DeletedAt is null && a.Status is not (Rejected or Withdrawn) && a.NextFollowUp is { } due && due <= today)
                 .OrderBy(a => a.NextFollowUp).ThenBy(a => a.Company, StringComparer.OrdinalIgnoreCase).ThenBy(a => a.Id)
                 .Select(a => new JobApplicationFollowUp(a, today.DayNumber - a.NextFollowUp!.Value.DayNumber)).ToArray(), ct);
+    }
+
+    /// <summary>
+    /// ADR 0057 §2: raises one generic notice for each open application whose follow-up date has come (in the owner's time zone), through
+    /// the existing notification inbox, so push delivery keeps its own pause and quiet-hour rules. One notice per application and date
+    /// (a stable id), lasting a day; deleting, closing or re-dating the application retires it. Returns how many were added.
+    /// </summary>
+    public Task<int> RaiseDueNoticesAsync(CancellationToken ct) => transaction.ExecuteAsync(async w =>
+    {
+        var state = w.Runtime; var now = clock.GetUtcNow();
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, Training.TrainingProjection.Zone(state.AgentControls.TimeZone)).DateTime);
+        var added = 0;
+        foreach (var application in (await w.ListJobApplicationsAsync(Owner)).Where(a => a.DeletedAt is null && a.Status is not (Rejected or Withdrawn) &&
+                     a.NextFollowUp is { } due && due <= today))
+        {
+            var id = NoticeId(application);
+            if (state.AgentOutbox.TryAdd(id, new AgentNotification(id, Guid.Empty, FollowUpTitle, now, now, now.AddDays(1), Category: NotificationCategories.Agent))) added++;
+        }
+        return added;
+    }, ct);
+
+    private static Guid NoticeId(JobApplication application) =>
+        Workflows.AgentRuntime.StableId($"career-follow-up-v1:{application.Id:N}:{application.NextFollowUp:yyyy-MM-dd}");
+
+    private static void RetireNotice(RuntimeState state, JobApplication application, DateTimeOffset at)
+    {
+        if (application.NextFollowUp is not null && state.AgentOutbox.TryGetValue(NoticeId(application), out var notice) && notice.ExpiresAt > at)
+            state.AgentOutbox[notice.Id] = notice with { ExpiresAt = at };
     }
 
     private static void RequireCareerGoal(RuntimeState state, Guid goalId) =>
