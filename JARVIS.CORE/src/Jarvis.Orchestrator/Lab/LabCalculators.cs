@@ -15,7 +15,16 @@ public sealed record LabExerciseView(Guid Id, int Version, string Key, string Ki
 /// </summary>
 public static class LabCalculators
 {
-    public static AlgorithmTrace Algorithm(LabAlgorithmRequest request) => request.Algorithm switch
+    public static AlgorithmTrace Algorithm(LabAlgorithmRequest? request)
+    {
+        // E217-1: a missing algorithm or a null edge is refused before any projection.
+        Runtime.Guard.Require(request is not null && !string.IsNullOrWhiteSpace(request.Algorithm), 400, "Name the algorithm.");
+        Runtime.Guard.Require(request!.Edges is null || request.Edges.Count <= AlgorithmLab.MaxEdges && request.Edges.All(e => e is not null), 400,
+            $"Give at most {AlgorithmLab.MaxEdges} edges, each joining two nodes.");
+        return Run(request);
+    }
+
+    private static AlgorithmTrace Run(LabAlgorithmRequest request) => request.Algorithm switch
     {
         "binary-search" => AlgorithmLab.BinarySearch(request.Values ?? [], request.Target ?? throw Missing("target")),
         "bfs" or "dfs" => AlgorithmLab.Walk(request.Algorithm, request.Nodes ?? throw Missing("node count"),

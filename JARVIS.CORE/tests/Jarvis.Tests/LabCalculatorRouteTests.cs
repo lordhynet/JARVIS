@@ -20,6 +20,40 @@ public sealed class LabCalculatorRouteTests
     }
     private static async Task<HttpStatusCode> Status(HttpClient c, string path, object body) { using var r = await c.PostAsJsonAsync(path, body, LifeScenarioTests.Json); return r.StatusCode; }
 
+    // E217-1: raw JSON can omit or null a required collection or member; each is a 400 with a fixed message, never a server error, and
+    // valid requests (including omitted optional dependencies and edges) still compute.
+    [Theory]
+    [InlineData("data-model", """{"entities":[{"name":"Order","attributes":null}],"relationships":[]}""")]
+    [InlineData("data-model", """{"entities":[{"name":"Order","attributes":[]}],"relationships":null}""")]
+    [InlineData("data-model", """{"entities":[{"name":"Order","attributes":[]}]}""")]
+    [InlineData("data-model", """{"relationships":[]}""")]
+    [InlineData("data-model", """{"entities":[null],"relationships":[]}""")]
+    [InlineData("data-model", """{"entities":[{"name":"Order","attributes":[null]}],"relationships":[]}""")]
+    [InlineData("data-model", """{"entities":[{"name":"Order","attributes":[]}],"relationships":[null]}""")]
+    [InlineData("data-model", """{"entities":[{"name":"Order","attributes":[{"name":"id"}]}],"relationships":[],"dependencies":[null]}""")]
+    [InlineData("data-model", """{"entities":[{"name":"Order","attributes":[{"name":"id"}]}],"relationships":[],"dependencies":[{"entity":"Order","determinant":null,"dependent":["id"]}]}""")]
+    [InlineData("data-model", """{"entities":[{"name":"Order","attributes":[{"name":"id"}]}],"relationships":[],"dependencies":[{"entity":"Order","determinant":[null],"dependent":["id"]}]}""")]
+    [InlineData("algorithm", """{"algorithm":"bfs","nodes":2,"edges":[null]}""")]
+    [InlineData("algorithm", """{"nodes":2,"edges":[]}""")]
+    [InlineData("algorithm", """{"algorithm":null,"values":[2,1]}""")]
+    public async Task Missing_or_null_shapes_are_refused_as_bad_input(string route, string json)
+    {
+        using var host = new JarvisApiFactory(); using var owner = host.CreateAuthorisedClient();
+        using var response = await owner.PostAsync($"{Labs}/{route}", new StringContent(json, System.Text.Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Optional_dependencies_and_edges_may_be_omitted()
+    {
+        using var host = new JarvisApiFactory(); using var owner = host.CreateAuthorisedClient();
+        using var model = await owner.PostAsync($"{Labs}/data-model", new StringContent("""{"entities":[{"name":"Order","attributes":[{"name":"id","key":"primary"}]}],"relationships":[]}""",
+            System.Text.Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.OK, model.StatusCode);
+        using var walk = await owner.PostAsync($"{Labs}/algorithm", new StringContent("""{"algorithm":"dfs","nodes":1}""", System.Text.Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.OK, walk.StatusCode);
+    }
+
     [Fact]
     public async Task The_calculators_return_full_results_and_refuse_bad_input()
     {

@@ -45,6 +45,18 @@ public static partial class DataModelLab
     public const string KeysUnknown = "These entities have too many possible keys to check, so their 2NF and 3NF results are unknown:";
     // E197-3: the bound counts every candidate the search generates, including supersets skipped without a closure check.
     public const int MaxKeyCandidates = 4_096;
+    // E217-1: JSON can omit or null any collection or member, whatever the C# annotations say, so every required collection and member
+    // is checked before anything counts, projects or looks it up. Dependencies stay optional.
+    private static void RequireShape(DataModel? model)
+    {
+        Guard.Require(model is not null && model.Entities is not null && model.Relationships is not null, 400, "Give the entities and the relationships.");
+        Guard.Require(model!.Entities.All(e => e is not null && e.Attributes is not null && e.Attributes.All(a => a is not null)), 400,
+            "Every entity needs a name and a list of attributes.");
+        Guard.Require(model.Relationships.All(r => r is not null), 400, "Every relationship must name its entities.");
+        Guard.Require(model.Dependencies is null || model.Dependencies.All(d => d is not null && d.Determinant is not null && d.Dependent is not null), 400,
+            "Every dependency needs its entity, determinant and dependent attributes.");
+    }
+
     private static bool Bounded(string? name) => !string.IsNullOrWhiteSpace(name) && name.Length <= MaxName;
 
     // The attributes a set determines under the entity's declared dependencies plus key → everything (bounded: ≤ 30 attributes, ≤ 60 FDs).
@@ -64,6 +76,7 @@ public static partial class DataModelLab
 
     public static DataModelReport Check(DataModel model)
     {
+        RequireShape(model);
         Guard.Require(model.Entities is { Count: >= 1 and <= MaxEntities }, 400, $"Give between 1 and {MaxEntities} entities.");
         Guard.Require(model.Relationships.Count <= MaxRelationships, 400, $"Give at most {MaxRelationships} relationships.");
         Guard.Require((model.Dependencies?.Count ?? 0) <= MaxDependencies, 400, $"Give at most {MaxDependencies} dependencies.");
