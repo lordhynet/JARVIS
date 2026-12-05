@@ -115,3 +115,5 @@ public sealed record TrainingDashboard(int CompletedAttempts, int SkippedAttempt
     // exams serialises exactly as before; legacy and non-exam attempts are always ordinary.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] TrainingProvenanceCounts? Provenance = null);
 public sealed record TrainingProvenanceCounts(int Exam, int Assisted, int Ordinary);
+// ADR 0052 §3: a card shows how many of its attempts were assisted and so left out of its evidence.
+public sealed record CardAssistance(Guid QuestionId, int AssistedNotCounted);

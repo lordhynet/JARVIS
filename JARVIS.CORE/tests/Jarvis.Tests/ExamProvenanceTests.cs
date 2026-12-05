@@ -47,6 +47,23 @@ public sealed class ExamProvenanceTests
         Assert.Equal(new TrainingProvenanceCounts(Exam: 1, Assisted: 1, Ordinary: 2), (await f.Dashboard()).Provenance);
     }
 
+    // A card shows how many of its attempts were assisted and left out; a reveal after an answer counts too; ordinary cards have no entry.
+    [Fact]
+    public async Task Each_card_reports_its_assisted_attempts_not_counted()
+    {
+        var f = new Fixture(); await f.Init();
+        var first = await f.Start(Qs[0], exam: true);
+        await f.Drills.RevealAsync(first.Drill.Id, 0, new(Guid.NewGuid(), first.Drill.Revision), default);
+        await f.Answer(Qs[0], first.Drill.Id);                                              // reveal, then answer
+        var second = await f.Start(Qs[0], exam: true);
+        await f.Answer(Qs[0], second.Drill.Id);
+        var drill = await f.Store.ReadAsync(s => s.TrainingDrills[second.Drill.Id]);
+        await f.Drills.RevealAsync(second.Drill.Id, 0, new(Guid.NewGuid(), drill.Revision), default);   // answer, then reveal
+        await f.Answer(Qs[1]);                                                               // an ordinary card
+        var counts = await new TrainingQueryHandlers(f.Store, f.Clock).HandleAsync(new ListCardAssistance());
+        Assert.Equal(new CardAssistance(Qs[0].Id, 2), Assert.Single(counts));
+    }
+
     [Fact]
     public async Task Confidence_is_stored_shown_bounded_and_bound_into_the_request()
     {

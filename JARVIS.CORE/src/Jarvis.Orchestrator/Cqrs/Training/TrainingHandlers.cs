@@ -22,10 +22,17 @@ public sealed record GetTraining(Guid Id) : IQuery<TrainingAttempt>;
 public sealed record ListTraining(Guid SessionId) : IQuery<IReadOnlyList<TrainingAttemptSummary>>;
 public sealed record GetTrainingDashboard(string TimeZone) : IQuery<TrainingDashboard>;
 public sealed record ListTrainingCards : IQuery<IReadOnlyList<LearningItem>>;
+public sealed record ListCardAssistance : IQuery<IReadOnlyList<CardAssistance>>;
 public sealed class TrainingQueryHandlers(IRuntimeReader reader, TimeProvider clock) :
     IQueryHandler<GetTraining, TrainingAttempt>, IQueryHandler<ListTraining, IReadOnlyList<TrainingAttemptSummary>>,
-    IQueryHandler<GetTrainingDashboard, TrainingDashboard>, IQueryHandler<ListTrainingCards, IReadOnlyList<LearningItem>>
+    IQueryHandler<GetTrainingDashboard, TrainingDashboard>, IQueryHandler<ListTrainingCards, IReadOnlyList<LearningItem>>,
+    IQueryHandler<ListCardAssistance, IReadOnlyList<CardAssistance>>
 {
+    // ADR 0052 §3: per card, the live assisted attempts the card leaves out (the same rule the fold uses). Cards without any are omitted.
+    public Task<IReadOnlyList<CardAssistance>> HandleAsync(ListCardAssistance q, CancellationToken ct = default) =>
+        reader.ReadAsync<IReadOnlyList<CardAssistance>>(s => s.TrainingAttempts.Values
+            .Where(a => a.DeletedAt is null && a.Practice is null && a.Assisted == true && s.Learning.ContainsKey(a.QuestionId))
+            .GroupBy(a => a.QuestionId).Select(g => new CardAssistance(g.Key, g.Count())).OrderBy(x => x.QuestionId).ToList(), ct);
     public Task<IReadOnlyList<LearningItem>> HandleAsync(ListTrainingCards q, CancellationToken ct = default) =>
         // Owner-wide: authored cards in bank order, then retained AI-generated cards from every conversation, each carrying its
         // own GeneratedQuestionId as the origin label. Purged generated cards are already removed by generated purge.
