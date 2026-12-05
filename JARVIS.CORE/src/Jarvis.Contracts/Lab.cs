@@ -150,6 +150,10 @@ public static class LabSourceNoteLimits
 {
     public const int PerOwner = 5_000, PerSource = 500, TextMax = 2_000, RangeMax = 20_000, TimestampMax = 86_400;
 }
+// ADR 0053 §3: one diagnostic request and the cards it chose, so a replay returns the same set. Card ids and the topic only, never card
+// text. At most LabDiagnosticLimits.Kept per owner, oldest first out.
+public sealed record LabDiagnosticRecord(string OwnerScope, Guid RequestId, LearningDomain Topic, IReadOnlyList<Guid> CardIds, DateTimeOffset At);
+public static class LabDiagnosticLimits { public const int Kept = 500, Cards = 8; }
 
 public sealed record LabOverlayDecisionRecord(string OwnerScope, Guid OperationId, Guid OverlayId, Guid NotebookId, LabOverlayDecision Decision,
     int ResultRevision, DateTimeOffset At);

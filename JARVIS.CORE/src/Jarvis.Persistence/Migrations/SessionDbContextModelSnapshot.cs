@@ -934,6 +934,33 @@ namespace Jarvis.Persistence.Migrations
                     b.ToTable("LabDerivedItems", (string)null);
                 });
 
+            modelBuilder.Entity("Jarvis.Persistence.LabDiagnosticRow", b =>
+                {
+                    b.Property<string>("OwnerScope")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("At")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CardIds")
+                        .IsRequired()
+                        .HasMaxLength(296)
+                        .HasColumnType("character varying(296)");
+
+                    b.Property<int>("Topic")
+                        .HasColumnType("integer");
+
+                    b.HasKey("OwnerScope", "RequestId");
+
+                    b.HasIndex("OwnerScope", "At");
+
+                    b.ToTable("LabDiagnostics", (string)null);
+                });
+
             modelBuilder.Entity("Jarvis.Persistence.LabIngestionRequestRow", b =>
                 {
                     b.Property<string>("OwnerScope")

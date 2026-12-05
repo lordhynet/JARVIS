@@ -390,6 +390,22 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
             await db.LabPlanRevisions.Where(x => x.OwnerScope == ownerScope).LoadAsync(ct);
             return db.LabPlanRevisions.Local.Where(x => x.OwnerScope == ownerScope).OrderByDescending(x => x.Revision).ToArray();
         }
+        // Diagnostic receipts as this transaction sees them (committed rows merged with staged ones through the change tracker), so
+        // reads, the duplicate check and pruning agree with the memory store inside one transaction. At most the 500 kept are loaded.
+        private async Task<IReadOnlyList<LabDiagnosticRow>> OwnerDiagnosticsAsync(string ownerScope)
+        {
+            await db.LabDiagnostics.Where(x => x.OwnerScope == ownerScope).LoadAsync(ct);
+            return db.LabDiagnostics.Local.Where(x => x.OwnerScope == ownerScope).ToArray();
+        }
+        public async Task<LabDiagnosticRecord?> ReadLabDiagnosticAsync(string ownerScope, Guid requestId) =>
+            (await OwnerDiagnosticsAsync(ownerScope)).SingleOrDefault(x => x.RequestId == requestId)?.Contract();
+        public async Task AddLabDiagnosticAsync(LabDiagnosticRecord diagnostic)
+        {
+            var kept = await OwnerDiagnosticsAsync(diagnostic.OwnerScope);
+            Guard.Require(kept.All(x => x.RequestId != diagnostic.RequestId), 409, "That diagnostic request was already recorded.");
+            db.LabDiagnostics.Add(LabDiagnosticRow.From(diagnostic));
+            db.LabDiagnostics.RemoveRange(kept.OrderByDescending(x => x.At).ThenByDescending(x => x.RequestId).Skip(LabDiagnosticLimits.Kept - 1));
+        }
         public async Task<LabPlanRevisionRecord?> ReadLatestLabPlanRevisionAsync(string ownerScope) =>
             (await OwnerPlansAsync(ownerScope)).FirstOrDefault()?.Contract();
         public async Task<LabPlanRevisionRecord?> ReadLabPlanRevisionByRequestAsync(string ownerScope, Guid requestId) =>
