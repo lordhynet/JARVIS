@@ -304,8 +304,11 @@ on('handoff', 'click', async () => { const target = $('target-device').value; if
 for (const [id, action] of [['handoff-ready', 'ready'], ['handoff-complete', 'complete'], ['handoff-cancel', 'cancel']]) on(id, 'click', async () => { state.session = await api(`/sessions/${selected().id}/handoff/${action}`, { handoffId: selected().handoff.id, deviceId }); renderSession(); });
 async function loadLearning() {
   const cards = await api('/learning?due=true'); $('learning-list').replaceChildren();
+  // ADR 0052 §5: a card says how many of its attempts were assisted and so not counted.
+  const assisted = new Map((await api('/training/learning/assistance').catch(() => [])).map(x => [x.questionId, x.assistedNotCounted]));
   if (!cards.length) $('learning-list').append(node('p', 'All caught up. Add a card or come back when one is due.', 'muted'));
   for (const card of cards) { const div = node('div', '', 'list-item'); const started = Date.now(); div.append(node('small', card.domain), node('p', card.prompt));
+    if (assisted.get(card.id)) { const note = node('small', `${assisted.get(card.id)} assisted attempt${assisted.get(card.id) === 1 ? '' : 's'} not counted`); note.dataset.assisted = card.id; div.append(note); }
     if (card.sourceRecordingId) div.append(button('Open private interview practice', () => recordings.open(card.sourceRecordingId)));
     // ADR 0049 §7: a Lab card says where it came from and who checked it, never just "verified".
     if (card.labProvenance) { const from = card.labProvenance; const label = node('p', `AI-written from ${from.sourceName}; checked by Core's rules; accepted by you.`, 'muted'); label.dataset.lab = card.id;
