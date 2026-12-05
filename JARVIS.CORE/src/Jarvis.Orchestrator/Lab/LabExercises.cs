@@ -15,15 +15,9 @@ public sealed record LabAlgorithmTask(string Algorithm, IReadOnlyList<int> Value
 public sealed record LabExercise(Guid Id, int Version, string Key, string Kind, string Title, string Task, string CalculatorVersion, string RubricVersion,
     IReadOnlyList<string> Criteria, CapacityInput? Capacity = null, LabAlgorithmTask? Algorithm = null, DataModel? Model = null);
 
-/// <summary>The owner's structured prediction: capacity figures by criterion, or an algorithm's result and counts.</summary>
-public sealed record LabPrediction(IReadOnlyDictionary<string, double>? Figures = null, IReadOnlyList<int>? Result = null, int? Comparisons = null,
-    int? Swaps = null,
-    // A data-model prediction: each finding as "rule@entity" (for example "2nf-partial-dependency@OrderLine"); order doesn't matter.
-    IReadOnlyList<string>? Findings = null);
-
 /// <summary>
-/// The authored lab exercises and their deterministic grading. This set is deliberately separate from <c>QuestionBank</c>: nothing
-/// can start a lab exercise until its withholding boundary lands (ADR 0055 §3), so no training route or lookup reaches it yet.
+/// The authored lab exercises and their deterministic grading. This set is deliberately separate from <c>QuestionBank</c>: only the
+/// opt-in resolver (<see cref="Jarvis.Orchestrator.Training.AuthoredQuestions"/>) reaches it, for an exam drill start and its submit.
 /// </summary>
 public static class LabExercises
 {
@@ -60,6 +54,54 @@ public static class LabExercises
     ];
 
     public static LabExercise? Find(Guid id, int version) => All.SingleOrDefault(x => x.Id == id && x.Version == version);
+    /// <summary>The current version of a lab exercise, or null.</summary>
+    public static LabExercise? Current(Guid id) => All.Where(x => x.Id == id).MaxBy(x => x.Version);
+
+    /// <summary>
+    /// The exercise as a training question (ADR 0055 plan slice 3): same id and version, capacity and data-model under system design and
+    /// algorithms under C#; the prompt is the task. E224-3: the reference is empty, so no drill step ever stores a solution; the worked
+    /// solution is computed by the pinned calculator only when a step may be shown (<see cref="WorkedSolution"/>).
+    /// </summary>
+    public static TrainingQuestion AsQuestion(LabExercise exercise) => new(exercise.Id, exercise.Version,
+        exercise.Kind == Algorithm ? LearningDomain.CSharpDotNet : LearningDomain.SystemDesign, exercise.Title, exercise.Task, "", [], "");
+
+    /// <summary>
+    /// The worked solution of exactly this exercise version, computed now by its pinned calculator; the replay-unavailable notice when
+    /// that version or its calculator is no longer here. Never a stored text and never another version's answer.
+    /// </summary>
+    public static string WorkedSolution(Guid id, int version)
+    {
+        if (Find(id, version) is not { } exercise) return ReplayUnavailable;
+        try { return "Worked solution: " + Canonical(exercise, Solution(exercise)); }
+        catch (DomainException) { return ReplayUnavailable; }
+    }
+
+    /// <summary>
+    /// E224-2: the prediction's graded content as unambiguous structured data, for the request fingerprint: only the fields the
+    /// exercise's criteria read (figures by criterion name, in criterion order), with findings kept as a sorted list rather than joined
+    /// display text. Two predictions with the same normalized form always get the same grade and the same stored answer.
+    /// </summary>
+    public static object Normalized(LabExercise exercise, LabPrediction prediction) => new
+    {
+        Figures = exercise.Kind == Capacity ? exercise.Criteria.Select(c => prediction.Figures?.TryGetValue(c, out var v) == true ? (double?)v : null).ToArray() : null,
+        Result = exercise.Criteria.Contains("Result") ? prediction.Result?.ToArray() : null,
+        Comparisons = exercise.Criteria.Contains("Comparisons") ? prediction.Comparisons : null,
+        Swaps = exercise.Criteria.Contains("Swaps") ? prediction.Swaps : null,
+        Findings = exercise.Criteria.Contains("Findings") ? prediction.Findings?.Order(StringComparer.Ordinal).ToArray() : null,
+    };
+
+    /// <summary>The prediction that meets every criterion, computed by the exercise's pinned calculator.</summary>
+    public static LabPrediction Solution(LabExercise exercise) => exercise.Kind switch
+    {
+        Capacity when exercise.CalculatorVersion == CapacityLab.Version && exercise.Capacity is not null =>
+            new(Figures: CapacityLab.Estimate(exercise.Capacity).Figures.ToDictionary(f => $"{f.Name} ({f.Unit})", f => f.Value)),
+        Algorithm when exercise.CalculatorVersion == AlgorithmLab.Version && exercise.Algorithm is { } task =>
+            (task.Target is { } target ? AlgorithmLab.BinarySearch(task.Values, target) : AlgorithmLab.Sort(task.Algorithm, task.Values)) is var trace
+                ? new(Result: trace.Result, Comparisons: trace.Comparisons, Swaps: trace.Swaps) : null!,
+        DataModelKind when exercise.CalculatorVersion == DataModelLab.Version && exercise.Model is not null =>
+            new(Findings: DataModelLab.Check(exercise.Model).Findings.Select(f => $"{f.Rule}@{f.Entity}").ToArray()),
+        _ => throw new DomainException(409, ReplayUnavailable),
+    };
     private static readonly IReadOnlySet<Guid> Ids = All.Select(x => x.Id).ToHashSet();
     /// <summary>Whether a question id is a lab exercise (any version).</summary>
     public static bool Contains(Guid questionId) => Ids.Contains(questionId);
@@ -123,8 +165,11 @@ public static class LabExercises
 
     private static void RequireBounded(LabPrediction prediction)
     {
-        Guard.Require((prediction.Findings?.Count ?? 0) <= MaxFindings && (prediction.Findings?.All(f => f.Length <= 250) ?? true), 400,
-            $"A prediction can list at most {MaxFindings} findings.");
+        // E224-1: JSON can put a null inside a list whatever the annotations say, so members are checked before they're read.
+        Guard.Require(prediction is not null, 400, "Give a prediction.");
+        Guard.Require((prediction!.Findings?.Count ?? 0) <= MaxFindings && (prediction.Findings?.All(f => f is not null && f.Length <= 250) ?? true), 400,
+            $"A prediction can list at most {MaxFindings} findings, each a rule@entity of at most 250 characters.");
+        Guard.Require(prediction.Figures?.Keys.All(k => k is not null) ?? true, 400, "Every figure needs its criterion name.");
         Guard.Require((prediction.Figures?.Count ?? 0) <= MaxFigures && (prediction.Figures?.All(f => f.Key.Length <= 100 && double.IsFinite(f.Value)) ?? true), 400,
             $"A prediction can give at most {MaxFigures} finite figures.");
         Guard.Require((prediction.Result?.Count ?? 0) <= MaxResult, 400, $"A predicted result can have at most {MaxResult} numbers.");
