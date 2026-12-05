@@ -78,7 +78,9 @@ public sealed class TrainingService(IRuntimeStore store, ISessionReader sessions
         var sequence = state.NextTrainingSequence;
         state.NextTrainingSequence = checked(sequence + 1);
         var attempt = new TrainingAttempt(request.RequestId, request.SessionId, question.Id, question.Version, request.Mode,
-            sequence, 1, request.Skipped, now, request.Skipped ? [] : [new(1, text, "text_only", now)], [], DrillId: request.DrillId, StepIndex: request.StepIndex);
+            sequence, 1, request.Skipped, now, request.Skipped ? [] : [new(1, text, "text_only", now)], [], DrillId: request.DrillId, StepIndex: request.StepIndex,
+            // ADR 0052: an answer to a step revealed first is saved assisted.
+            Assisted: drill?.Exam?.AssistedSteps?.Contains(request.StepIndex!.Value) == true ? true : null);
         state.TrainingAttempts.Add(attempt.Id, attempt);
         state.TrainingOperations.Add(request.RequestId, new("submit", attempt.Id, fingerprint));
         // ADR 0052: saving (or skipping) an exam step closes it, so its reference can be shown.

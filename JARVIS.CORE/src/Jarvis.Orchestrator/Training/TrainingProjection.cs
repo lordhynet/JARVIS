@@ -60,6 +60,7 @@ public static class TrainingProjection
     {
         Guard.Require(baseline.Id == questionId, 409, "Projection baseline belongs to another question.");
         attempts = attempts.Where(a => a.Practice is null);   // PF-04: a practice turn never feeds a card
+        attempts = attempts.Where(a => a.Assisted != true);   // ADR 0052 §3: nor does an assisted exam attempt
         var current = baseline;
         var events = new List<(DateTimeOffset At, long Order, Guid Identity, ReviewRating? Rating, TrainingAssessment? Assessment)>();
         var selected = reviews.Where(r => r.Event is null || r.Event.LearningItemId == questionId && !includedReviews.Contains(r.RequestId)).ToArray();
