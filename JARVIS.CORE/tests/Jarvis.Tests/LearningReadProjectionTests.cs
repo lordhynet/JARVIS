@@ -59,6 +59,9 @@ public sealed class LearningReadProjectionTests
             DueOnly = dueOnly; return Task.FromResult<IReadOnlyList<LearningItem>>([item]);
         }
         public Task<T> ReadAsync<T>(Func<RuntimeState, T> read, CancellationToken ct = default) => throw new InvalidOperationException("Whole-state read must not be dispatched.");
+        // ADR 0052: the learning list also asks for the withheld set, through its own narrow port.
+        public Task<IReadOnlySet<(Guid QuestionId, int Version)>> ReadExamWithheldAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlySet<(Guid, int)>>(new HashSet<(Guid, int)>());
     }
     [Fact]
     public async Task Existing_learning_list_query_dispatches_the_narrow_read_port()

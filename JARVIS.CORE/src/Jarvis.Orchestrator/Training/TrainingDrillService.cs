@@ -15,11 +15,14 @@ public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader ses
     internal const int MaximumResumes = 200;
 
     private static bool SameInput(TrainingDrill drill, StartTrainingDrillRequest request) => drill.SessionId == request.SessionId &&
-        drill.Mode == request.Mode && drill.RequestedQuestionId == request.QuestionId && drill.RequestedTopic == request.Topic;
+        drill.Mode == request.Mode && drill.RequestedQuestionId == request.QuestionId && drill.RequestedTopic == request.Topic &&
+        (drill.Exam is not null) == (request.Exam == true);
 
     // Stable, culture-free fingerprint of everything a start request asks for, including an explicit null topic.
+    // ADR 0052: the exam flag is part of the identity only when set, so every legacy key is unchanged.
     internal static string InputKey(StartTrainingDrillRequest r) => string.Join('|', r.SessionId.ToString("N"), (int)r.Mode,
-        r.QuestionId?.ToString("N") ?? "-", r.Topic is { } topic ? ((int)topic).ToString(System.Globalization.CultureInfo.InvariantCulture) : "-");
+        r.QuestionId?.ToString("N") ?? "-", r.Topic is { } topic ? ((int)topic).ToString(System.Globalization.CultureInfo.InvariantCulture) : "-")
+        + (r.Exam == true ? "|exam" : "");
 
     // A request ID is bound to the drill it created or the drill it successfully resumed. A replay returns that drill in its
     // current state (even if cancelled or finished) and never creates new work; any changed input is a conflict.
@@ -42,6 +45,9 @@ public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader ses
     public async Task<TrainingDrillView> StartAsync(StartTrainingDrillRequest request, CancellationToken ct, bool resumeActiveInSession = false)
     {
         Guard.Require(request.RequestId != Guid.Empty && Enum.IsDefined(request.Mode), 400, "Request identity and supported drill mode are required.");
+        // ADR 0052: an exam is started on the screen only; the voice path (which resumes the session's active drill) can't start one.
+        Guard.Require(request.Exam is null or true, 400, "Leave the exam flag out unless starting an exam.");
+        Guard.Require(request.Exam != true || !resumeActiveInSession, 409, "An exam is started on the screen, not by voice.");
         if (request.Topic is { } requested)
         {
             Guard.Require(Enum.IsDefined(requested) && Topics.Contains(requested), 400, "There is no authored practice for that topic yet.");
@@ -68,6 +74,7 @@ public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader ses
                     "This AI-generated practice can only continue from the current live voice session.");
                 // A Forge drill continues only through the fenced Forge path (VC2), never through the authored resume.
                 Guard.Require(active.Forge is null, 409, "This Forge practice can only continue from the live Forge voice session.");
+                Guard.Require(active.Exam is null, 409, "This exam is on the screen.");
                 // Bind this request to the drill it resumed, in the same update, so a later replay cannot start fresh work.
                 // Revision is unchanged: the receipt is metadata, not a change to the drill's progress.
                 var resumedBy = new Dictionary<Guid, string>(active.ResumedBy ?? new Dictionary<Guid, string>());
@@ -78,6 +85,14 @@ public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader ses
                 return View(s, bound);
             }
             var drill = Create(s, request, clock.GetUtcNow());
+            if (request.Exam == true)
+            {
+                // ADR 0052: at most one open exam step per question version, so withholding has one clear end.
+                var withheld = ExamPolicy.Withheld(s);
+                Guard.Require(!drill.Steps.Any(st => withheld.Contains((st.QuestionId, st.QuestionVersion))), 409,
+                    "That question is already in an unfinished exam. Finish or cancel it first.");
+                drill = drill with { Exam = new TrainingDrillExam(drill.CreatedAt, []) };
+            }
             s.TrainingDrills.Add(drill.Id, drill); return View(s, drill);
         }, ct);
     }
@@ -118,7 +133,53 @@ public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader ses
         if (drill.Status == "Cancelled") return View(s, drill);
         Guard.Require(drill.Revision == expectedRevision && drill.Status == "Active", 409, "Drill changed or is already finished.");
         // Shared with generated drills: also clears a pending need and records why it ended. Authored drills are unchanged.
-        var updated = GeneratedDrillFlow.Cancel(drill); s.TrainingDrills[id] = updated; return View(s, updated);
+        // ADR 0052: cancelling an exam closes every step, so nothing stays withheld; no attempt is created.
+        var updated = ExamPolicy.Close(GeneratedDrillFlow.Cancel(drill), drill.Steps.Select(st => st.Index));
+        s.TrainingDrills[id] = updated; return View(s, updated);
     }, ct);
-    public static TrainingDrillView View(RuntimeState state, TrainingDrill drill) => new(drill, drill.AttemptIds.Select(id => state.TrainingAttempts[id]).Where(x => x.DeletedAt is null).ToList());
+    /// <summary>
+    /// ADR 0052 §3: reveal one exam step's reference. The step joins AssistedSteps and ClosedSteps (both only grow); an attempt already
+    /// saved for it is marked assisted and its card rebuilt in the same update, so the assisted score leaves the canonical evidence. The
+    /// request id is bound to the step: a replay returns the current view, another step or drill is a 409. A stale revision is a 409.
+    /// </summary>
+    public Task<TrainingDrillView> RevealAsync(Guid id, int stepIndex, RevealExamStepRequest request, CancellationToken ct) => store.UpdateAsync(s =>
+    {
+        Guard.Require(request.RequestId != Guid.Empty, 400, "A request ID is required.");
+        Guard.Require(s.TrainingDrills.TryGetValue(id, out var drill), 404, "Drill not found.");
+        Guard.Require(drill!.Exam is not null, 409, "Only an exam step can be revealed.");
+        if (drill.Exam.RevealedBy?.TryGetValue(request.RequestId, out var revealed) == true)
+        {
+            // Only the identical request replays: same step and the revision it originally expected (E206-1).
+            Guard.Require(revealed.Step == stepIndex && revealed.ExpectedRevision == request.ExpectedRevision, 409,
+                "That reveal request was used for different input.");
+            return View(s, drill);
+        }
+        Guard.Require(s.TrainingDrills.Values.All(d => d.Exam?.RevealedBy?.ContainsKey(request.RequestId) != true), 409, "That reveal request was used for another exam.");
+        Guard.Require(drill.Revision == request.ExpectedRevision, 409, "The exam changed. Reload it before revealing.");
+        Guard.Require(drill.Status != "Cancelled", 409, "A cancelled exam can't be revealed.");
+        Guard.Require(stepIndex >= 0 && stepIndex < drill.Steps.Count, 404, "That step isn't in this exam.");
+        // A step is revealed once: a fresh request for it changes nothing, so it is refused and state stays bounded (E206-2).
+        Guard.Require(drill.Exam.AssistedSteps?.Contains(stepIndex) != true, 409, "That step is already revealed. Reload the exam to see it.");
+        var assisted = (drill.Exam.AssistedSteps ?? []).Append(stepIndex).Distinct().Order().ToArray();
+        var reveals = new Dictionary<Guid, ExamRevealReceipt>(drill.Exam.RevealedBy ?? new Dictionary<Guid, ExamRevealReceipt>())
+            { [request.RequestId] = new ExamRevealReceipt(stepIndex, request.ExpectedRevision) };
+        var updated = ExamPolicy.Close(drill with { Revision = drill.Revision + 1, Exam = drill.Exam with { AssistedSteps = assisted, RevealedBy = reveals } }, [stepIndex]);
+        s.TrainingDrills[id] = updated;
+        // An answer already saved for this step becomes assisted, and its card is rebuilt without it.
+        foreach (var attemptId in updated.AttemptIds)
+            if (s.TrainingAttempts.GetValueOrDefault(attemptId) is { StepIndex: var index, Assisted: not true } attempt && index == stepIndex)
+            {
+                s.TrainingAttempts[attemptId] = attempt with { Assisted = true };
+                if (s.TrainingBaselines.ContainsKey(attempt.QuestionId)) TrainingProjection.Rebuild(s, attempt.QuestionId);
+            }
+        return View(s, updated);
+    }, ct);
+
+    // ADR 0052: every drill view passes through the withholding rule, read from the same state.
+    public static TrainingDrillView View(RuntimeState state, TrainingDrill drill)
+    {
+        var withheld = ExamPolicy.Withheld(state);
+        return new(ExamPolicy.Project(drill, withheld),
+            drill.AttemptIds.Select(id => state.TrainingAttempts[id]).Where(x => x.DeletedAt is null).Select(x => ExamPolicy.Project(x, withheld)).ToList());
+    }
 }
