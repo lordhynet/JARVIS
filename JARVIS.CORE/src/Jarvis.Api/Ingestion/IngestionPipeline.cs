@@ -151,3 +151,9 @@ public sealed class IngestionPipeline(SafeFetcher fetcher, HostPoliteness polite
         return rules;
     }
 }
+
+/// <summary>ADR 0054: notes use the fetcher's own under-root rule for video URLs.</summary>
+public sealed class IngestionRootRule : Jarvis.Orchestrator.Lab.ILabSourceRootRule
+{
+    public bool Within(Uri root, Uri uri) => IngestionPipeline.Within(root, uri);
+}
