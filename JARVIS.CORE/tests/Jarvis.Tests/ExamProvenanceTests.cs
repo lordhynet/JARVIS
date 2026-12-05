@@ -64,6 +64,30 @@ public sealed class ExamProvenanceTests
         Assert.Equal(new CardAssistance(Qs[0].Id, 2), Assert.Single(counts));
     }
 
+    // E211-1: every summary row says what kind of evidence it is, from the same classifier as the counts; ordinary rows carry nothing new.
+    [Fact]
+    public async Task Each_summary_row_carries_its_provenance()
+    {
+        var f = new Fixture(); await f.Init();
+        var ordinary = await f.Answer(Qs[0]);
+        var exam = await f.Start(Qs[1], exam: true); var independent = await f.Answer(Qs[1], exam.Drill.Id);
+        var first = await f.Start(Qs[2], exam: true);
+        await f.Drills.RevealAsync(first.Drill.Id, 0, new(Guid.NewGuid(), first.Drill.Revision), default);
+        var revealFirst = await f.Answer(Qs[2], first.Drill.Id);                                            // reveal, then answer
+        var second = await f.Start(Qs[0], exam: true); var answerFirst = await f.Answer(Qs[0], second.Drill.Id);
+        var drill = await f.Store.ReadAsync(s => s.TrainingDrills[second.Drill.Id]);
+        await f.Drills.RevealAsync(second.Drill.Id, 0, new(Guid.NewGuid(), drill.Revision), default);   // answer, then reveal
+        var expected = new Dictionary<Guid, string?> { [ordinary.Id] = null, [independent.Id] = "exam", [revealFirst.Id] = "assisted", [answerFirst.Id] = "assisted" };
+        var queries = new TrainingQueryHandlers(f.Store, f.Clock);
+        foreach (var rows in new[] { await queries.HandleAsync(new ListTraining(f.SessionId)), (await f.Dashboard()).RecentAttempts })
+        {
+            Assert.Equal(expected.Count, rows.Count);
+            Assert.All(rows, row => Assert.Equal(expected[row.Id], row.Provenance));
+        }
+        Assert.DoesNotContain("Provenance", JsonSerializer.Serialize((await f.Dashboard()).RecentAttempts.Single(r => r.Id == ordinary.Id)));
+        Assert.Equal(new TrainingProvenanceCounts(1, 2, 1), (await f.Dashboard()).Provenance);              // the same classifier
+    }
+
     [Fact]
     public async Task Confidence_is_stored_shown_bounded_and_bound_into_the_request()
     {

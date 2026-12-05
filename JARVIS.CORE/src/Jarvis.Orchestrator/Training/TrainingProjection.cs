@@ -61,6 +61,7 @@ public static class TrainingProjection
         Guard.Require(baseline.Id == questionId, 409, "Projection baseline belongs to another question.");
         attempts = attempts.Where(a => a.Practice is null);   // PF-04: a practice turn never feeds a card
         attempts = attempts.Where(a => a.Assisted != true);   // ADR 0052 §3: nor does an assisted exam attempt
+        attempts = attempts.Where(a => a.Lab is null);         // ADR 0055 §2: nor a lab attempt (its grade is diagnostic only)
         var current = baseline;
         var events = new List<(DateTimeOffset At, long Order, Guid Identity, ReviewRating? Rating, TrainingAssessment? Assessment)>();
         var selected = reviews.Where(r => r.Event is null || r.Event.LearningItemId == questionId && !includedReviews.Contains(r.RequestId)).ToArray();
@@ -85,6 +86,9 @@ public static class TrainingProjection
         return current;
     }
 
+    // Summaries carry Core's provenance label from the same classifier the dashboard counts use.
+    public static TrainingAttemptSummary Summary(RuntimeState state, TrainingAttempt attempt) =>
+        Summary(attempt) with { Provenance = Provenance(state, attempt) is var p && p == OrdinaryProvenance ? null : p };
     public static TrainingAttemptSummary Summary(TrainingAttempt attempt) => new(attempt.Id, attempt.SessionId,
         attempt.QuestionId, attempt.Revision, attempt.Skipped, attempt.SubmittedAt,
         attempt.CanonicalAssessment?.ContentScore, attempt.CanonicalAssessment?.Source ?? "unassessed", Origin(attempt), attempt.Confidence);

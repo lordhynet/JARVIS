@@ -46,9 +46,9 @@ public static class RecordedPracticePrivacy
         }
         var attempts = state.TrainingAttempts.Values.Where(a => a.Practice is null && cardIds.Contains(a.QuestionId)).ToArray();   // PF-04: never a practice turn
         foreach (var attempt in attempts) {
-            var changed = attempt.DeletedAt is null || attempt.Answers.Count != 0 || attempt.Assessments.Count != 0 || attempt.CanonicalAssessmentId is not null;
+            var changed = attempt.DeletedAt is null || attempt.Answers.Count != 0 || attempt.Assessments.Count != 0 || attempt.CanonicalAssessmentId is not null || attempt.Lab is not null;
             state.TrainingAttempts[attempt.Id] = attempt with { Revision = changed ? checked(attempt.Revision + 1) : attempt.Revision,
-                DeletedAt = attempt.DeletedAt ?? at, Answers = [], Assessments = [], CanonicalAssessmentId = null };
+                DeletedAt = attempt.DeletedAt ?? at, Answers = [], Assessments = [], CanonicalAssessmentId = null, Lab = null };
             ReasoningLifecycle.Retire(state, attempt.Id);
         }
         var attemptIds = attempts.Select(a => a.Id).ToHashSet();

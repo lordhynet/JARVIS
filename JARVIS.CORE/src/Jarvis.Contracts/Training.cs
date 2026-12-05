@@ -88,6 +88,15 @@ public sealed record CorrectTrainingAnswerRequest(Guid RequestId, int ExpectedRe
 public sealed record TrainingAnswerVersion(int Revision, string Text, string Source, DateTimeOffset At);
 public sealed record TrainingAssessment(Guid Id, int Version, int TextRevision, string Source, string RubricVersion,
     IReadOnlyList<DimensionScore> Scores, double? ContentScore, string TimeZone, DateTimeOffset At);
+// ADR 0055 §2: a lab attempt's structured result, carried on the canonical attempt. Kind is capacity, algorithm or data-model; the
+// calculator and rubric versions are pinned when the attempt is graded; Prediction is the canonical text form of the owner's structured
+// prediction (also the answer text); Criteria are the deterministic rubric results, shown as "criteria met: n of m".
+public sealed record LabAttemptPayload(string Kind, string CalculatorVersion, string RubricVersion, string Prediction, IReadOnlyList<LabCriterionResult> Criteria)
+{
+    public int Met => Criteria.Count(c => c.Met);
+}
+public sealed record LabCriterionResult(string Criterion, bool Met);
+
 public sealed record TrainingAttempt(Guid Id, Guid SessionId, Guid QuestionId, int QuestionVersion, TrainingMode Mode,
     long Sequence, int Revision, bool Skipped, DateTimeOffset SubmittedAt,
     IReadOnlyList<TrainingAnswerVersion> Answers, IReadOnlyList<TrainingAssessment> Assessments,
@@ -95,6 +104,8 @@ public sealed record TrainingAttempt(Guid Id, Guid SessionId, Guid QuestionId, i
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PracticeTurnRecord? Practice = null,
     // ADR 0052 §3: set by Core when the attempt's exam step was revealed (before or after it was saved). Never cleared, never input.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? Assisted = null,
+    // ADR 0055 §2: set by Core only, when the attempt answers a lab question. Diagnostic: it never feeds the card. Never input.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] LabAttemptPayload? Lab = null,
     // ADR 0052 §4: the owner's stated confidence at submission (1–5); omitted when not given.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? Confidence = null)
 {
@@ -106,7 +117,10 @@ public sealed record TrainingAttempt(Guid Id, Guid SessionId, Guid QuestionId, i
 }
 public sealed record TrainingAttemptSummary(Guid Id, Guid SessionId, Guid QuestionId, int Revision,
     bool Skipped, DateTimeOffset SubmittedAt, double? ContentScore, string AssessmentSource, string? Origin = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? Confidence = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? Confidence = null,
+    // ADR 0052 §3 (E211-1): "exam" or "assisted", computed by Core from the attempt and its drill; omitted (null) means ordinary, so legacy
+    // and non-exam rows serialise as before and are never promoted. Never input.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Provenance = null);
 public sealed record WeakDomain(LearningDomain Domain, double MeanScore, int RatedQuestions, string AssessmentSource = "self");
 public sealed record TrainingDashboard(int CompletedAttempts, int SkippedAttempts, int PracticeDays,
     int DueQuestions, IReadOnlyList<WeakDomain> WeakDomains, IReadOnlyList<TrainingAttemptSummary> RecentAttempts,

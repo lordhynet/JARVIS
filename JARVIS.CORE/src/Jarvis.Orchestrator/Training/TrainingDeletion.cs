@@ -13,7 +13,7 @@ public static class TrainingDeletion
         if (current.DeletedAt is not null) return null;
         Guard.Require(expectedRevision > 0 && current.Revision == expectedRevision, 409, "Training attempt changed. Reload before editing.");
         return current with { Revision = checked(current.Revision + 1), DeletedAt = at,
-            Answers = [], Assessments = [], CanonicalAssessmentId = null };
+            Answers = [], Assessments = [], CanonicalAssessmentId = null, Lab = null };
     }
 
     public static bool Apply(RuntimeState state, Guid id, int expectedRevision, TimeProvider clock)
