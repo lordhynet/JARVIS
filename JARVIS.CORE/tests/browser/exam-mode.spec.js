@@ -77,3 +77,41 @@ test('a late assistance answer never redraws cards after disconnect', async ({ p
   await expect(page.locator('#learning-list').getByText(prompt)).toBeVisible();
   await expect(page.locator('#learning-list [data-assisted]')).toHaveCount(0);
 });
+
+// E223-2: the drill read that follows a reveal is held; meanwhile the stage is saved and shows Completed. Releasing the older read must
+// not draw the active stage back: the view stays Completed with one assisted answer and no answer form.
+test('a late reveal read never replaces newer saved progress', async ({ page }) => {
+  page.on('dialog', dialog => dialog.accept());
+  let holdNext = false, release, held = false;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route(url => /^\/api\/training\/drills\/[^/]+$/.test(url.pathname), async route => {
+    // Core answers now (the post-reveal snapshot); only the delivery of that answer is held.
+    if (route.request().method() === 'GET' && holdNext) { holdNext = false; const response = await route.fetch(); held = true; await gate; return route.fulfill({ response }); }
+    return route.continue();
+  });
+
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill('browser-test-only-key');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Technical practice', exact: true }).click();
+  const panel = page.locator('[data-panel=training]');
+  await panel.getByLabel('Guided drill mode').selectOption('RapidDrill');
+  await panel.getByLabel('Start as exam', { exact: true }).check();
+  await panel.getByRole('button', { name: 'Start guided drill', exact: true }).click();
+  await expect(panel).toContainText('RapidDrill · Active · exam');
+
+  const revealed = page.waitForResponse(r => /\/steps\/0\/reveal$/.test(r.url()));
+  holdNext = true;
+  await panel.getByRole('button', { name: 'Reveal (marks this attempt assisted)', exact: true }).click();
+  expect((await revealed).ok()).toBe(true);
+  await expect.poll(() => held).toBe(true);                                                     // the post-reveal read is in flight
+
+  await panel.getByLabel('Guided answer', { exact: true }).fill('await frees the thread while the I/O completes, then resumes.');
+  await panel.getByRole('button', { name: 'Save guided stage', exact: true }).click();
+  await expect(panel).toContainText('RapidDrill · Completed · exam');
+
+  release();
+  await page.waitForTimeout(750);
+  await expect(panel).toContainText('RapidDrill · Completed · exam');
+  await expect(panel.getByLabel('Guided answer', { exact: true })).toHaveCount(0);
+  await expect(panel.locator('[data-provenance="assisted"]')).toHaveCount(1);
+});

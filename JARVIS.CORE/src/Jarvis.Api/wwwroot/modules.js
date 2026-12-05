@@ -224,9 +224,12 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
     guideHistory.replaceChildren();
     saved.forEach(view => action(guideHistory, `${view.drill.generated ? 'AI-generated · ' : ''}${view.drill.mode} · ${view.drill.status} · ${view.drill.attemptIds.length}/${view.drill.steps.length} stages`, async () => {
       const token = guideEpoch; const value = await api(`/training/drills/${view.drill.id}`);
-      if (token !== guideEpoch) return; guided = value; renderGuided();
+      if (token !== guideEpoch || stale(value)) return; guided = value; renderGuided();
     }));
   }
+  // E223-2: a drill's revision only grows, so a refresh that finishes late (after a newer save, reveal or reload of the same drill) is
+  // older than the view already shown and is ignored, rather than drawing an earlier stage back.
+  const stale = view => guided?.drill.id === view.drill.id && view.drill.revision < guided.drill.revision;
   function renderGuided() {
     guideBody.replaceChildren(); if (!guided) return; const plan = guided.drill;
     el('h4', `${plan.mode} · ${plan.status}${plan.exam ? ' · exam' : ''}`, guideBody); el('p', `${plan.attemptIds.length}/${plan.steps.length} stages answered or skipped. Completion is not a mastery grade.`, guideBody);
@@ -248,7 +251,7 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
           if (!confirm('Reveal the answer? This attempt will be marked assisted and won\'t count toward your card.')) return;
           const epoch = guideEpoch;
           await mutate(`reveal-${plan.id}-${step.index}`, `/training/drills/${plan.id}/steps/${step.index}/reveal`, { expectedRevision: plan.revision });
-          const current = await api(`/training/drills/${plan.id}`); if (epoch !== guideEpoch || guided?.drill.id !== plan.id) return; guided = current; renderGuided();
+          const current = await api(`/training/drills/${plan.id}`); if (epoch !== guideEpoch || guided?.drill.id !== plan.id || stale(current)) return; guided = current; renderGuided();
         });
       } else if (plan.exam && revealed) {
         const shown = el('p', `Revealed (assisted): ${step.reference}`, guideBody); shown.dataset.revealed = 'true';
@@ -265,12 +268,12 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
           ...(!skipped && confidence.value ? { confidence: Number(confidence.value) } : {}) });
         if (guideDrafts.get(draftKey) === submittedText) guideDrafts.delete(draftKey);
         const current = await api(`/training/drills/${plan.id}`); if (epoch !== guideEpoch || guided?.drill.id !== plan.id) return;
-        guided = current; drill = result; drillAnswer.value = result.currentAnswer; renderGuided(); if (!skipped) renderDrill(); await loadGuidedHistory();
+        if (!stale(current)) guided = current; drill = result; drillAnswer.value = result.currentAnswer; renderGuided(); if (!skipped) renderDrill(); await loadGuidedHistory();
       }
       form.addEventListener('submit', async event => { event.preventDefault(); event.submitter.disabled = true; try { await save(false); } catch (error) { notice(error.message, true); } finally { event.submitter.disabled = false; } });
       action(guideBody, 'Skip guided stage without a score', () => save(true));
-      action(guideBody, 'Reload guided progress', async () => { const epoch = guideEpoch; const current = await api(`/training/drills/${plan.id}`); if (epoch !== guideEpoch) return; guided = current; renderGuided(); });
-      action(guideBody, 'Cancel guided drill', async () => { const epoch = guideEpoch; const value = await api(`/training/drills/${plan.id}/cancel`, { expectedRevision: plan.revision }); if (epoch !== guideEpoch) return; guided = value; renderGuided(); await loadGuidedHistory(); });
+      action(guideBody, 'Reload guided progress', async () => { const epoch = guideEpoch; const current = await api(`/training/drills/${plan.id}`); if (epoch !== guideEpoch || stale(current)) return; guided = current; renderGuided(); });
+      action(guideBody, 'Cancel guided drill', async () => { const epoch = guideEpoch; const value = await api(`/training/drills/${plan.id}/cancel`, { expectedRevision: plan.revision }); if (epoch !== guideEpoch || stale(value)) return; guided = value; renderGuided(); await loadGuidedHistory(); });
     }
     guided.answers.filter(a => !a.skipped).forEach(attempt => {
       // Provenance badge (ADR 0052 §3): assisted wins; an unassisted exam answer is exam; everything else is ordinary and unlabelled.
