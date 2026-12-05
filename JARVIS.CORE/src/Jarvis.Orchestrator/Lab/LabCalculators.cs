@@ -23,6 +23,12 @@ public static class LabCalculators
         Runtime.Guard.Require(request is not null && !string.IsNullOrWhiteSpace(request.Algorithm), 400, "Name the algorithm.");
         Runtime.Guard.Require(request!.Edges is null || request.Edges.Count <= AlgorithmLab.MaxEdges && request.Edges.All(e => e is not null), 400,
             $"Give at most {AlgorithmLab.MaxEdges} edges, each joining two nodes.");
+        // E225-1: a field the chosen algorithm doesn't use is refused, not ignored, so the inputs that are matched against an open exam
+        // task are exactly the inputs the calculation uses (a sort with a stray target is not a different task).
+        var walk = request.Algorithm is "bfs" or "dfs";
+        Runtime.Guard.Require(walk ? request is { Values: null, Target: null } : request is { Nodes: null, Edges: null, Start: null }, 400,
+            walk ? "A graph walk takes nodes, edges and a start, not values or a target." : "A sort or search takes values, not nodes, edges or a start.");
+        Runtime.Guard.Require(request.Target is null || request.Algorithm == "binary-search", 400, "Only binary search takes a target.");
         return Run(request);
     }
 
