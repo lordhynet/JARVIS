@@ -6,7 +6,7 @@ namespace Jarvis.Tests;
 public sealed class ImportTests
 {
     [Fact]
-    public async Task Cv_claims_require_exact_spans_and_source_deletion_purges_derivatives()
+    public async Task Cv_claims_require_exact_spans_and_source_deletion_keeps_saved_claims()
     {
         var store = new InMemoryRuntimeStore(); var service = new ImportService(store, TimeProvider.System);
         var request = new ImportDocumentRequest(Guid.NewGuid(), "cv", "CV", "I built a retry-safe payment workflow.", true);
@@ -19,7 +19,9 @@ public sealed class ImportTests
         Assert.Equal(claim, await service.AttachClaimAsync(document.Id, link));
         Assert.Equal(2, await store.ReadAsync(s => s.Stories[storyId].Version));
         await service.DeleteAsync(document.Id, 1);
-        Assert.Empty(await store.ReadAsync(s => s.Stories[storyId].Content.CvClaims!));
+        // ADR 0057 §1a: a claim saved to a story is the owner's and stays when the imported CV goes; the import's link and text go.
+        Assert.Equal([request.Text], await store.ReadAsync(s => s.Stories[storyId].Content.CvClaims!));
+        Assert.Equal(2, await store.ReadAsync(s => s.Stories[storyId].Version));
         Assert.Empty(await store.ReadAsync(s => s.SourceClaims));
         Assert.Empty(await store.ReadAsync(s => s.ImportedDocuments[document.Id].Text));
         await Assert.ThrowsAsync<DomainException>(() => service.ImportAsync(request));

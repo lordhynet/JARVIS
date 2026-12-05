@@ -51,7 +51,8 @@ public sealed partial class PostgresSessionTests
     }
 
     [PostgresFact]
-    public async Task Generated_practice_import_deletion_tombstones_rows_in_the_composite_transaction()
+    // ADR 0057 §1a (owner decision, 5 December 2026): deleting a CV import keeps saved claims, so the story and practice built from it stay.
+    public async Task Deleting_a_CV_import_keeps_saved_claims_and_practice_on_postgres()
     {
         await using var database = await TestDatabase.CreateAsync();
         using var host = new PostgresApiFactory(database.ConnectionString);
@@ -68,8 +69,10 @@ public sealed partial class PostgresSessionTests
         Assert.True(await imports.DeleteAsync(document.Id, revision));
 
         var (json, purgedAt) = await GeneratedRow(services, question);
-        Assert.Null(json); Assert.NotNull(purgedAt);
-        Assert.False(await store.ReadAsync(s => s.Learning.ContainsKey(question)));
-        Assert.True((await store.ReadAsync(s => s.PracticeContextManifests[exposed])).Unverifiable);
+        Assert.NotNull(json); Assert.Null(purgedAt);
+        Assert.True(await store.ReadAsync(s => s.Learning.ContainsKey(question)));
+        Assert.False((await store.ReadAsync(s => s.PracticeContextManifests[exposed])).Unverifiable);
+        Assert.Equal([request.Text], await store.ReadAsync(s => s.Stories[story].Content.CvClaims!));
+        Assert.Equal("", await store.ReadAsync(s => s.ImportedDocuments[document.Id].Text));
     }
 }

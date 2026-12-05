@@ -213,12 +213,12 @@ public sealed class CvClaimReceiptTests
     }
 }
 
-// E215-2 (under the current import policy): deleting an imported CV removes its quotes from the story, and with them their marks and
-// practice cards, atomically; unrelated claims keep theirs.
+// E215-2 (owner decision, 5 December 2026, ADR 0057 §1a): deleting an imported CV keeps the claims saved from it, with their marks and
+// practice cards; only the import's own text and links go.
 public sealed class CvClaimImportDeletionTests
 {
     [Fact]
-    public async Task Deleting_an_import_retires_the_marks_and_cards_of_the_claims_it_removes()
+    public async Task Deleting_an_import_keeps_saved_claims_with_their_marks_and_cards()
     {
         using var host = new JarvisApiFactory(); var services = host.Services;
         var store = services.GetRequiredService<IRuntimeStore>(); var imports = services.GetRequiredService<ImportService>();
@@ -238,11 +238,13 @@ public sealed class CvClaimImportDeletionTests
         await imports.DeleteAsync(document.Id, 1);
         await store.ReadAsync(s =>
         {
-            Assert.Equal([Own], s.Stories[story.Id].Content.CvClaims!);
-            Assert.False(s.CvClaimStatuses.ContainsKey(CvClaims.Key(story.Id, CvClaims.Hash(Quote))));
-            Assert.False(s.Learning.ContainsKey(card.Id));
-            Assert.True(s.CvClaimStatuses.ContainsKey(CvClaims.Key(story.Id, CvClaims.Hash(Own))));
-            Assert.Single(s.Learning.Values, c => c.CvClaimStoryId == story.Id);
+            Assert.Equal([Own, Quote], s.Stories[story.Id].Content.CvClaims!);
+            Assert.Equal(version, s.Stories[story.Id].Version);
+            Assert.True(s.CvClaimStatuses.ContainsKey(CvClaims.Key(story.Id, CvClaims.Hash(Quote))));
+            Assert.True(s.Learning.ContainsKey(card.Id));
+            Assert.Equal(2, s.Learning.Values.Count(c => c.CvClaimStoryId == story.Id));
+            Assert.DoesNotContain(s.SourceClaims.Values, x => x.DocumentId == document.Id);
+            Assert.Equal("", s.ImportedDocuments[document.Id].Text);
             return 0;
         });
     }
