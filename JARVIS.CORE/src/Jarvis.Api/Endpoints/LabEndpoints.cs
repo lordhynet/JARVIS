@@ -145,12 +145,15 @@ public static class LabEndpoints
         // ADR 0053 §1–§2: the Lab recall queue sized to a session, and per-topic evidence as counts. Owner only, read-only: the topic
         // order is computed from the evidence and marked not saved until plan revisions exist. Nothing is written, generated or paid.
         var recall = app.MapGroup(Prefix + "/recall").WithTags("Engineering Lab recall").RequireAuthorization(CorePolicies.Owner);
-        recall.MapGet("", (int? minutes, IRuntimeReader reader, TimeProvider clock, CancellationToken ct) => reader.ReadAsync(s =>
+        recall.MapGet("", (int? minutes, LabPlanService plans, CancellationToken ct) => plans.QueueAsync(minutes ?? 30, ct));
+        // ADR 0053 §3: the saved plan and its history, and replanning (one atomic revision per request).
+        recall.MapGet("/plan", (LabPlanService plans, CancellationToken ct) => plans.ReadAsync(ct));
+        // E205-1: a replan is a Lab change, so it carries the data epoch the client saw, like every other Lab mutation.
+        recall.MapPost("/plan", (LabPlanRequest request, HttpContext context, LabPlanService plans, CancellationToken ct) =>
         {
-            var now = clock.GetUtcNow();
-            var order = LabRecall.Order(LabRecall.Evidence(s, now));
-            return new LabRecallQueueView(minutes ?? 30, order, LabRecall.Queue(s, now, minutes ?? 30, order), PlanSaved: false);
-        }, ct));
+            RequireEpoch(context);
+            return plans.ReplanAsync(request, ct);
+        });
         recall.MapGet("/evidence", (IRuntimeReader reader, TimeProvider clock, CancellationToken ct) =>
             reader.ReadAsync(s => LabRecall.Evidence(s, clock.GetUtcNow()), ct));
 
@@ -239,6 +242,3 @@ public static class LabEndpoints
         }
     }
 }
-
-/// <summary>ADR 0053 §1: the recall queue for a session, the topic order it used, and whether that order is a saved plan revision.</summary>
-public sealed record LabRecallQueueView(int Minutes, IReadOnlyList<LearningDomain> Order, IReadOnlyList<LearningItem> Cards, bool PlanSaved);

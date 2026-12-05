@@ -231,7 +231,8 @@ public sealed class LabAccessTests
         Assert.All(pin.Except([status]), e => Assert.Equal([CorePolicies.LabSourcePinManage], e.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy)));
         // ADR 0053: the recall queue and its evidence are the owner's study data; a Lab device grant (the phone) is refused.
         var recall = lab.Where(e => e.RoutePattern.RawText!.StartsWith(LabEndpoints.Prefix + "/recall", StringComparison.OrdinalIgnoreCase)).ToArray();
-        Assert.Equal([LabEndpoints.Prefix + "/recall/", LabEndpoints.Prefix + "/recall/evidence"], recall.Select(e => e.RoutePattern.RawText!).Order(StringComparer.Ordinal));
+        Assert.Equal([LabEndpoints.Prefix + "/recall/", LabEndpoints.Prefix + "/recall/evidence", LabEndpoints.Prefix + "/recall/plan", LabEndpoints.Prefix + "/recall/plan"],
+            recall.Select(e => e.RoutePattern.RawText!).Order(StringComparer.Ordinal));   // the plan has a read and a replan
         Assert.All(recall, e => Assert.Equal([CorePolicies.Owner], e.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy)));
         // ADR 0054: editing and deleting a source note are the owner's; a granted phone may only list and create (phone routes).
         var notes = lab.Where(e => e.RoutePattern.RawText!.StartsWith(LabEndpoints.Prefix + "/notes", StringComparison.OrdinalIgnoreCase)).ToArray();
