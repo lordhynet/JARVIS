@@ -88,8 +88,9 @@ public sealed class LabAttemptPayloadTests
     [Fact]
     public void A_caller_cannot_supply_a_lab_payload_and_the_export_carries_it()
     {
-        Assert.DoesNotContain(typeof(SubmitTrainingAnswerRequest).GetProperties(), p => p.Name == "Lab");
-        Assert.DoesNotContain(typeof(CorrectTrainingAnswerRequest).GetProperties(), p => p.Name == "Lab");
+        // A request can carry the owner's typed prediction (slice 3), never a grade: only Core writes a LabAttemptPayload.
+        Assert.DoesNotContain(typeof(SubmitTrainingAnswerRequest).GetProperties(), p => p.Name == "Lab" || p.PropertyType == typeof(LabAttemptPayload));
+        Assert.DoesNotContain(typeof(CorrectTrainingAnswerRequest).GetProperties(), p => p.Name == "Lab" || p.PropertyType == typeof(LabAttemptPayload));
         var json = JsonSerializer.Serialize(new TrainingAttempt(Guid.NewGuid(), Guid.NewGuid(), Q.Id, Q.Version, TrainingMode.RapidDrill, 1, 1, false,
             DateTimeOffset.UtcNow, [], [], Lab: Payload));
         var back = JsonSerializer.Deserialize<TrainingAttempt>(json)!;
