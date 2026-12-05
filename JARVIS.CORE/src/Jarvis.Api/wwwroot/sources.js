@@ -261,19 +261,21 @@ export function initSources({ api, node, button, notice }) {
       button('Add note', async event => {
         event?.preventDefault?.();
         const token = generation;
+        let key = null;
         try {
           if (loadedEpoch === null) throw Error('Refresh the sources before adding a note.');
           const body = video.value
             ? { text: text.value, videoUrl: video.value, timestampSeconds: Number(time.value), questionForLater: later.checked }
             : { text: text.value, versionSequence: Number(version.value), start: Number(start.value), length: Number(length.value), questionForLater: later.checked };
-          const key = `${source.key}:${JSON.stringify(body)}`;
+          key = `${source.key}:${JSON.stringify(body)}`;
           if (!pendingNotes.has(key)) pendingNotes.set(key, crypto.randomUUID());
           await api(`/lab/v1/sources/${encodeURIComponent(source.key)}/notes`, { requestId: pendingNotes.get(key), ...body }, 'POST', false,
             { 'X-Jarvis-Data-Epoch': String(loadedEpoch) });
           pendingNotes.delete(key);
           if (token === generation) { form.reset(); await showNotes(source, box); }
         } catch (error) {
-          if (error.status === 409 || error.status === 400) pendingNotes.clear();
+          // A definitive refusal ends only this note's request; other forms' unanswered requests keep their ids for a safe retry (E216-1).
+          if ((error.status === 409 || error.status === 400) && key !== null) pendingNotes.delete(key);
           if (token === generation) notice(error.message, true);
         }
       }));
