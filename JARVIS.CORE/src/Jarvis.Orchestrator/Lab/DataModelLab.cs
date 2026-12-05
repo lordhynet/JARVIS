@@ -40,10 +40,11 @@ public static partial class DataModelLab
     public const int MaxName = 100;
     // What a 2NF or 3NF finding proves: under the declared dependencies and the primary key, the determinant isn't a superkey and the
     // flagged attributes are in no candidate key those dependencies imply. A key that holds only through an undeclared dependency stays
-    // unknown. Candidate keys are found with at most MaxKeyChecks closure checks per entity; past that, the entity is reported unknown.
+    // unknown. Candidate keys are found from at most MaxKeyCandidates generated candidates per entity; past that, the entity is reported unknown.
     public const string DependencyNotice = "2NF and 3NF findings follow only from the dependencies you declared and your primary key. A key that holds only through a dependency you didn't declare stays unknown.";
     public const string KeysUnknown = "These entities have too many possible keys to check, so their 2NF and 3NF results are unknown:";
-    public const int MaxKeyChecks = 4_096;
+    // E197-3: the bound counts every candidate the search generates, including supersets skipped without a closure check.
+    public const int MaxKeyCandidates = 4_096;
     private static bool Bounded(string? name) => !string.IsNullOrWhiteSpace(name) && name.Length <= MaxName;
 
     // The attributes a set determines under the entity's declared dependencies plus key → everything (bounded: ≤ 30 attributes, ≤ 60 FDs).
@@ -132,7 +133,7 @@ public static partial class DataModelLab
             bool Superkey(IEnumerable<string> set) => Closure(set, fds).IsSupersetOf(names);
             var determinant = d.Determinant.ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (Superkey(determinant)) continue;
-            if (!keysByEntity.TryGetValue(entity.Name, out var candidates)) keysByEntity[entity.Name] = candidates = CandidateKeys(names, fds);
+            if (!keysByEntity.TryGetValue(entity.Name, out var candidates)) keysByEntity[entity.Name] = candidates = CandidateKeys(names, fds, out _);
             if (candidates is null) { unknown.Add(entity.Name); continue; }
             var prime = candidates.SelectMany(k => k).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var flagged = d.Dependent.Where(x => !determinant.Contains(x) && !prime.Contains(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -150,22 +151,23 @@ public static partial class DataModelLab
 
     /// <summary>
     /// The candidate keys (minimal superkeys) implied by the dependencies, or null when finding them would take more than
-    /// <see cref="MaxKeyChecks"/> closure checks. Attributes no nontrivial dependency determines are in every key; attributes that never
+    /// <see cref="MaxKeyCandidates"/> generated candidates (<paramref name="work"/> reports how many were generated). Attributes no nontrivial dependency determines are in every key; attributes that never
     /// determine anything are in none; subsets of the rest are tried by increasing size, skipping supersets of keys already found.
     /// </summary>
-    private static IReadOnlyList<HashSet<string>>? CandidateKeys(HashSet<string> names, IReadOnlyList<(HashSet<string> From, string[] To)> fds)
+    public static IReadOnlyList<HashSet<string>>? CandidateKeys(HashSet<string> names, IReadOnlyList<(HashSet<string> From, string[] To)> fds, out int work)
     {
+        work = 0;
         var determined = fds.SelectMany(f => f.To.Where(x => !f.From.Contains(x))).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var determining = fds.SelectMany(f => f.From).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var core = names.Where(n => !determined.Contains(n)).ToArray();
         var middle = names.Where(n => determined.Contains(n) && determining.Contains(n)).Order(StringComparer.OrdinalIgnoreCase).ToArray();
-        var keys = new List<HashSet<string>>(); var checks = 0;
+        var keys = new List<HashSet<string>>();
         for (var size = 0; size <= middle.Length; size++)
             foreach (var pick in Combinations(middle, size))
             {
+                if (++work > MaxKeyCandidates) return null;                     // counted before any skip, so nothing bypasses it
                 var candidate = core.Concat(pick).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 if (keys.Any(k => k.IsSubsetOf(candidate))) continue;
-                if (++checks > MaxKeyChecks) return null;
                 if (Closure(candidate, fds).IsSupersetOf(names)) keys.Add(candidate);
             }
         return keys;

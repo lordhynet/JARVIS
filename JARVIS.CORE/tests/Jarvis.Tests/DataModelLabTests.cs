@@ -131,6 +131,37 @@ public sealed class DataModelLabTests
         Assert.EndsWith("(W)", report.Notice);
     }
 
+    // E197-3: every generated candidate counts, so supersets of keys already found can't be enumerated without limit. Many singleton keys
+    // (k1…kn → k0) plus z → w: before the fix, 2^(n+1) subsets were generated for n + 2 closure checks.
+    [Theory]
+    [InlineData(13)]    // 16,384 subsets before the fix
+    [InlineData(27)]    // the review's 30-attribute model, 2^29 subsets before the fix: guarded by the same bound
+    public void Generated_candidates_are_bounded_even_when_supersets_are_skipped(int singletons)
+    {
+        var ks = Enumerable.Range(1, singletons).Select(i => $"k{i}").ToArray();
+        var names = new HashSet<string>(["k0", .. ks, "z", "w"], StringComparer.OrdinalIgnoreCase);
+        (HashSet<string> From, string[] To)[] fds = [.. ks.Select(k => (new HashSet<string>([k], StringComparer.OrdinalIgnoreCase), new[] { "k0" })),
+            (new HashSet<string>(["z"], StringComparer.OrdinalIgnoreCase), ["w"]), (new HashSet<string>(["k0"], StringComparer.OrdinalIgnoreCase), names.ToArray())];
+        var keys = DataModelLab.CandidateKeys(names, fds, out var work);
+        Assert.Null(keys);                                                                           // too many to finish: unknown
+        Assert.InRange(work, 1, DataModelLab.MaxKeyCandidates + 1);
+        var entity = new ModelEntity("M", [Pk("k0"), .. ks.Select(A), A("z"), A("w")]);
+        var report = DataModelLab.Check(new([entity], [], [.. ks.Select(k => new ModelDependency("M", [k], ["k0"])), new("M", ["z"], ["w"])]));
+        Assert.DoesNotContain(report.Findings, f => f.Kind == DataModelLab.FromDeclaredDependencies);
+        Assert.EndsWith("(M)", report.Notice);
+    }
+
+    [Fact]
+    public void A_small_model_with_several_keys_still_finishes_and_finds_them()
+    {
+        var names = new HashSet<string>(["a", "b", "c"], StringComparer.OrdinalIgnoreCase);
+        (HashSet<string> From, string[] To)[] fds = [(new(["a"], StringComparer.OrdinalIgnoreCase), ["b"]), (new(["b"], StringComparer.OrdinalIgnoreCase), ["a"]),
+            (new(["a", "c"], StringComparer.OrdinalIgnoreCase), ["a", "b", "c"])];
+        var keys = DataModelLab.CandidateKeys(names, fds, out var work)!;
+        Assert.Equal(["a,c", "b,c"], keys.Select(k => string.Join(",", k.Order(StringComparer.Ordinal))).Order(StringComparer.Ordinal));
+        Assert.InRange(work, 1, 8);
+    }
+
     // E197-2: names reaching a lookup or a finding are bounded, and a refusal doesn't echo the input.
     [Fact]
     public void Relationship_reference_and_dependency_names_are_bounded()
