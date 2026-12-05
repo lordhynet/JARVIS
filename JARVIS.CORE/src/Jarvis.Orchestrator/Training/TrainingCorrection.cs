@@ -29,6 +29,9 @@ public static class TrainingCorrection
         return true;
     }
 
+    public const string LabNotEdited = "Lab answers are regraded, not edited. Submit a new attempt.", LabCode = "lab_attempt_operation";
+    public const string LabNotAssessed = "Lab answers are graded by their criteria and can't be self-assessed or given AI feedback.";
+
     public static TrainingCorrectionChange Decide(Guid id, NormalizedTrainingCorrection request, TrainingOperation? prior,
         TrainingAttempt? current, DateTimeOffset now)
     {
@@ -43,6 +46,9 @@ public static class TrainingCorrection
         // PF-04: a practice turn is a captured transcript and has no baseline. Refused here, so both stores refuse before any
         // baseline or projection read.
         Guard.Require(current.Practice is null, 409, PracticeTurns.NotCorrected, PracticeTurns.Code);
+        // ADR 0055 (plan D55-I2): a lab answer has no card or baseline and its grade belongs to the exact prediction, so it is never
+        // edited. Refused here, before any baseline read, in both stores.
+        Guard.Require(TrainingProjection.InterviewEvidence(current), 409, LabNotEdited, LabCode);
         Guard.Require(request.ExpectedRevision > 0 && current.Revision == request.ExpectedRevision, 409, "Training attempt changed. Reload before editing.");
         Guard.Require(!current.Skipped && current.Answers.Count < 5, 409, "Skipped answers cannot be corrected, and answer history is limited to five versions.");
         var updated = current with { Revision = checked(current.Revision + 1), CanonicalAssessmentId = null,
