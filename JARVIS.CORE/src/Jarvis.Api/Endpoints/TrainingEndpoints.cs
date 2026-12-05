@@ -29,6 +29,7 @@ public static class TrainingEndpoints
         group.MapPost("/language-practice/remove", (LanguagePracticeHistory history, CancellationToken ct) => history.RemoveAsync(ct))
             .RequireAuthorization(Jarvis.Api.Security.CorePolicies.PrivacyManage);
         group.MapGet("/learning", (IQueryHandler<ListTrainingCards, IReadOnlyList<LearningItem>> h, CancellationToken ct) => h.HandleAsync(new(), ct));
+        group.MapGet("/learning/assistance", (IQueryHandler<ListCardAssistance, IReadOnlyList<CardAssistance>> h, CancellationToken ct) => h.HandleAsync(new(), ct));
         group.MapGet("/dashboard", (string? timeZone, IQueryHandler<GetTrainingDashboard, TrainingDashboard> h, CancellationToken ct) => h.HandleAsync(new(timeZone ?? "Europe/London"), ct));
         group.MapGet("/sessions/{id:guid}/attempts", (Guid id, IQueryHandler<ListTraining, IReadOnlyList<TrainingAttemptSummary>> h, CancellationToken ct) => h.HandleAsync(new(id), ct));
         group.MapGet("/attempts/{id:guid}", (Guid id, IQueryHandler<GetTraining, TrainingAttempt> h, CancellationToken ct) => h.HandleAsync(new(id), ct));

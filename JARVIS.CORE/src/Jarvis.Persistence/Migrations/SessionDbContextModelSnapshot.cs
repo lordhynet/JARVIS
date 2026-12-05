@@ -704,6 +704,119 @@ namespace Jarvis.Persistence.Migrations
                     b.ToTable("GeneratedPracticeQuestions", (string)null);
                 });
 
+            modelBuilder.Entity("Jarvis.Persistence.InterviewQuestionRow", b =>
+                {
+                    b.Property<string>("OwnerScope")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AnswerText")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)");
+
+                    b.Property<Guid?>("AnswerTurnId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("Drill")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("RecordId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("StoryIdsJson")
+                        .HasMaxLength(402)
+                        .HasColumnType("character varying(402)");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasMaxLength(1200)
+                        .HasColumnType("character varying(1200)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Weak")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("OwnerScope", "Id");
+
+                    b.HasIndex("OwnerScope", "RecordId");
+
+                    b.ToTable("InterviewQuestions", (string)null);
+                });
+
+            modelBuilder.Entity("Jarvis.Persistence.InterviewRecordRow", b =>
+                {
+                    b.Property<string>("OwnerScope")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Company")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateOnly>("Date")
+                        .HasColumnType("date");
+
+                    b.Property<DateTimeOffset?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<string>("Outcome")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("Stage")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("OwnerScope", "Id");
+
+                    b.HasIndex("OwnerScope", "RequestId")
+                        .IsUnique();
+
+                    b.ToTable("InterviewRecords", (string)null);
+                });
+
             modelBuilder.Entity("Jarvis.Persistence.InterviewRecordingRow", b =>
                 {
                     b.Property<Guid>("Id")
@@ -932,6 +1045,33 @@ namespace Jarvis.Persistence.Migrations
                     b.HasIndex("OwnerScope", "SourceKey", "VersionSequence");
 
                     b.ToTable("LabDerivedItems", (string)null);
+                });
+
+            modelBuilder.Entity("Jarvis.Persistence.LabDiagnosticRow", b =>
+                {
+                    b.Property<string>("OwnerScope")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("At")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CardIds")
+                        .IsRequired()
+                        .HasMaxLength(296)
+                        .HasColumnType("character varying(296)");
+
+                    b.Property<int>("Topic")
+                        .HasColumnType("integer");
+
+                    b.HasKey("OwnerScope", "RequestId");
+
+                    b.HasIndex("OwnerScope", "At");
+
+                    b.ToTable("LabDiagnostics", (string)null);
                 });
 
             modelBuilder.Entity("Jarvis.Persistence.LabIngestionRequestRow", b =>

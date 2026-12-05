@@ -31,7 +31,7 @@ public static class CapturedAnswerReplay
         var expected = receipt.Kind switch
         {
             "submit" => TrainingService.SubmitFingerprint(previous.SessionId, previous.QuestionId, previous.QuestionVersion, previous.Mode, text, previous.Skipped,
-                previous.DrillId, previous.StepIndex),
+                previous.DrillId, previous.StepIndex, previous.Confidence),
             GeneratedPracticeService.SubmitKind when previous is { DrillId: { } drill, StepIndex: { } step } =>
                 GeneratedPracticeService.SubmitFingerprint(previous.SessionId, drill, step, text),
             _ => null,
