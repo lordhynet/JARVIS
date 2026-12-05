@@ -26,7 +26,8 @@ public sealed class VoicePracticeService(IRuntimeReader runtime, ISessionReader 
         return source;
     }
     private Task<TrainingDrill?> Active(Guid id, CancellationToken ct) => runtime.ReadAsync(s =>
-        s.TrainingDrills.Values.Where(d => d.SessionId == id && d.Status == "Active").OrderByDescending(d => d.CreatedAt).ThenBy(d => d.Id).FirstOrDefault(), ct);
+        // ADR 0052: an exam is on the screen only, so voice never reads, answers or cancels one.
+        s.TrainingDrills.Values.Where(d => d.SessionId == id && d.Status == "Active" && d.Exam is null).OrderByDescending(d => d.CreatedAt).ThenBy(d => d.Id).FirstOrDefault(), ct);
 
     public async Task<VoicePracticeView?> CurrentAsync(Guid sessionId, CancellationToken ct)
     {
@@ -112,7 +113,9 @@ public sealed class VoicePracticeService(IRuntimeReader runtime, ISessionReader 
     {
         var drill = s.TrainingDrills[answer.DrillId!.Value];
         var step = drill.Steps[answer.StepIndex!.Value];
-        return new VoicePracticeAnswer(answer.Id, answer.CurrentAnswer, step.Reference, step.SourceUrl, View(drill), step.GeneratedQuestionId is not null);
+        // ADR 0052: the same question open in an exam keeps its reference withheld here too.
+        var reference = ExamPolicy.IsWithheld(ExamPolicy.Withheld(s), step.QuestionId, step.QuestionVersion) ? "" : step.Reference;
+        return new VoicePracticeAnswer(answer.Id, answer.CurrentAnswer, reference, step.SourceUrl, View(drill), step.GeneratedQuestionId is not null);
     }, ct);
     // A generated drill waiting for its next question has no current step: it reports the outline entry it is waiting on
     // instead of indexing past the end. Generated steps are labelled so their AI-written reference is never passed as authored.

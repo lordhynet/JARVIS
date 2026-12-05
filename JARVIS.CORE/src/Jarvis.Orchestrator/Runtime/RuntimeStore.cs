@@ -145,6 +145,9 @@ public interface IRuntimeReader
         ReadAsync<IReadOnlyList<ReviewEvent>>(s => s.Reviews.Values.Where(r => r.Event.LearningItemId == id)
             .Select(r => r.Event).OrderByDescending(r => r.ReviewedAt).ToArray(), ct);
     Task<LearningItem?> ReadLearningItemAsync(Guid id, CancellationToken ct = default) => ReadAsync(s => s.Learning.GetValueOrDefault(id), ct);
+    // ADR 0052: the question versions withheld by open exam steps, as a narrow read so the learning list never needs whole state.
+    Task<IReadOnlySet<(Guid QuestionId, int Version)>> ReadExamWithheldAsync(CancellationToken ct = default) =>
+        ReadAsync(Jarvis.Orchestrator.Training.ExamPolicy.Withheld, ct);
     Task<IReadOnlyList<LearningItem>> ReadLearningItemsAsync(bool dueOnly, DateTimeOffset cutoff, CancellationToken ct = default) =>
         ReadAsync<IReadOnlyList<LearningItem>>(s => s.Learning.Values.Where(i => !dueOnly || i.DueAt <= cutoff).OrderBy(i => i.DueAt).ToArray(), ct);
     Task<LearningDuePage> ReadDueLearningPageAsync(DateTimeOffset cutoff, int size = 50, LearningDueCursor? after = null, CancellationToken ct = default) =>

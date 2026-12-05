@@ -5,11 +5,15 @@ public enum TrainingMode { RapidDrill, ExplainSimply, SpacedReview, DeepDive, Ar
 public sealed record DrillModeInfo(TrainingMode Mode, string Title, string Description);
 // Topic is optional and omitted when null, so legacy requests, drills and replays keep their exact JSON shape and meaning.
 public sealed record StartTrainingDrillRequest(Guid RequestId, Guid SessionId, TrainingMode Mode, Guid? QuestionId = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] LearningDomain? Topic = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] LearningDomain? Topic = null,
+    // ADR 0052: true starts an exam. Omitted when null, so legacy requests and their fingerprints are unchanged.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? Exam = null);
 public sealed record CancelTrainingDrillRequest(int ExpectedRevision);
 public sealed record TrainingDrillStep(int Index, Guid QuestionId, int QuestionVersion, string Title, string Prompt,
     string Reference, string SourceUrl, string? CodeSnippet = null, int? SuggestedSeconds = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? GeneratedQuestionId = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? GeneratedQuestionId = null,
+    // ADR 0052: set only on a response, when this step's question is in an open exam step and its reference is withheld. Never stored.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? Withheld = null);
 public sealed record TrainingDrill(Guid Id, Guid SessionId, TrainingMode Mode, Guid? RequestedQuestionId, int Revision,
     string Status, DateTimeOffset CreatedAt, IReadOnlyList<TrainingDrillStep> Steps, IReadOnlyList<Guid> AttemptIds,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] LearningDomain? RequestedTopic = null,
@@ -22,7 +26,20 @@ public sealed record TrainingDrill(Guid Id, Guid SessionId, TrainingMode Mode, G
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] TrainingDrillForge? Forge = null,
     // Present only for a language practice drill (PF-04): the locale and the content versions it was started under. Every other
     // drill keeps exactly its existing shape.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] TrainingDrillLanguage? Language = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] TrainingDrillLanguage? Language = null,
+    // ADR 0052: present only on an exam drill. Every other drill keeps exactly its existing shape.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] TrainingDrillExam? Exam = null);
+
+// ADR 0052: an exam drill's state. ClosedSteps only ever grows: a step closes when its attempt is saved (answered or skipped) or the
+// drill is cancelled; deleting an attempt never reopens it.
+public sealed record TrainingDrillExam(DateTimeOffset StartedAt, IReadOnlyList<int> ClosedSteps,
+    // ADR 0052 §3: steps revealed before or after their answer. Only ever grows; omitted when none.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<int>? AssistedSteps = null,
+    // Each accepted reveal request id, bound to the step it revealed and the revision it expected, so only the identical request replays.
+    // At most one per step: a fresh request for an already-revealed step is refused, so this never grows past the step count.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyDictionary<Guid, ExamRevealReceipt>? RevealedBy = null);
+public sealed record ExamRevealReceipt(int Step, int ExpectedRevision);
+public sealed record RevealExamStepRequest(Guid RequestId, int ExpectedRevision);
 
 // The language a practice drill is in, and the versions of the authored catalogue and profiles it was started under.
 public sealed record TrainingDrillLanguage(string Locale, string CatalogueVersion, string ProfilesVersion);
@@ -57,7 +74,9 @@ public sealed record GeneratedDrillState(LearningDomain Topic, PendingNeed? Pend
 public sealed record TrainingDrillView(TrainingDrill Drill, IReadOnlyList<TrainingAttempt> Answers);
 public enum AssessmentDimension { TechnicalAccuracy, Specificity, PersonalOwnership, ArchitectureReasoning, TradeOffs, CommunicationStructure, RecallStability }
 public sealed record TrainingQuestion(Guid Id, int Version, LearningDomain Domain, string Title,
-    string Prompt, string Reference, IReadOnlyList<string> FollowUps, string SourceUrl);
+    string Prompt, string Reference, IReadOnlyList<string> FollowUps, string SourceUrl,
+    // ADR 0052: set only on a response, while this question version is in an open exam step. Never stored.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? Withheld = null);
 public sealed record SubmitTrainingAnswerRequest(Guid RequestId, Guid SessionId, Guid QuestionId,
     int QuestionVersion, TrainingMode Mode, string? Text, bool Skipped = false, Guid? DrillId = null, int? StepIndex = null);
 public sealed record DimensionScore(AssessmentDimension Dimension, int? Value, string? Evidence, string? Rationale);
@@ -71,7 +90,9 @@ public sealed record TrainingAttempt(Guid Id, Guid SessionId, Guid QuestionId, i
     long Sequence, int Revision, bool Skipped, DateTimeOffset SubmittedAt,
     IReadOnlyList<TrainingAnswerVersion> Answers, IReadOnlyList<TrainingAssessment> Assessments,
     Guid? CanonicalAssessmentId = null, DateTimeOffset? DeletedAt = null, Guid? DrillId = null, int? StepIndex = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PracticeTurnRecord? Practice = null)
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PracticeTurnRecord? Practice = null,
+    // ADR 0052 §3: set by Core when the attempt's exam step was revealed (before or after it was saved). Never cleared, never input.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? Assisted = null)
 {
     public string CurrentAnswer => Answers.LastOrDefault()?.Text ?? "";
     public int TextRevision => Answers.LastOrDefault()?.Revision ?? 0;

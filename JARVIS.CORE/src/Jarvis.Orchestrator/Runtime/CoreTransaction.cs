@@ -376,7 +376,12 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             var live = Notes(ownerScope).Where(x => x.DeletedAt is null).ToArray();
             return Task.FromResult((live.Length, live.Count(x => x.SourceKey == sourceKey)));
         }
-        public Task SaveLabSourceNoteAsync(LabSourceNoteRecord note) { stagedNotes[(note.OwnerScope, note.Id)] = note; return Task.CompletedTask; }
+        public Task SaveLabSourceNoteAsync(LabSourceNoteRecord note)
+        {
+            // E207-1: one note per owner and request id, as PostgreSQL's unique index; an accepted request is never rebound.
+            Guard.Require(!Notes(note.OwnerScope).Any(x => x.RequestId == note.RequestId && x.Id != note.Id), 409, "That request id already belongs to another note.");
+            stagedNotes[(note.OwnerScope, note.Id)] = note; return Task.CompletedTask;
+        }
         private IEnumerable<LabPlanRevisionRecord> Plans(string ownerScope) =>
             boundary.LabPlanRevisions.Where(p => !stagedPlans.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedPlans.Values.OfType<LabPlanRevisionRecord>())
                 .Where(x => x.OwnerScope == ownerScope);

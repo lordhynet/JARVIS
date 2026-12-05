@@ -20,6 +20,9 @@ public sealed class DrillQueryHandlers(IRuntimeReader reader) : IQueryHandler<Ge
         Guard.Require(s.TrainingDrills.TryGetValue(q.Id, out var drill), 404, "Guided drill not found."); return TrainingDrillService.View(s, drill);
     }, ct);
     public Task<IReadOnlyList<TrainingDrillView>> HandleAsync(ListTrainingDrills q, CancellationToken ct = default) => reader.ReadAsync<IReadOnlyList<TrainingDrillView>>(s =>
-        s.TrainingDrills.Values.Where(d => d.SessionId == q.SessionId).OrderByDescending(d => d.CreatedAt).Take(30)
-            .Select(d => new TrainingDrillView(d, [])).ToList(), ct);
+    {
+        var withheld = ExamPolicy.Withheld(s);   // ADR 0052: the same rule as every other drill view
+        return s.TrainingDrills.Values.Where(d => d.SessionId == q.SessionId).OrderByDescending(d => d.CreatedAt).Take(30)
+            .Select(d => new TrainingDrillView(ExamPolicy.Project(d, withheld), [])).ToList();
+    }, ct);
 }
