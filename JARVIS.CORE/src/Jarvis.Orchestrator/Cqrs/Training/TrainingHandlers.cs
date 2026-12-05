@@ -45,6 +45,13 @@ public sealed class TrainingQueryHandlers(IRuntimeReader reader, TimeProvider cl
         reader.ReadAsync<IReadOnlyList<TrainingAttemptSummary>>(s => s.TrainingAttempts.Values
             .Where(x => x.DeletedAt is null && x.Practice is null && x.SessionId == q.SessionId).OrderByDescending(x => x.Sequence)
             .Take(50).Select(TrainingProjection.Summary).ToList(), ct);
+    private static TrainingProvenanceCounts? Provenance(RuntimeState state, IEnumerable<TrainingAttempt> attempts)
+    {
+        var kinds = attempts.Where(x => !x.Skipped).Select(x => TrainingProjection.Provenance(state, x)).ToArray();
+        var counts = new TrainingProvenanceCounts(kinds.Count(k => k == TrainingProjection.ExamProvenance),
+            kinds.Count(k => k == TrainingProjection.AssistedProvenance), kinds.Count(k => k == TrainingProjection.OrdinaryProvenance));
+        return counts.Exam + counts.Assisted == 0 ? null : counts;
+    }
     public Task<TrainingDashboard> HandleAsync(GetTrainingDashboard q, CancellationToken ct = default)
     {
         var zone = TrainingProjection.Zone(q.TimeZone);
@@ -62,7 +69,7 @@ public sealed class TrainingQueryHandlers(IRuntimeReader reader, TimeProvider cl
                 cards.Count(x => x.DueAt <= clock.GetUtcNow()),
                 cards.Where(x => x.MasteryScore.HasValue).GroupBy(x => x.Domain)
                     .Select(g => new WeakDomain(g.Key, g.Average(x => x.MasteryScore!.Value), g.Count(), Sources(g))).OrderBy(x => x.MeanScore).ToList(),
-                attempts.OrderByDescending(x => x.Sequence).Take(10).Select(TrainingProjection.Summary).ToList(), zone.Id);
+                attempts.OrderByDescending(x => x.Sequence).Take(10).Select(TrainingProjection.Summary).ToList(), zone.Id, Provenance(s, attempts));
         }, ct);
     }
 }
