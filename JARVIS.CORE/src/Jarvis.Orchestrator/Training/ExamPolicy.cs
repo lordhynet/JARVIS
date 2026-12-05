@@ -29,6 +29,11 @@ public static class ExamPolicy
     /// <summary>The drill as it may be shown: each step whose question version is withheld has an empty reference and Withheld set.</summary>
     public static TrainingDrill Project(TrainingDrill drill, IReadOnlySet<(Guid QuestionId, int Version)> withheld)
     {
+        // ADR 0055 (E224-3): a lab step stores no solution; while it may be shown, its worked solution is computed now by the exercise
+        // version's pinned calculator. A withheld lab step keeps its empty reference and is marked below like any other step.
+        if (drill.Steps.Any(s => Lab.LabExercises.Contains(s.QuestionId)))
+            drill = drill with { Steps = drill.Steps.Select(s => Lab.LabExercises.Contains(s.QuestionId) && !withheld.Contains((s.QuestionId, s.QuestionVersion))
+                ? s with { Reference = Lab.LabExercises.WorkedSolution(s.QuestionId, s.QuestionVersion) } : s).ToArray() };
         if (withheld.Count == 0 || !drill.Steps.Any(s => withheld.Contains((s.QuestionId, s.QuestionVersion)))) return drill;
         return drill with
         {
