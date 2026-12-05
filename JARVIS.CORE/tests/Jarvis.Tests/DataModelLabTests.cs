@@ -59,7 +59,7 @@ public sealed class DataModelLabTests
         var line = new ModelEntity("OrderLine", [Pk("order_id"), Pk("product_id"), A("quantity"), A("product_name")]);
         var partial = DataModelLab.Check(new([line], [], [new("OrderLine", ["product_id"], ["product_name"])]));
         Assert.Equal(["2nf-partial-dependency"], partial.Findings.Select(f => f.Rule));
-        Assert.Null(partial.Notice);
+        Assert.Equal(DataModelLab.DependencyNotice, partial.Notice);                    // says what declared dependencies prove
         var employee = new ModelEntity("Employee", [Pk("id"), A("department_id"), A("department_name")]);
         Assert.Equal(["3nf-transitive-dependency"], Rules(new([employee], [], [new("Employee", ["department_id"], ["department_name"])])));
         Assert.Empty(Rules(new([employee], [], [new("Employee", ["id"], ["department_id"])])));   // depends on the whole key: fine
@@ -78,6 +78,42 @@ public sealed class DataModelLabTests
         Assert.Contains("\"Kind\":\"heuristic\"", System.Text.Json.JsonSerializer.Serialize(report));
         var wide = new ModelEntity("Wide", [Pk("id"), .. Enumerable.Range(0, 11).Select(i => A($"a{i}"))]);
         Assert.Equal(400, Assert.Throws<DomainException>(() => DataModelLab.Check(new([wide], [], [new("Wide", ["id"], Enumerable.Range(0, 11).Select(i => $"a{i}").ToArray())]))).StatusCode);
+    }
+
+    // E197-1: trivial dependencies and superkey determinants are never flagged; genuine partial and transitive ones still are.
+    [Fact]
+    public void Trivial_and_superkey_dependencies_are_not_flagged()
+    {
+        static IReadOnlyList<ModelFinding> Formal(ModelEntity e, ModelDependency d, ModelDependency? d2 = null) =>
+            DataModelLab.Check(new([e], [], d2 is null ? [d] : [d, d2])).Findings.Where(f => f.Kind == DataModelLab.FromDeclaredDependencies).ToArray();
+        Assert.Empty(Formal(new("T", [Pk("id"), A("x")]), new("T", ["x"], ["x"])));                                   // x → x is trivial
+        var user = new ModelEntity("User", [Pk("id"), A("email"), A("name")]);
+        Assert.Empty(Formal(user, new("User", ["email"], ["id"]), new("User", ["email"], ["name"])));                 // email is a superkey
+        var mixed = Assert.Single(Formal(new("E", [Pk("id"), A("dept"), A("dept_name")]), new("E", ["dept"], ["dept", "dept_name"])));
+        Assert.Equal(("3nf-transitive-dependency", true, false), (mixed.Rule, mixed.Detail.StartsWith("dept_name ", StringComparison.Ordinal),
+            mixed.Detail.StartsWith("dept,", StringComparison.Ordinal)));                                             // only the nontrivial part
+        var line = new ModelEntity("OrderLine", [Pk("order_id"), Pk("product_id"), A("product_name"), A("qty")]);
+        Assert.Equal("2nf-partial-dependency", Assert.Single(Formal(line, new("OrderLine", ["product_id"], ["product_name"]))).Rule);
+        Assert.Contains("you declared", DataModelLab.Check(new([user], [], [new("User", ["email"], ["name"])])).Notice);
+    }
+
+    // E197-2: names reaching a lookup or a finding are bounded, and a refusal doesn't echo the input.
+    [Fact]
+    public void Relationship_reference_and_dependency_names_are_bounded()
+    {
+        var huge = new string('z', 10_000); var over = new string('y', 101); var max = new string('m', 100);
+        var a = new ModelEntity("A", [Pk("id")]);
+        foreach (var bad in new[] { huge, over })
+        {
+            foreach (var model in new DataModel[] {
+                new([a], [new(bad, "A", "one", "many")]), new([a], [new("A", "A", "many", "many", bad)]),
+                new([new("B", [Pk("id"), new("a_id", "foreign", bad)])], []), new([a], [], [new(bad, ["id"], ["id"])]) })
+            {
+                var e = Assert.Throws<DomainException>(() => DataModelLab.Check(model));
+                Assert.Equal(400, e.StatusCode); Assert.DoesNotContain(bad, e.Message);
+            }
+        }
+        Assert.Equal(max + " – A", Assert.Single(DataModelLab.Check(new([a], [new(max, "A", "one", "many")])).Findings, f => f.Rule == "relationship").Entity);
     }
 
     [Fact]

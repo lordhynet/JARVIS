@@ -37,6 +37,25 @@ public static partial class DataModelLab
     public const int MaxEntities = 20, MaxAttributes = 30, MaxRelationships = 40, MaxDependencies = 60, MaxDependencySide = 10;
     public const string Structural = "structural", Heuristic = "heuristic", FromDeclaredDependencies = "from-declared-dependencies";
     public const string NoDependencies = "Normal form beyond 1NF can't be checked without your dependencies.";
+    public const int MaxName = 100;
+    // What a 2NF or 3NF finding proves: the declared dependencies (and the primary key determining every attribute) imply that the
+    // determinant isn't a superkey of the entity, and the flagged attributes are outside it and outside every known key. Other candidate
+    // keys that the declared dependencies don't reveal stay unknown.
+    public const string DependencyNotice = "2NF and 3NF findings follow only from the dependencies you declared and your primary key. A candidate key you didn't declare stays unknown.";
+    private static bool Bounded(string? name) => !string.IsNullOrWhiteSpace(name) && name.Length <= MaxName;
+
+    // The attributes a set determines under the entity's declared dependencies plus key → everything (bounded: ≤ 30 attributes, ≤ 60 FDs).
+    private static HashSet<string> Closure(IEnumerable<string> start, IReadOnlyList<(HashSet<string> From, string[] To)> fds)
+    {
+        var closure = start.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        for (var changed = true; changed;)
+        {
+            changed = false;
+            foreach (var (from, to) in fds)
+                if (from.IsSubsetOf(closure)) foreach (var x in to) changed |= closure.Add(x);
+        }
+        return closure;
+    }
 
     [GeneratedRegex(@"^(.*?)_?\d+$")] private static partial Regex Numbered();
 
@@ -53,6 +72,14 @@ public static partial class DataModelLab
                 400, "Every attribute needs a name, and a key of primary, foreign or none.");
         }
         Guard.Require(model.Entities.Select(e => e.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() == model.Entities.Count, 400, "Entity names must be unique.");
+        // E197-2: every name that can reach a lookup or a finding is bounded first, and a refusal never echoes the input.
+        Guard.Require(model.Entities.SelectMany(e => e.Attributes).All(a => a.References is null || Bounded(a.References)), 400,
+            $"Every reference must name an entity in at most {MaxName} characters.");
+        Guard.Require(model.Relationships.All(r => Bounded(r.From) && Bounded(r.To) && (r.Via is null || Bounded(r.Via)) &&
+            (r.FromCardinality?.Length ?? 0) <= MaxName && (r.ToCardinality?.Length ?? 0) <= MaxName), 400,
+            $"Every relationship must name its entities in at most {MaxName} characters.");
+        Guard.Require((model.Dependencies ?? []).All(d => Bounded(d.Entity) && d.Determinant.Concat(d.Dependent).All(Bounded)), 400,
+            $"Every dependency must name its entity and attributes in at most {MaxName} characters.");
 
         var entities = model.Entities.ToDictionary(e => e.Name, StringComparer.OrdinalIgnoreCase);
         var findings = new List<ModelFinding>();
@@ -92,16 +119,24 @@ public static partial class DataModelLab
                 "A dependency must use the entity's own attributes on both sides.");
             var key = entity.Attributes.Where(a => a.Key == "primary").Select(a => a.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (key.Count == 0) continue;                                                     // already reported as a missing key
+            // E197-1: reason with the closure. A superkey determinant is never a violation, trivial dependents (already on the left)
+            // are dropped, and attributes inside a known key (the primary key or a declared superkey determinant) are prime.
+            var fds = dependencies.Where(x => string.Equals(x.Entity, entity.Name, StringComparison.OrdinalIgnoreCase))
+                .Select(x => (From: x.Determinant.ToHashSet(StringComparer.OrdinalIgnoreCase), To: x.Dependent.ToArray()))
+                .Append((From: key, To: names.ToArray())).ToArray();
+            bool Superkey(IEnumerable<string> set) => Closure(set, fds).IsSupersetOf(names);
+            var prime = key.Concat(fds.Where(f => Superkey(f.From)).SelectMany(f => f.From)).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var determinant = d.Determinant.ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var nonKeyDependents = d.Dependent.Where(x => !key.Contains(x)).ToArray();
-            if (nonKeyDependents.Length == 0) continue;
+            if (Superkey(determinant)) continue;
+            var flagged = d.Dependent.Where(x => !determinant.Contains(x) && !prime.Contains(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (flagged.Length == 0) continue;
             if (determinant.IsProperSubsetOf(key))
                 findings.Add(new("2nf-partial-dependency", entity.Name,
-                    $"{string.Join(", ", nonKeyDependents)} depend on part of the key ({string.Join(", ", d.Determinant)})."));
-            else if (!determinant.IsSupersetOf(key) && !determinant.Overlaps(key))
+                    $"{string.Join(", ", flagged)} depend on part of the key ({string.Join(", ", d.Determinant)})."));
+            else
                 findings.Add(new("3nf-transitive-dependency", entity.Name,
-                    $"{string.Join(", ", nonKeyDependents)} depend on {string.Join(", ", d.Determinant)}, which isn't the key."));
+                    $"{string.Join(", ", flagged)} depend on {string.Join(", ", d.Determinant)}, which isn't a key."));
         }
-        return new(findings, null, Version);
+        return new(findings, DependencyNotice, Version);
     }
 }
