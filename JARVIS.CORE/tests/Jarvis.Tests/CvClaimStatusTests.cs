@@ -31,6 +31,26 @@ public sealed class CvClaimStatusTests
         await Exercise(host.Services);
     }
 
+    // E215-3: M1 marks needs work, M2 marks defended; a delayed identical M1, or M1 reused with other input, is refused and M2 stays.
+    [Fact]
+    public async Task An_older_mark_request_never_overwrites_a_newer_mark()
+    {
+        using var host = new JarvisApiFactory(); var store = host.Services.GetRequiredService<IRuntimeStore>();
+        var story = await host.Services.GetRequiredService<ICommandHandler<CreateStory, Story>>().HandleAsync(new(new(Guid.NewGuid(), new StoryContent("Payments", "Acme", "Ledger") { CvClaims = [Kafka] })));
+        var hash = CvClaims.Hash(Kafka);
+        Task<CvClaimStatus> Mark(Guid request, string mark, int expected) => store.UpdateAsync(s => CvClaims.Mark(s, story.Id, hash, new(request, 1, mark, expected), DateTimeOffset.UtcNow));
+        var m1 = Guid.NewGuid(); var m2 = Guid.NewGuid();
+        Assert.Equal(1, (await Mark(m1, CvClaims.NeedsWork, 0)).Revision);
+        Assert.Equal(2, (await Mark(m2, CvClaims.Defended, 1)).Revision);
+        Assert.Equal(409, (await Assert.ThrowsAsync<DomainException>(() => Mark(m1, CvClaims.NeedsWork, 0))).StatusCode);   // delayed identical M1
+        Assert.Equal(409, (await Assert.ThrowsAsync<DomainException>(() => Mark(m1, CvClaims.Defended, 0))).StatusCode);    // M1 reused, other input
+        Assert.Equal(409, (await Assert.ThrowsAsync<DomainException>(() => Mark(Guid.NewGuid(), CvClaims.NeedsWork, 1))).StatusCode);   // stale expectation
+        var latest = await store.ReadAsync(s => s.CvClaimStatuses[CvClaims.Key(story.Id, hash)]);
+        Assert.Equal((CvClaims.Defended, m2, 2), (latest.Mark, latest.RequestId, latest.Revision));
+        Assert.Equal(latest, await Mark(m2, CvClaims.Defended, 1));                                                // the latest request replays
+        Assert.Equal(3, (await Mark(Guid.NewGuid(), CvClaims.NeedsWork, 2)).Revision);                          // a fresh owner change works
+    }
+
     [Fact]
     public void A_claim_hash_ignores_spacing_and_changes_with_the_words()
     {
@@ -46,16 +66,16 @@ public sealed class CvClaimStatusTests
         var update = services.GetRequiredService<ICommandHandler<UpdateStory, Story>>();
         var delete = services.GetRequiredService<ICommandHandler<DeleteStory, CommandCompleted>>();
         StoryContent Content(params string[] claims) => new("Payments", "Acme", "Ledger") { CvClaims = claims };
-        Task<CvClaimStatus> Mark(Guid story, string claim, int version, string mark, Guid? request = null) =>
-            store.UpdateAsync(s => CvClaims.Mark(s, story, CvClaims.Hash(claim), new(request ?? Guid.NewGuid(), version, mark), DateTimeOffset.UtcNow));
+        Task<CvClaimStatus> Mark(Guid story, string claim, int version, string mark, Guid? request = null, int? expected = null) =>
+            store.UpdateAsync(s => CvClaims.Mark(s, story, CvClaims.Hash(claim), new(request ?? Guid.NewGuid(), version, mark, expected ?? (s.CvClaimStatuses.GetValueOrDefault(CvClaims.Key(story, CvClaims.Hash(claim)))?.Revision ?? 0)), DateTimeOffset.UtcNow));
         async Task<int> Status(Func<Task> act) => (await Assert.ThrowsAsync<DomainException>(act)).StatusCode;
         Task<IReadOnlyCollection<CvClaimStatus>> Marks() => store.ReadAsync<IReadOnlyCollection<CvClaimStatus>>(s => s.CvClaimStatuses.Values.ToArray());
 
         var story = await create.HandleAsync(new(new(Guid.NewGuid(), Content(Kafka, Pg))));
         var request = Guid.NewGuid();
         var marked = await Mark(story.Id, Kafka, 1, CvClaims.NeedsWork, request);
-        Assert.Equal(marked, await Mark(story.Id, Kafka, 1, CvClaims.NeedsWork, request));                       // replay
-        Assert.Equal(409, await Status(() => Mark(story.Id, Kafka, 1, CvClaims.Defended, request)));               // same request, other mark
+        Assert.Equal(marked, await Mark(story.Id, Kafka, 1, CvClaims.NeedsWork, request, 0));                    // replay
+        Assert.Equal(409, await Status(() => Mark(story.Id, Kafka, 1, CvClaims.Defended, request, 0)));            // same request, other mark
         await Mark(story.Id, Pg, 1, CvClaims.Defended);
         Assert.Equal(400, await Status(() => Mark(story.Id, Pg, 1, "great")));
         Assert.Equal(404, await Status(() => Mark(Guid.NewGuid(), Pg, 1, CvClaims.Defended)));
@@ -117,7 +137,7 @@ public sealed class CvClaimCardTests
         var delete = services.GetRequiredService<ICommandHandler<DeleteStory, CommandCompleted>>();
         StoryContent Content(params string[] claims) => new("Payments", "Acme", "Ledger") { CvClaims = claims };
         Task Mark(Guid story, string claim, int version, string mark) =>
-            store.UpdateAsync(s => CvClaims.Mark(s, story, CvClaims.Hash(claim), new(Guid.NewGuid(), version, mark), DateTimeOffset.UtcNow));
+            store.UpdateAsync(s => CvClaims.Mark(s, story, CvClaims.Hash(claim), new(Guid.NewGuid(), version, mark, s.CvClaimStatuses.GetValueOrDefault(CvClaims.Key(story, CvClaims.Hash(claim)))?.Revision ?? 0), DateTimeOffset.UtcNow));
         Task<LearningItem> Card(Guid story, string claim, int version, Guid request) =>
             store.UpdateAsync(s => CvClaims.NeedsWorkCard(s, story, CvClaims.Hash(claim), new(request, version), DateTimeOffset.UtcNow));
         async Task<int> Status(Func<Task> act) => (await Assert.ThrowsAsync<DomainException>(act)).StatusCode;
