@@ -39,3 +39,41 @@ test('the owner starts an exam, reveals a stage with confirmation and saves it w
   if (view.drill.status === 'Active')
     await page.request.post(`/api/training/drills/${drill.id}/cancel`, { headers: { 'X-Jarvis-Key': 'browser-test-only-key' }, data: { expectedRevision: view.drill.revision } });
 });
+
+// E223-1: the assistance read is held after the due cards arrive; disconnecting clears the list and changes the connection, and the late
+// answer must not draw the old card back, before or after reconnecting. A current-connection assistance failure still shows the card,
+// without the assisted label.
+test('a late assistance answer never redraws cards after disconnect', async ({ page }, testInfo) => {
+  const headers = { 'X-Jarvis-Key': 'browser-test-only-key' };
+  const prompt = `Fence check ${testInfo.project.name} ${Date.now()}`;
+  expect((await page.request.post('/api/learning', { headers, data: { domain: 'SystemDesign', prompt, answer: 'Secret answer' } })).ok()).toBe(true);
+
+  let release; const held = new Promise(resolve => { release = resolve; });
+  let seen = false; let mode = 'hold';
+  await page.route(url => url.pathname === '/api/training/learning/assistance', async route => {
+    if (mode === 'fail') return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"unavailable"}' });
+    seen = true; await held; return route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+  });
+
+  const connect = async () => {
+    await page.getByLabel('API key', { exact: true }).fill(headers['X-Jarvis-Key']);
+    await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  };
+  await page.goto('/'); await connect();
+  await page.getByRole('button', { name: 'Learning', exact: true }).click();
+  await expect.poll(() => seen).toBe(true);
+  await page.evaluate(() => document.getElementById('disconnect').click());          // the shell's disconnect, from any tab
+  await page.locator('#learning-list').evaluate(list => list.replaceChildren());   // the view as erase or disconnect leaves it
+  release();
+  await page.waitForTimeout(500);
+  await expect(page.locator('#learning-list').getByText(prompt)).toHaveCount(0);
+  await expect(page.locator('#learning-list').getByText('Secret answer')).toHaveCount(0);
+  await connect();
+  await expect(page.locator('#learning-list').getByText(prompt)).toHaveCount(0);
+
+  // Control: on the current connection, a failed assistance read still shows the cards, just without the assisted label.
+  mode = 'fail';
+  await page.getByRole('button', { name: 'Learning', exact: true }).click();
+  await expect(page.locator('#learning-list').getByText(prompt)).toBeVisible();
+  await expect(page.locator('#learning-list [data-assisted]')).toHaveCount(0);
+});
