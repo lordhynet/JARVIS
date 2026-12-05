@@ -156,6 +156,7 @@ public static class CqrsRegistration
         Query<ListTraining, IReadOnlyList<TrainingAttemptSummary>, TrainingQueryHandlers>(services);
         Query<GetTrainingDashboard, TrainingDashboard, TrainingQueryHandlers>(services);
         Query<ListTrainingCards, IReadOnlyList<LearningItem>, TrainingQueryHandlers>(services);
+        Query<ListCardAssistance, IReadOnlyList<CardAssistance>, TrainingQueryHandlers>(services);
         services.AddSingleton<WorkflowQueryHandlers>();
         services.AddSingleton<SessionCommandHandlers>();
         services.AddSingleton<SessionQueryHandlers>();
