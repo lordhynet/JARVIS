@@ -19,7 +19,7 @@ test('deleted archive source stays cleared when an earlier detail response arriv
   const panel = page.locator('[data-panel=imports]');
   const row = panel.locator('.list-item').filter({ has: page.getByRole('button', { name: title + ' · cv', exact: true }) });
   await row.getByRole('button', { name: title + ' · cv', exact: true }).click(); await started;
-  await row.getByRole('button', { name: 'Delete source and derived claims', exact: true }).click();
+  await row.getByRole('button', { name: 'Delete source (saved claims stay)', exact: true }).click();
   await expect(row).toHaveCount(0);
   const responseArrived = page.waitForResponse(response => response.url().endsWith('/api/imports/' + id) && response.request().method() === 'GET');
   release(); await responseArrived;
@@ -65,7 +65,9 @@ test('switching archive sources rejects feedback from the previous selection', a
   await expect(panel).not.toContainText('Feedback for previous source');
   await expect(panel.getByLabel('Imported source text')).toHaveValue('Source ' + second);
 });
-test('CV import attaches an exact quote and deletion removes the derived claim', async ({ page }) => {
+// ADR 0057 §1a (owner decision, 5 December 2026): deleting an imported CV removes the import and its link to the claim; the claim saved
+// to the story is the owner's own and stays.
+test('CV import attaches an exact quote and deleting the import keeps the saved claim', async ({ page }) => {
   const storyId = randomUUID(); const source = 'I owned the retry-safe payments workflow.';
   const storyResponse = await page.request.post('/api/stories', { headers, data: { requestId: storyId, content: { title: 'Import story ' + storyId, companyProject: 'Fixture', serviceFeature: 'Payments' } } }); expect(storyResponse.ok()).toBeTruthy();
   await connect(page); await page.getByRole('button', { name: 'CV & interview archive', exact: true }).click(); const panel = page.locator('[data-panel=imports]');
@@ -77,6 +79,8 @@ test('CV import attaches an exact quote and deletion removes the derived claim',
   await panel.getByLabel('Imported source text').evaluate(el => { el.setSelectionRange(0, el.value.length); el.dispatchEvent(new Event('select')); });
   await panel.getByRole('button', { name: 'Attach selected CV claim to story', exact: true }).click(); await expect(panel.locator('blockquote')).toContainText(source);
   let story = await (await page.request.get('/api/stories/' + storyId, { headers })).json(); expect(story.content.cvClaims).toContain(source);
-  await row.getByRole('button', { name: 'Delete source and derived claims', exact: true }).click(); await expect(row).toHaveCount(0);
-  story = await (await page.request.get('/api/stories/' + storyId, { headers })).json(); expect(story.content.cvClaims).toHaveLength(0);
+  await row.getByRole('button', { name: 'Delete source (saved claims stay)', exact: true }).click(); await expect(row).toHaveCount(0);
+  const imports = await (await page.request.get('/api/imports', { headers })).json();
+  expect(imports.some(item => item.title === title)).toBe(false);                                  // the import is gone
+  story = await (await page.request.get('/api/stories/' + storyId, { headers })).json(); expect(story.content.cvClaims).toEqual([source]);   // the saved claim stays
 });
