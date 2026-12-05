@@ -1,6 +1,6 @@
 # ADR 0056: Real-interview debrief without a recording
 
-Status: **proposed, revision 2** (master requirements §9.4). Not built. Each implementation slice needs its own exact-source review. R2 answers design review E56-1 (one private interview source identity, mapped into every existing guard) and E56-2 (stable question identity and versions, and deletion that covers the canonical copies).
+Status: **proposed, revision 3** (master requirements §9.4). Not built. Each implementation slice needs its own exact-source review. R2 answers design review E56-1 (one private interview source identity, mapped into every existing guard) and E56-2 (stable question identity and versions, and deletion that covers the canonical copies). R3 closes the rest of E56-2: deleting one question removes that question's copies inside the shared capture session too.
 
 ## Context
 - **The owner asked on 4 December 2026 to build every remaining area,** including interview debriefs.
@@ -103,12 +103,25 @@ For each answered question, the record shows:
 
 ### 4a. Deletion covers every copy (E56-2)
 `RecordedPracticePrivacy.Purge` is extended with a remembered-source root, reusing `PurgeSession` and the composite session redaction (no new purge engine). It runs in the same transaction pattern:
-- **Deleting a question:**
-  - its cards and their baselines, reviews, recalls, creation receipts and attempts are removed or retired;
-  - agent sources are invalidated;
-  - the canonical voice turns referenced by its answer are removed.
+- **Question lineage (R3).** Every capture is tagged with the question it belongs to, as it is written, so a deletion can find all of them:
+  - the canonical voice turns of the question **and** of its answer;
+  - the `CoachingAttempt` (and its scenario reference) that copies that answer;
+  - the session messages added for that question;
+  - the tool invocations and provider results made while it was the open question.
 
-  Other questions, and the rest of the session, are untouched.
+  The tag is the stable question id: `InterviewQuestionId` on each of those records, additive and omitted when null. Turns between questions that belong to no question (the opening, "That's all") carry none.
+- **Deleting a question** removes or redacts exactly its tagged copies. Q2's originals and unrelated conversation are untouched.
+  - **Cards:** its cards and their baselines, reviews, recalls, creation receipts and attempts are removed or retired, and agent sources are invalidated (as `Purge` does per card).
+  - **Canonical turns:** its tagged voice turns are removed, with `AgentRuntime.InvalidateSource("voice", …)`.
+  - **Coaching copies:** its tagged coaching attempts go through `CoachingService.Purge`, so the live coaching detail and the debrief no longer return them.
+  - **Messages:** its tagged messages are removed from the session through the composite session transaction, which is the same update path `Redact` uses, but selective.
+  - **Tools and receipts:** its tagged tool invocations and provider results are removed, and its operation receipts lose their fingerprints.
+  - **Mixed derived objects:** these can hold text from several questions, so they are **cleared, not edited**:
+    - the session's voice summary, checkpoints and handoff are cleared;
+    - any pending voice projection is dropped.
+
+    They are rebuilt only from what remains, through the existing summary path. Clearing a summary never deletes Q2's canonical answer.
+  - **Fence:** the question id is added to the record's retired question set. A late capture, replay or publish tagged with it is refused, while capture for other questions continues under the current authority.
 - **Deleting a record:** every question as above, then `PurgeSession` on each of its dedicated private sessions:
   - voice turns, coaching attempts, tools, provider results, voice authorities and leases, and reasoning;
   - the session marked retired;
@@ -152,7 +165,17 @@ Nothing is exposed (no route, tool or browser page that creates or shows a recor
 - **Unchanged:** the existing recording-backed private tests and ordinary coaching tests still pass.
 - **Version binding:** a changed question can't reuse an old approval or evidence; the old card is retired.
 - **Deletion:** sentinels are placed in canonical turns, coaching answers, messages, summaries, checkpoints, handoff, tool results, receipts, baselines and reviews.
-  - Deleting one question removes its copies, and only its copies.
+  - Deleting one question removes its copies, and only its copies. The fixture holds distinct Q1 and Q2 sentinels in:
+    - the canonical question and answer turns;
+    - coaching attempts;
+    - session messages;
+    - a mixed summary, handoff and tool result.
+
+    After deleting Q1:
+    - Q1's sentinel is absent from the live coaching detail and debrief, the session, summary, checkpoint, handoff, tool and receipt views, and the export;
+    - Q2's original answer and its usable record remain;
+    - the mixed objects are cleared or rebuilt without Q1;
+    - a late Q1 capture is refused, and a Q2 capture is still accepted.
   - Deleting the record removes all of them; unrelated conversations remain.
   - A delayed capture, publish or replay after deletion, erase or reopen is refused.
   - A linked recording survives the record's deletion.
