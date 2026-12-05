@@ -231,7 +231,8 @@ public sealed class LabAccessTests
         Assert.All(pin.Except([status]), e => Assert.Equal([CorePolicies.LabSourcePinManage], e.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy)));
         // ADR 0053: the recall queue and its evidence are the owner's study data; a Lab device grant (the phone) is refused.
         var recall = lab.Where(e => e.RoutePattern.RawText!.StartsWith(LabEndpoints.Prefix + "/recall", StringComparison.OrdinalIgnoreCase)).ToArray();
-        Assert.Equal([LabEndpoints.Prefix + "/recall/", LabEndpoints.Prefix + "/recall/evidence"], recall.Select(e => e.RoutePattern.RawText!).Order(StringComparer.Ordinal));
+        Assert.Equal([LabEndpoints.Prefix + "/recall/", LabEndpoints.Prefix + "/recall/evidence", LabEndpoints.Prefix + "/recall/plan", LabEndpoints.Prefix + "/recall/plan"],
+            recall.Select(e => e.RoutePattern.RawText!).Order(StringComparer.Ordinal));   // the plan has a read and a replan
         Assert.All(recall, e => Assert.Equal([CorePolicies.Owner], e.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy)));
         // Outside the source registry, the PIN, lesson review and publishing, and the recall queue, nothing in the Lab is owner-only by this exception.
         Assert.All(lab.Except(sources).Except(pin).Except(lessons).Except(recall), e => Assert.Contains(e.Metadata.GetOrderedMetadata<IAuthorizeData>(), a => a.Policy == CorePolicies.LabDevice));
