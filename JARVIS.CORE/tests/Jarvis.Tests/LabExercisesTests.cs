@@ -40,6 +40,22 @@ public sealed class LabExercisesTests
         Assert.Equal("Result: [4]; Comparisons: —", LabExercises.Grade(Get("binary-search-nine"), new(Result: [4])).Prediction);
     }
 
+    // The order model: OrderLine's product_name depends on part of the key (2NF); Customer has no key and a repeating phone group.
+    [Fact]
+    public void Data_model_exercises_grade_the_exact_set_of_findings()
+    {
+        var model = Get("order-lines-model");
+        string[] right = ["primary-key@Customer", "1nf-repeating-group@Customer", "2nf-partial-dependency@OrderLine"];
+        var graded = LabExercises.Grade(model, new(Findings: right));
+        Assert.Equal([true], graded.Criteria.Select(c => c.Met).ToArray());
+        Assert.Equal(("data-model-v1", LabExercises.DataModelRubric), (graded.CalculatorVersion, graded.RubricVersion));
+        Assert.Equal("Findings: [1nf-repeating-group@Customer, 2nf-partial-dependency@OrderLine, primary-key@Customer]", graded.Prediction);
+        Assert.Equal([false], Met(model, new(Findings: right[..2])));                                   // one missed
+        Assert.Equal([false], Met(model, new(Findings: [.. right, "3nf-transitive-dependency@OrderLine"])));   // one extra
+        Assert.Equal([false], Met(model, new()));
+        Assert.Equal(400, Assert.Throws<DomainException>(() => LabExercises.Grade(model, new(Findings: Enumerable.Range(0, 41).Select(i => $"r@{i}").ToArray()))).StatusCode);
+    }
+
     [Fact]
     public void A_missing_calculator_version_is_reported_never_substituted()
     {

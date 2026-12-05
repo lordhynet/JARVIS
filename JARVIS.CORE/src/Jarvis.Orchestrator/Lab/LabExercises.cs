@@ -13,11 +13,13 @@ public sealed record LabAlgorithmTask(string Algorithm, IReadOnlyList<int> Value
 /// owner predicts; the solution is never stored here, only computed by the pinned calculator.
 /// </summary>
 public sealed record LabExercise(Guid Id, int Version, string Key, string Kind, string Title, string Task, string CalculatorVersion, string RubricVersion,
-    IReadOnlyList<string> Criteria, CapacityInput? Capacity = null, LabAlgorithmTask? Algorithm = null);
+    IReadOnlyList<string> Criteria, CapacityInput? Capacity = null, LabAlgorithmTask? Algorithm = null, DataModel? Model = null);
 
 /// <summary>The owner's structured prediction: capacity figures by criterion, or an algorithm's result and counts.</summary>
 public sealed record LabPrediction(IReadOnlyDictionary<string, double>? Figures = null, IReadOnlyList<int>? Result = null, int? Comparisons = null,
-    int? Swaps = null);
+    int? Swaps = null,
+    // A data-model prediction: each finding as "rule@entity" (for example "2nf-partial-dependency@OrderLine"); order doesn't matter.
+    IReadOnlyList<string>? Findings = null);
 
 /// <summary>
 /// The authored lab exercises and their deterministic grading. This set is deliberately separate from <c>QuestionBank</c>: nothing
@@ -25,9 +27,9 @@ public sealed record LabPrediction(IReadOnlyDictionary<string, double>? Figures 
 /// </summary>
 public static class LabExercises
 {
-    public const string Capacity = "capacity", Algorithm = "algorithm";
-    public const string CapacityRubric = "capacity-rubric-v1", AlgorithmRubric = "algorithms-rubric-v1";
-    public const int MaxFigures = 20, MaxResult = AlgorithmLab.MaxElements;
+    public const string Capacity = "capacity", Algorithm = "algorithm", DataModelKind = "data-model";
+    public const string CapacityRubric = "capacity-rubric-v1", AlgorithmRubric = "algorithms-rubric-v1", DataModelRubric = "data-model-rubric-v1";
+    public const int MaxFigures = 20, MaxResult = AlgorithmLab.MaxElements, MaxFindings = 40;
     public const string ReplayUnavailable = "Replay unavailable for this version: the calculator it was graded with is no longer here.";
 
     public static IReadOnlyList<LabExercise> All { get; } =
@@ -48,6 +50,13 @@ public static class LabExercises
         new(Guid.Parse("0f4a3c52-6f0e-4c55-9b8e-1a7d2c0b5504"), 1, "binary-search-nine", Algorithm, "Binary search by hand",
             "Search [1, 3, 5, 7, 9] for 9 with binary search. Predict the index found and the comparisons.",
             AlgorithmLab.Version, AlgorithmRubric, ["Result", "Comparisons"], Algorithm: new("binary-search", [1, 3, 5, 7, 9], 9)),
+        new(Guid.Parse("0f4a3c52-6f0e-4c55-9b8e-1a7d2c0b5505"), 1, "order-lines-model", DataModelKind, "Check an order model",
+            "OrderLine has the key (order_id, product_id) and product_name, which depends on product_id alone. Customer has no key and " +
+            "the columns phone1, phone2 and name. Predict every finding, as rule@entity.",
+            DataModelLab.Version, DataModelRubric, ["Findings"],
+            Model: new([new("OrderLine", [new("order_id", "primary"), new("product_id", "primary"), new("product_name"), new("qty")]),
+                        new("Customer", [new("phone1"), new("phone2"), new("name")])],
+                [], [new("OrderLine", ["product_id"], ["product_name"])])),
     ];
 
     public static LabExercise? Find(Guid id, int version) => All.SingleOrDefault(x => x.Id == id && x.Version == version);
@@ -63,6 +72,7 @@ public static class LabExercises
         {
             Capacity => GradeCapacity(exercise, prediction),
             Algorithm => GradeAlgorithm(exercise, prediction),
+            DataModelKind => GradeDataModel(exercise, prediction),
             _ => throw new DomainException(409, ReplayUnavailable),
         };
         return new(exercise.Kind, exercise.CalculatorVersion, exercise.RubricVersion, Canonical(exercise, prediction), criteria);
@@ -74,6 +84,7 @@ public static class LabExercises
         "Result" => prediction.Result is null ? "—" : "[" + string.Join(", ", prediction.Result) + "]",
         "Comparisons" => prediction.Comparisons?.ToString(CultureInfo.InvariantCulture) ?? "—",
         "Swaps" => prediction.Swaps?.ToString(CultureInfo.InvariantCulture) ?? "—",
+        "Findings" => prediction.Findings is null ? "—" : "[" + string.Join(", ", prediction.Findings.Order(StringComparer.Ordinal)) + "]",
         _ => prediction.Figures?.TryGetValue(c, out var v) == true ? v.ToString("G", CultureInfo.InvariantCulture) : "—",
     })));
 
@@ -99,8 +110,18 @@ public static class LabExercises
         })).ToArray();
     }
 
+    // The set of findings must match exactly: every finding the checker reports, and nothing else.
+    private static IReadOnlyList<LabCriterionResult> GradeDataModel(LabExercise exercise, LabPrediction prediction)
+    {
+        Guard.Require(exercise.CalculatorVersion == DataModelLab.Version && exercise.Model is not null, 409, ReplayUnavailable);
+        var actual = DataModelLab.Check(exercise.Model!).Findings.Select(f => $"{f.Rule}@{f.Entity}").ToHashSet(StringComparer.Ordinal);
+        return exercise.Criteria.Select(c => new LabCriterionResult(c, c == "Findings" && prediction.Findings is { } p && actual.SetEquals(p))).ToArray();
+    }
+
     private static void RequireBounded(LabPrediction prediction)
     {
+        Guard.Require((prediction.Findings?.Count ?? 0) <= MaxFindings && (prediction.Findings?.All(f => f.Length <= 250) ?? true), 400,
+            $"A prediction can list at most {MaxFindings} findings.");
         Guard.Require((prediction.Figures?.Count ?? 0) <= MaxFigures && (prediction.Figures?.All(f => f.Key.Length <= 100 && double.IsFinite(f.Value)) ?? true), 400,
             $"A prediction can give at most {MaxFigures} finite figures.");
         Guard.Require((prediction.Result?.Count ?? 0) <= MaxResult, 400, $"A predicted result can have at most {MaxResult} numbers.");
