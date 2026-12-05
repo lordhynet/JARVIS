@@ -160,7 +160,9 @@ public sealed class LabSourceNoteService(ICoreTransaction transaction, IPrivacyR
                 }
             }
         }
-        return (new LabSourceNoteView(note.Id, note.SourceKey, note.Text, note.VersionSequence, note.Start, note.Length, note.VideoUrl, note.TimestampSeconds,
+        // E208-1: the video anchor is a source URL too, so it is returned only under the current Link permission (storage keeps it, so
+        // re-approval shows it again). The owner's text, the time and the transcript notice always remain.
+        return (new LabSourceNoteView(note.Id, note.SourceKey, note.Text, note.VersionSequence, note.Start, note.Length, linkAllowed ? note.VideoUrl : null, note.TimestampSeconds,
             note.NotebookId, note.QuestionForLater, note.Revision, note.CreatedAt, note.UpdatedAt, excerpt, truncated, licence, privateUse, link, withheld,
             note.VideoUrl is null ? null : VideoNotice), used);
     }

@@ -124,6 +124,19 @@ public sealed class LabSourceNoteServiceTests
         await lab.Act(LabSourceAction.Exclude);
         var excluded = (await lab.List()).Notes.Single();
         Assert.Equal((null as string, LabSourceNoteService.VideoNotice), (excluded.Link, excluded.VideoNotice)); Assert.Equal(["link-not-permitted"], Reasons(excluded));
+        // E208-1: no field of any response carries the excluded source's URL: the list, a create and its replay, and an owner edit.
+        const string Host = "sre.google";
+        Assert.Null(excluded.VideoUrl); Assert.Equal((754, "Retries at this point"), (excluded.TimestampSeconds!.Value, excluded.Text));
+        Assert.DoesNotContain(Host, JsonSerializer.Serialize(await lab.List()));
+        var replayed = new CreateLabSourceNoteRequest(Guid.NewGuid(), "While excluded", VideoUrl: "https://sre.google/sre-book/talks/slo", TimestampSeconds: 5);
+        Assert.DoesNotContain(Host, JsonSerializer.Serialize(await lab.Notes.CreateAsync(Owner, Book, replayed)));
+        Assert.DoesNotContain(Host, JsonSerializer.Serialize(await lab.Notes.CreateAsync(Owner, Book, replayed)));
+        Assert.DoesNotContain(Host, JsonSerializer.Serialize(await lab.Notes.EditAsync(Owner, note.Id, new(1, "Edited while excluded", false))));
+        var stored = await host.Services.GetRequiredService<ICoreTransaction>().ExecuteAsync(w => w.ReadLabSourceNoteAsync(LabSourceService.OwnerScope, note.Id));
+        Assert.Equal("https://sre.google/sre-book/talks/retries", stored!.VideoUrl);                    // the anchor is kept
+        await lab.Act(LabSourceAction.RestoreToProposed);                                                   // proposed is link-only: the URL returns
+        var restored = (await lab.List()).Notes.Single(n => n.Id == note.Id);
+        Assert.Equal(("https://sre.google/sre-book/talks/retries", "https://sre.google/sre-book/talks/retries?t=754"), (restored.VideoUrl, restored.Link));
     }
 
     [Fact]
@@ -193,6 +206,9 @@ public sealed class LabSourceNoteServiceTests
         var made = (await created.Content.ReadFromJsonAsync<LabSourceNoteView>(LifeScenarioTests.Json))!;
         var listed = (await phone.GetFromJsonAsync<LabSourceNotesPage>(notes, LifeScenarioTests.Json))!;
         Assert.Contains(listed.Notes, n => n.Id == made.Id && n.Text == "From the phone");
+        var source = (await host.Services.GetRequiredService<LabSourceService>().ListAsync(Owner)).Single(x => x.Key == Book);
+        await host.Services.GetRequiredService<LabSourceService>().ApplyAsync(Owner, Book, new(LabSourceAction.Exclude, source.Revision));
+        Assert.DoesNotContain("sre.google", await phone.GetStringAsync(notes));                             // E208-1: the phone's list too
         using var edit = await phone.PutAsJsonAsync($"{LabEndpoints.Prefix}/notes/{made.Id}", new EditLabSourceNoteRequest(1, "x", false), LifeScenarioTests.Json);
         Assert.Equal(HttpStatusCode.Forbidden, edit.StatusCode);
         using var delete = await phone.PostAsync($"{LabEndpoints.Prefix}/notes/{made.Id}/delete", null);
