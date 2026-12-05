@@ -218,6 +218,26 @@ public sealed partial class PostgresRuntimeStore(IDbContextFactory<SessionDbCont
         return value;
     }
 
+    // ADR 0052: the withheld question versions straight from the stored drills, without loading the runtime document. The same rule as
+    // ExamPolicy.Withheld (an active exam drill's steps whose index isn't in ClosedSteps); a parity test checks the two agree.
+    public async Task<IReadOnlySet<(Guid QuestionId, int Version)>> ReadExamWithheldAsync(CancellationToken ct = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+        await PostgresPrivacyGate.LockAsync(db, ct);
+        var rows = await db.Database.SqlQueryRaw<ExamHoldRow>("""
+            SELECT DISTINCT (s->>'QuestionId')::uuid AS "QuestionId", (s->>'QuestionVersion')::int AS "Version"
+            FROM "RuntimeDocuments" r,
+                 jsonb_each(COALESCE(r."Json"->'TrainingDrills', '{{}}'::jsonb)) AS e(k, d),
+                 jsonb_array_elements(d->'Steps') AS s
+            WHERE r."Id" = 1 AND d->>'Status' = 'Active' AND jsonb_typeof(d->'Exam') = 'object'
+              AND NOT (COALESCE(d->'Exam'->'ClosedSteps', '[]'::jsonb) @> to_jsonb((s->>'Index')::int))
+            """).ToListAsync(ct);
+        await tx.CommitAsync(ct);
+        return rows.Select(x => (x.QuestionId, x.Version)).ToHashSet();
+    }
+    private sealed record ExamHoldRow(Guid QuestionId, int Version);
+
     public async Task<bool> ReadPaidAiPausedAsync(CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
