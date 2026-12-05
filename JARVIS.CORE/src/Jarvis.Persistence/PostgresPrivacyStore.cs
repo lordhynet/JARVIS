@@ -71,6 +71,7 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
         var overlays = (await db.LabNotebookOverlays.AsNoTracking().OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToListAsync(ct)).Select(x => x.Contract()).ToArray();
         var decisions = (await db.LabOverlayDecisions.AsNoTracking().OrderBy(x => x.At).ThenBy(x => x.OperationId).ToListAsync(ct)).Select(x => x.Contract()).ToArray();
         var plans = (await db.LabPlanRevisions.AsNoTracking().OrderBy(x => x.OwnerScope).ThenBy(x => x.Revision).ToListAsync(ct)).Select(x => x.Contract()).ToArray();
+        var notes = (await db.LabSourceNotes.AsNoTracking().OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToListAsync(ct)).Select(x => x.Contract()).ToArray();
         var diagnostics = (await db.LabDiagnostics.AsNoTracking().OrderBy(x => x.At).ThenBy(x => x.RequestId).ToListAsync(ct)).Select(x => x.Contract()).ToArray();
         var interviews = (await db.InterviewRecords.AsNoTracking().OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToListAsync(ct)).Select(x => x.Contract()).ToArray();
         var interviewQuestions = (await db.InterviewQuestions.AsNoTracking().OrderBy(x => x.RecordId).ThenBy(x => x.Position).ThenBy(x => x.Id).ToListAsync(ct))
@@ -86,6 +87,7 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
             LabAskRequests = askRequests.Length == 0 ? null : askRequests, LabNotebookOverlays = overlays.Length == 0 ? null : overlays,
             LabOverlayDecisions = decisions.Length == 0 ? null : decisions,
             LabPlanRevisions = plans.Length == 0 ? null : plans,
+            LabSourceNotes = notes.Length == 0 ? null : notes,
             LabDiagnostics = diagnostics.Length == 0 ? null : diagnostics,
             InterviewRecords = interviews.Length == 0 ? null : interviews,
             InterviewQuestions = interviewQuestions.Length == 0 ? null : interviewQuestions,
@@ -163,6 +165,7 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
         await db.LabValidationRecords.ExecuteDeleteAsync(ct); await db.LabDerivedItems.ExecuteDeleteAsync(ct); await db.LabDerivationRequests.ExecuteDeleteAsync(ct);
         await db.LabOverlayDecisions.ExecuteDeleteAsync(ct); await db.LabNotebookOverlays.ExecuteDeleteAsync(ct); await db.LabAskRequests.ExecuteDeleteAsync(ct);
         await db.LabPlanRevisions.ExecuteDeleteAsync(ct);   // ADR 0053: plan history is owner content and goes with erasure
+        await db.LabSourceNotes.ExecuteDeleteAsync(ct);     // ADR 0054: notes are owner content and go with erasure
         await db.LabDiagnostics.ExecuteDeleteAsync(ct);     // ADR 0053: diagnostic receipts go with it
         await db.InterviewQuestions.ExecuteDeleteAsync(ct); // ADR 0056: remembered interviews are private owner content
         await db.InterviewRecords.ExecuteDeleteAsync(ct);

@@ -32,6 +32,7 @@ public sealed class MemoryPrivacyBoundary
     internal Dictionary<(string Owner, Guid Id), LabOverlayRecord> LabNotebookOverlays { get; } = [];
     internal Dictionary<(string Owner, Guid Id), LabOverlayDecisionRecord> LabOverlayDecisions { get; } = [];
     internal Dictionary<(string Owner, int Revision), LabPlanRevisionRecord> LabPlanRevisions { get; } = [];
+    internal Dictionary<(string Owner, Guid Id), LabSourceNoteRecord> LabSourceNotes { get; } = [];
     internal Dictionary<(string Owner, Guid Request), LabDiagnosticRecord> LabDiagnostics { get; } = [];
     internal Dictionary<(string Owner, Guid Id), InterviewRecord> InterviewRecords { get; } = [];
     internal Dictionary<(string Owner, Guid Id), InterviewQuestion> InterviewQuestions { get; } = [];
@@ -177,6 +178,7 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
                 LabNotebookOverlays = boundary.LabNotebookOverlays.Count == 0 ? null : boundary.LabNotebookOverlays.Values.OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToArray(),
                 LabOverlayDecisions = boundary.LabOverlayDecisions.Count == 0 ? null : boundary.LabOverlayDecisions.Values.OrderBy(x => x.At).ThenBy(x => x.OperationId).ToArray(),
                 LabPlanRevisions = boundary.LabPlanRevisions.Count == 0 ? null : boundary.LabPlanRevisions.Values.OrderBy(x => x.OwnerScope, StringComparer.Ordinal).ThenBy(x => x.Revision).ToArray(),
+                LabSourceNotes = boundary.LabSourceNotes.Count == 0 ? null : boundary.LabSourceNotes.Values.OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToArray(),
                 LabDiagnostics = boundary.LabDiagnostics.Count == 0 ? null : boundary.LabDiagnostics.Values.OrderBy(x => x.At).ThenBy(x => x.RequestId).ToArray(),
                 InterviewRecords = boundary.InterviewRecords.Count == 0 ? null : boundary.InterviewRecords.Values.OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToArray(),
                 InterviewQuestions = boundary.InterviewQuestions.Count == 0 ? null : boundary.InterviewQuestions.Values.OrderBy(x => x.RecordId).ThenBy(x => x.Position).ThenBy(x => x.Id).ToArray(),
@@ -250,6 +252,7 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
             boundary.LabNotebookOverlays.Clear();
             boundary.LabOverlayDecisions.Clear();
             boundary.LabPlanRevisions.Clear();
+            boundary.LabSourceNotes.Clear();
             boundary.LabDiagnostics.Clear();
             boundary.InterviewRecords.Clear();
             boundary.InterviewQuestions.Clear();

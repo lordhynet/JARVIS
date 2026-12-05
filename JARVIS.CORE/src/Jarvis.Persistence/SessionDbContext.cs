@@ -23,6 +23,7 @@ public sealed class SessionDbContext(DbContextOptions<SessionDbContext> options)
     public DbSet<LabNotebookOverlayRow> LabNotebookOverlays => Set<LabNotebookOverlayRow>();
     public DbSet<LabOverlayDecisionRow> LabOverlayDecisions => Set<LabOverlayDecisionRow>();
     public DbSet<LabPlanRevisionRow> LabPlanRevisions => Set<LabPlanRevisionRow>();
+    public DbSet<LabSourceNoteRow> LabSourceNotes => Set<LabSourceNoteRow>();
     public DbSet<LabDiagnosticRow> LabDiagnostics => Set<LabDiagnosticRow>();
     public DbSet<InterviewRecordRow> InterviewRecords => Set<InterviewRecordRow>();
     public DbSet<InterviewQuestionRow> InterviewQuestions => Set<InterviewQuestionRow>();
@@ -69,6 +70,7 @@ public sealed class SessionDbContext(DbContextOptions<SessionDbContext> options)
         LabIngestionRequestRow.Configure(model);
         LabSourcePinRow.Configure(model);
         LabPlanRevisionRow.Configure(model);
+        LabSourceNoteRow.Configure(model);
         LabDiagnosticRow.Configure(model);
         InterviewRecordRow.Configure(model);
         InterviewQuestionRow.Configure(model);
