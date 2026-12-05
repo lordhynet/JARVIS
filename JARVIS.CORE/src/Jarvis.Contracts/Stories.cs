@@ -20,3 +20,5 @@ public sealed record UpdateStoryRequest(int ExpectedVersion, StoryContent Conten
 public sealed record CvClaimStatus(Guid StoryId, string ClaimHash, string Mark, DateTimeOffset MarkedAt, int StoryVersion, Guid RequestId);
 public sealed record MarkCvClaimRequest(Guid RequestId, int ExpectedStoryVersion, string Mark);
 public sealed record CvClaimCardRequest(Guid RequestId, int ExpectedStoryVersion);
+// A saved claim as the owner sees it: its identity, its text, its current mark and its practice card, if any.
+public sealed record CvClaimView(string Hash, string Text, string? Mark, DateTimeOffset? MarkedAt, Guid? CardId);
