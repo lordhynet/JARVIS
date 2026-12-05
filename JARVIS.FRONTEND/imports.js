@@ -63,7 +63,7 @@ export function initImports({ api, node, button, notice }) {
     list.replaceChildren(node('h3', 'Saved sources'));
     for (const source of sources) {
       const row = node('div', '', 'list-item'); row.append(button(`${source.title} · ${source.kind}`, () => show(source.id)), node('small', `${source.characters} characters · ${new Date(source.importedAt).toLocaleString()}`));
-      row.append(button('Delete source and derived claims', async () => { await api(`/imports/${source.id}?revision=${source.revision}`, undefined, 'DELETE'); detailGeneration++; detail.replaceChildren(); await load(); notice('Source and linked claim/assessment content removed.'); })); list.append(row);
+      row.append(button('Delete source (saved claims stay)', async () => { await api(`/imports/${source.id}?revision=${source.revision}`, undefined, 'DELETE'); detailGeneration++; detail.replaceChildren(); await load(); notice('Source and linked claim/assessment content removed.'); })); list.append(row);
     }
   }
   return { load, clear() { generation++; pending = null; form.reset(); list.replaceChildren(); detail.replaceChildren(); } };
