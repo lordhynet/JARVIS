@@ -6,7 +6,11 @@ namespace Jarvis.Orchestrator.Recordings;
 
 public static class RecordedPracticePrivacy
 {
-    public static bool PrivateSession(RuntimeState state, Guid session) => state.VoiceCoachings.Values.Any(p => p.SourceRecordingId is not null && p.SessionId == session);
+    // ADR 0056 §1a: one classifier for private interview material, a recording (ADRs 0019–0021) or a remembered interview. Every
+    // general reader and tool guard uses these, so both sources get the same exclusions.
+    public static bool PrivatePractice(VoiceCoaching practice) => practice.SourceRecordingId is not null || practice.InterviewRecordId is not null;
+    public static bool PrivateCard(LearningItem card) => card.SourceRecordingId is not null || card.InterviewRecordId is not null;
+    public static bool PrivateSession(RuntimeState state, Guid session) => state.VoiceCoachings.Values.Any(p => PrivatePractice(p) && p.SessionId == session);
     public static ConversationSession Redact(ConversationSession session, DateTimeOffset at) => session with {
         Title = "Removed private interview practice", Status = SessionStatus.Ended, ActiveDeviceId = null, CurrentTask = null,
         Messages = [], Checkpoints = [], Handoff = null, PendingVoiceProjectionIds = [], VoiceSummary = null, UpdatedAt = at
