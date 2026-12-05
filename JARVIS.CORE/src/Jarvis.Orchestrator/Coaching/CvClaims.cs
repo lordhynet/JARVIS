@@ -28,16 +28,21 @@ public static partial class CvClaims
     {
         Guard.Require(request.RequestId != Guid.Empty && request.Mark is Defended or NeedsWork, 400, "A request id and a mark (defended or needs-work) are required.");
         var key = Key(storyId, claimHash);
-        if (state.CvClaimStatuses.GetValueOrDefault(key) is { } existing && existing.RequestId == request.RequestId)
+        var current = state.CvClaimStatuses.GetValueOrDefault(key);
+        // A replay of the latest request returns it; any other request must expect the current mark revision (E215-3), so a delayed older
+        // request, or an old request id reused with different input, is refused instead of overwriting a newer mark.
+        if (current is not null && current.RequestId == request.RequestId)
         {
-            Guard.Require(existing.Mark == request.Mark && existing.StoryVersion == request.ExpectedStoryVersion, 409, "That request was used for a different mark.");
-            return existing;
+            Guard.Require(current.Mark == request.Mark && current.StoryVersion == request.ExpectedStoryVersion && current.Revision - 1 == request.ExpectedMarkRevision,
+                409, "That request was used for a different mark.");
+            return current;
         }
+        Guard.Require(request.ExpectedMarkRevision == (current?.Revision ?? 0), 409, "The claim's mark changed. Reload it and try again.");
         Guard.Require(state.Stories.TryGetValue(storyId, out var story), 404, "There's no story with that id.");
         Guard.Require(story!.Version == request.ExpectedStoryVersion, 409, "The story changed. Reload it and try again.");
         Guard.Require(Hashes(story).Contains(claimHash), 409, "That claim is no longer in the story.");
         Guard.Require(state.CvClaimStatuses.ContainsKey(key) || state.CvClaimStatuses.Count < MaxStatuses, 409, "Too many claim marks are stored.");
-        var status = new CvClaimStatus(storyId, claimHash, request.Mark, now, story.Version, request.RequestId);
+        var status = new CvClaimStatus(storyId, claimHash, request.Mark, now, story.Version, request.RequestId, (current?.Revision ?? 0) + 1);
         state.CvClaimStatuses[key] = status;
         return status;
     }
