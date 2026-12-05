@@ -105,7 +105,7 @@ public static class PrivacyData
     public static PrivacyCounts Counts(RuntimeState s, IReadOnlyList<ConversationSession> sessions, IReadOnlyList<WorkflowRun> workflows, RetentionPolicy p, DateTimeOffset at) => Select(s, sessions, workflows, p, at).Counts;
     public static HashSet<Guid> RetainRuntime(RuntimeState state, RetentionPolicy p, DateTimeOffset at, Selection selection)
     {
-        var privatePractices = state.VoiceCoachings.Values.Where(x => x.SourceRecordingId is not null).ToArray();
+        var privatePractices = state.VoiceCoachings.Values.Where(Jarvis.Orchestrator.Recordings.RecordedPracticePrivacy.PrivatePractice).ToArray();
         foreach (var id in selection.Imports) ImportService.Purge(state, state.ImportedDocuments[id], at);
         // Source purges still need original receipt lineage before age retirement removes it.
         foreach (var id in selection.CreationReceipts) state.CreationReceipts[id] = state.CreationReceipts[id].Retire(at);
