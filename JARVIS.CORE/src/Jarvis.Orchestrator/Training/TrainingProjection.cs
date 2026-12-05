@@ -93,6 +93,10 @@ public static class TrainingProjection
         attempt.QuestionId, attempt.Revision, attempt.Skipped, attempt.SubmittedAt,
         attempt.CanonicalAssessment?.ContentScore, attempt.CanonicalAssessment?.Source ?? "unassessed", Origin(attempt), attempt.Confidence);
 
+    // ADR 0055 (plan D55-I1): lab attempts are diagnostic Lab activity, not interview evidence. Every interview-facing attempt reader
+    // uses this one rule; lab attempts appear only in the Lab views over the same canonical attempts.
+    public static bool InterviewEvidence(TrainingAttempt attempt) => attempt.Lab is null && !Jarvis.Orchestrator.Lab.LabExercises.Contains(attempt.QuestionId);
+
     // ADR 0052 §3: assisted wins; an unassisted answer to an exam drill is exam; everything else, legacy included, is ordinary.
     public const string ExamProvenance = "exam", AssistedProvenance = "assisted", OrdinaryProvenance = "ordinary";
     public static string Provenance(RuntimeState state, TrainingAttempt attempt) =>
