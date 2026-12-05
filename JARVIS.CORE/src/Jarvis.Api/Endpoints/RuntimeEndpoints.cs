@@ -9,6 +9,7 @@ public static class RuntimeEndpoints
         app.MapTrainingEndpoints();
         app.MapCoachingEndpoints();
         app.MapStoryEndpoints();
+        app.MapCareerEndpoints();
         app.MapWorkflowEndpoints();
         app.MapToolEndpoints();
         app.MapIntegrationEndpoints();

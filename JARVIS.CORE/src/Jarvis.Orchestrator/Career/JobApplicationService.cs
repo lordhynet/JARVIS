@@ -1,0 +1,110 @@
+using Jarvis.Contracts;
+using Jarvis.Orchestrator.Runtime;
+using static Jarvis.Contracts.JobApplicationLimits;
+
+namespace Jarvis.Orchestrator.Career;
+
+/// <summary>
+/// ADR 0057 §2: the owner's job applications, under a career goal (an existing <see cref="PersonalGoal"/> with the career-plan workflow).
+/// Every change runs in one core transaction: the goal check, the revision check and the write. Deleted applications are never listed or
+/// changed; their ids and request ids stay taken.
+/// </summary>
+public sealed class JobApplicationService(ICoreTransaction transaction, TimeProvider clock)
+{
+    public const string CareerWorkflow = "career-plan";
+    private const string Owner = JobApplications.OwnerScope;
+
+    public Task<IReadOnlyList<JobApplication>> ListAsync(Guid? goalId, CancellationToken ct) => transaction.ExecuteAsync<IReadOnlyList<JobApplication>>(async w =>
+        (await w.ListJobApplicationsAsync(Owner)).Where(a => a.DeletedAt is null && (goalId is null || a.GoalId == goalId)).ToArray(), ct);
+
+    public Task<JobApplication> GetAsync(Guid id, CancellationToken ct) => transaction.ExecuteAsync(async w => Live(await w.ReadJobApplicationAsync(Owner, id)), ct);
+
+    /// <summary>Creates an application. A replay of the same request returns it (if it still exists); the request id can't be reused.</summary>
+    public Task<JobApplication> CreateAsync(CreateJobApplicationRequest request, CancellationToken ct) => transaction.ExecuteAsync(async w =>
+    {
+        Guard.Require(request.RequestId != Guid.Empty, 400, "A request id is required.");
+        if (await w.ReadJobApplicationByRequestAsync(Owner, request.RequestId) is { } previous)
+        {
+            Guard.Require(previous.GoalId == request.GoalId && previous.History[0].Status == request.Status, 409, "That request was used for a different application.");
+            return Live(previous);
+        }
+        RequireCareerGoal(w.Runtime, request.GoalId);
+        Guard.Require(request.Status is Interested or Applied, 400, "A new application starts as interested or applied.");
+        var now = clock.GetUtcNow();
+        var created = JobApplications.Create(Guid.NewGuid(), request.RequestId, request.GoalId, request.Company?.Trim() ?? "", request.Role?.Trim() ?? "", request.Status, now) with
+        {
+            Link = Blank(request.Link), AppliedOn = request.AppliedOn ?? (request.Status == Applied ? DateOnly.FromDateTime(now.UtcDateTime) : null),
+            NextFollowUp = request.NextFollowUp, Contact = Blank(request.Contact), Notes = Blank(request.Notes), InterviewRecordIds = Ids(request.InterviewRecordIds),
+        };
+        JobApplications.Validate(created);
+        await w.SaveJobApplicationAsync(created);
+        return created;
+    }, ct);
+
+    /// <summary>Edits the details (not the status) at the expected revision.</summary>
+    public Task<JobApplication> UpdateAsync(Guid id, UpdateJobApplicationRequest request, CancellationToken ct) => transaction.ExecuteAsync(async w =>
+    {
+        var current = Current(await w.ReadJobApplicationAsync(Owner, id), request.ExpectedRevision);
+        var updated = current with
+        {
+            Company = request.Company?.Trim() ?? "", Role = request.Role?.Trim() ?? "", Link = Blank(request.Link), AppliedOn = request.AppliedOn,
+            NextFollowUp = request.NextFollowUp, Contact = Blank(request.Contact), Notes = Blank(request.Notes), InterviewRecordIds = Ids(request.InterviewRecordIds),
+            UpdatedAt = clock.GetUtcNow(), Revision = current.Revision + 1,
+        };
+        JobApplications.Validate(updated);
+        await w.SaveJobApplicationAsync(updated);
+        return updated;
+    }, ct);
+
+    /// <summary>Moves the status at the expected revision; the move is recorded with its time, and an invalid move is a 409.</summary>
+    public Task<JobApplication> MoveAsync(Guid id, MoveJobApplicationRequest request, CancellationToken ct) => transaction.ExecuteAsync(async w =>
+    {
+        var moved = JobApplications.Move(Current(await w.ReadJobApplicationAsync(Owner, id), request.ExpectedRevision), request.Status ?? "", clock.GetUtcNow());
+        await w.SaveJobApplicationAsync(moved);
+        return moved;
+    }, ct);
+
+    /// <summary>Soft-deletes at the expected revision. Deleting an already deleted application is a no-op.</summary>
+    public Task<bool> DeleteAsync(Guid id, int expectedRevision, CancellationToken ct) => transaction.ExecuteAsync(async w =>
+    {
+        var found = await w.ReadJobApplicationAsync(Owner, id);
+        Guard.Require(found is not null, 404, "There's no application with that id.");
+        if (found!.DeletedAt is not null) return true;
+        var current = Current(found, expectedRevision);
+        await w.SaveJobApplicationAsync(current with { DeletedAt = clock.GetUtcNow(), UpdatedAt = clock.GetUtcNow(), Revision = current.Revision + 1 });
+        return true;
+    }, ct);
+
+    /// <summary>
+    /// ADR 0057 §2: open applications (not rejected or withdrawn) whose follow-up date is today or earlier, by date, oldest first. The date
+    /// is compared in the given time zone.
+    /// </summary>
+    public Task<IReadOnlyList<JobApplicationFollowUp>> FollowUpsAsync(string timeZone, CancellationToken ct)
+    {
+        var zone = Training.TrainingProjection.Zone(timeZone);
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(clock.GetUtcNow(), zone).DateTime);
+        return transaction.ExecuteAsync<IReadOnlyList<JobApplicationFollowUp>>(async w =>
+            (await w.ListJobApplicationsAsync(Owner)).Where(a => a.DeletedAt is null && a.Status is not (Rejected or Withdrawn) && a.NextFollowUp is { } due && due <= today)
+                .OrderBy(a => a.NextFollowUp).ThenBy(a => a.Company, StringComparer.OrdinalIgnoreCase).ThenBy(a => a.Id)
+                .Select(a => new JobApplicationFollowUp(a, today.DayNumber - a.NextFollowUp!.Value.DayNumber)).ToArray(), ct);
+    }
+
+    private static void RequireCareerGoal(RuntimeState state, Guid goalId) =>
+        Guard.Require(state.Goals.TryGetValue(goalId, out var goal) && goal.Workflow == CareerWorkflow, 400, "Choose one of your career goals.");
+
+    private static JobApplication Live(JobApplication? application)
+    {
+        Guard.Require(application is { DeletedAt: null }, 404, "There's no application with that id.");
+        return application!;
+    }
+
+    private static JobApplication Current(JobApplication? application, int expectedRevision)
+    {
+        var live = Live(application);
+        Guard.Require(live.Revision == expectedRevision, 409, "The application changed. Reload it and try again.");
+        return live;
+    }
+
+    private static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+    private static IReadOnlyList<Guid>? Ids(IReadOnlyList<Guid>? ids) => ids is null || ids.Count == 0 ? null : ids.Distinct().ToArray();
+}
