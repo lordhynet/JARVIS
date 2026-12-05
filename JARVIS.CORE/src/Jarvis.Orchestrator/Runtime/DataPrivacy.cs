@@ -111,7 +111,7 @@ public static class PrivacyData
         var affected = new HashSet<Guid>();
         foreach (var answer in state.TrainingAttempts.Values.Where(x => x.DeletedAt is null && selection.Training.Contains(x.Id)).ToList())
         {
-            state.TrainingAttempts[answer.Id] = answer with { Answers = [], Assessments = [], CanonicalAssessmentId = null, DeletedAt = at, Revision = answer.Revision + 1 };
+            state.TrainingAttempts[answer.Id] = answer with { Answers = [], Assessments = [], CanonicalAssessmentId = null, Lab = null, DeletedAt = at, Revision = answer.Revision + 1 };
             Jarvis.Orchestrator.Training.LanguagePracticeTurns.PurgeReceipt(state, state.TrainingAttempts[answer.Id]);   // PF-04
             ReasoningLifecycle.Retire(state, answer.Id);
             affected.Add(answer.QuestionId);
