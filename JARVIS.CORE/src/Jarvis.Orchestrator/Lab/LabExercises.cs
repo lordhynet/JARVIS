@@ -15,15 +15,9 @@ public sealed record LabAlgorithmTask(string Algorithm, IReadOnlyList<int> Value
 public sealed record LabExercise(Guid Id, int Version, string Key, string Kind, string Title, string Task, string CalculatorVersion, string RubricVersion,
     IReadOnlyList<string> Criteria, CapacityInput? Capacity = null, LabAlgorithmTask? Algorithm = null, DataModel? Model = null);
 
-/// <summary>The owner's structured prediction: capacity figures by criterion, or an algorithm's result and counts.</summary>
-public sealed record LabPrediction(IReadOnlyDictionary<string, double>? Figures = null, IReadOnlyList<int>? Result = null, int? Comparisons = null,
-    int? Swaps = null,
-    // A data-model prediction: each finding as "rule@entity" (for example "2nf-partial-dependency@OrderLine"); order doesn't matter.
-    IReadOnlyList<string>? Findings = null);
-
 /// <summary>
-/// The authored lab exercises and their deterministic grading. This set is deliberately separate from <c>QuestionBank</c>: nothing
-/// can start a lab exercise until its withholding boundary lands (ADR 0055 §3), so no training route or lookup reaches it yet.
+/// The authored lab exercises and their deterministic grading. This set is deliberately separate from <c>QuestionBank</c>: only the
+/// opt-in resolver (<see cref="Jarvis.Orchestrator.Training.AuthoredQuestions"/>) reaches it, for an exam drill start and its submit.
 /// </summary>
 public static class LabExercises
 {
@@ -60,6 +54,29 @@ public static class LabExercises
     ];
 
     public static LabExercise? Find(Guid id, int version) => All.SingleOrDefault(x => x.Id == id && x.Version == version);
+    /// <summary>The current version of a lab exercise, or null.</summary>
+    public static LabExercise? Current(Guid id) => All.Where(x => x.Id == id).MaxBy(x => x.Version);
+
+    /// <summary>
+    /// The exercise as a training question (ADR 0055 plan slice 3): same id and version, capacity and data-model under system design and
+    /// algorithms under C#; the prompt is the task, and the reference is the worked solution, computed now by the pinned calculator.
+    /// </summary>
+    public static TrainingQuestion AsQuestion(LabExercise exercise) => new(exercise.Id, exercise.Version,
+        exercise.Kind == Algorithm ? LearningDomain.CSharpDotNet : LearningDomain.SystemDesign, exercise.Title, exercise.Task,
+        "Worked solution: " + Canonical(exercise, Solution(exercise)), [], "");
+
+    /// <summary>The prediction that meets every criterion, computed by the exercise's pinned calculator.</summary>
+    public static LabPrediction Solution(LabExercise exercise) => exercise.Kind switch
+    {
+        Capacity when exercise.CalculatorVersion == CapacityLab.Version && exercise.Capacity is not null =>
+            new(Figures: CapacityLab.Estimate(exercise.Capacity).Figures.ToDictionary(f => $"{f.Name} ({f.Unit})", f => f.Value)),
+        Algorithm when exercise.CalculatorVersion == AlgorithmLab.Version && exercise.Algorithm is { } task =>
+            (task.Target is { } target ? AlgorithmLab.BinarySearch(task.Values, target) : AlgorithmLab.Sort(task.Algorithm, task.Values)) is var trace
+                ? new(Result: trace.Result, Comparisons: trace.Comparisons, Swaps: trace.Swaps) : null!,
+        DataModelKind when exercise.CalculatorVersion == DataModelLab.Version && exercise.Model is not null =>
+            new(Findings: DataModelLab.Check(exercise.Model).Findings.Select(f => $"{f.Rule}@{f.Entity}").ToArray()),
+        _ => throw new DomainException(409, ReplayUnavailable),
+    };
     private static readonly IReadOnlySet<Guid> Ids = All.Select(x => x.Id).ToHashSet();
     /// <summary>Whether a question id is a lab exercise (any version).</summary>
     public static bool Contains(Guid questionId) => Ids.Contains(questionId);

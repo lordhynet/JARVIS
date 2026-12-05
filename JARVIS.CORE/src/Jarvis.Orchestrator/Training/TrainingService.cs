@@ -11,7 +11,8 @@ public sealed class TrainingService(IRuntimeStore store, ISessionReader sessions
     private static string Hash(object value) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value)));
 
     // A validated answer submission, ready to apply inside whichever canonical write runs it.
-    internal sealed record PreparedSubmit(SubmitTrainingAnswerRequest Request, TrainingQuestion Question, string Text, string Fingerprint);
+    internal sealed record PreparedSubmit(SubmitTrainingAnswerRequest Request, TrainingQuestion Question, string Text, string Fingerprint,
+        LabAttemptPayload? Lab = null, bool IsLab = false);
 
     internal static PreparedSubmit Prepare(SubmitTrainingAnswerRequest request)
     {
@@ -20,11 +21,26 @@ public sealed class TrainingService(IRuntimeStore store, ISessionReader sessions
         Guard.Require(request.DrillId.HasValue || request.StepIndex is null, 400, "A step index requires a drill.");
         Guard.Require(request.DrillId.HasValue || request.Mode is TrainingMode.RapidDrill or TrainingMode.ExplainSimply or TrainingMode.SpacedReview,
             400, "Start a guided drill for this mode so its authored scenario and progress are preserved.");
-        var question = QuestionBank.Get(request.QuestionId);
+        var isLab = Lab.LabExercises.Contains(request.QuestionId);
+        var question = AuthoredQuestions.Get(request.QuestionId);
         Guard.Require(question.Version == request.QuestionVersion, 409, "Question version changed. Reload the question.");
+        Guard.Require(request.Confidence is null or (>= 1 and <= 5), 400, "Confidence is from 1 to 5.");
+        if (isLab)
+        {
+            // ADR 0055 plan slice 3: a lab answer is the typed prediction, in its exam step only. Core grades it here with the pinned
+            // calculator; the answer text is the prediction's canonical text.
+            Guard.Require(request.DrillId.HasValue, 400, "Answer a lab exercise in its exam.");
+            Guard.Require(string.IsNullOrWhiteSpace(request.Text), 400, "A lab answer is a prediction, not text.");
+            Guard.Require(request.Skipped == (request.Prediction is null), 400, request.Skipped ? "A skipped attempt cannot include a prediction." : "A lab answer needs a prediction.");
+            var exercise = Lab.LabExercises.Find(question.Id, question.Version)!;
+            var payload = request.Prediction is null ? null : Lab.LabExercises.Grade(exercise, request.Prediction);
+            var labText = payload?.Prediction ?? "";
+            return new(request, question, labText, LabFingerprint(SubmitFingerprint(request.SessionId, question.Id, question.Version, request.Mode, labText,
+                request.Skipped, request.DrillId, request.StepIndex, request.Confidence), request.Prediction is not null), payload, true);
+        }
+        Guard.Require(request.Prediction is null, 400, "Only a lab exercise takes a prediction.");
         var text = request.Skipped ? "" : Guard.Text(request.Text, "Answer", 20000);
         Guard.Require(!request.Skipped || string.IsNullOrWhiteSpace(request.Text), 400, "A skipped attempt cannot include an answer.");
-        Guard.Require(request.Confidence is null or (>= 1 and <= 5), 400, "Confidence is from 1 to 5.");
         return new(request, question, text, SubmitFingerprint(request.SessionId, question.Id, question.Version, request.Mode, text, request.Skipped, request.DrillId, request.StepIndex,
             request.Confidence));
     }
@@ -40,6 +56,9 @@ public sealed class TrainingService(IRuntimeStore store, ISessionReader sessions
             : Hash(new { SessionId = sessionId, Id = questionId, Version = questionVersion, Mode = mode, text, Skipped = skipped });
         return confidence is null ? shape : Hash(new { Shape = shape, Confidence = confidence });
     }
+
+    // A lab prediction wraps the unchanged shape (whose text is the prediction's canonical text), so other receipts keep their fingerprint.
+    private static string LabFingerprint(string shape, bool predicted) => predicted ? Hash(new { Shape = shape, Lab = "lab-prediction-v1" }) : shape;
 
     public async Task<TrainingAttempt> SubmitAsync(SubmitTrainingAnswerRequest request, CancellationToken ct)
     {
@@ -69,15 +88,17 @@ public sealed class TrainingService(IRuntimeStore store, ISessionReader sessions
             Guard.Require(step.QuestionId == question.Id && step.QuestionVersion == question.Version, 409, "Question does not match the current drill step.");
         }
         Guard.Require(!forge || drill?.Forge is not null, 409, "This is not a Forge practice drill.");
+        Guard.Require(!prepared.IsLab || drill?.Exam is not null, 400, "Answer a lab exercise in its exam.");
         Guard.Require(state.TrainingAttempts.Count < 10000, 409, "Training history is full. Additional attempts are unavailable in this personal test build.");
-        if (!state.Learning.TryGetValue(question.Id, out var card))
+        // ADR 0055 §2: lab grades are diagnostic, so a lab attempt never creates or changes a card or a baseline.
+        if (!prepared.IsLab && !request.Skipped)
         {
-            card = new(question.Id, question.Domain, question.Prompt, question.Reference, 0, 5, now, now);
-            // Skipping a previously unseen question must not add a due card or reduce mastery.
-            if (!request.Skipped) state.Learning.Add(card.Id, card);
-        }
-        if (!request.Skipped)
-        {
+            if (!state.Learning.TryGetValue(question.Id, out var card))
+            {
+                card = new(question.Id, question.Domain, question.Prompt, question.Reference, 0, 5, now, now);
+                state.Learning.Add(card.Id, card);
+            }
+            // (Skipping a previously unseen question adds no due card and doesn't reduce mastery.)
             Guard.Require(card.Domain == question.Domain && card.Prompt == question.Prompt, 409, "Question card conflicts with existing content.");
             if (state.TrainingBaselines.TryAdd(question.Id, card))
                 state.TrainingBaselineReviews[question.Id] = state.Reviews.Values.Where(x => x.Event.LearningItemId == question.Id).Select(x => x.RequestId).ToHashSet();
@@ -87,7 +108,7 @@ public sealed class TrainingService(IRuntimeStore store, ISessionReader sessions
         var attempt = new TrainingAttempt(request.RequestId, request.SessionId, question.Id, question.Version, request.Mode,
             sequence, 1, request.Skipped, now, request.Skipped ? [] : [new(1, text, "text_only", now)], [], DrillId: request.DrillId, StepIndex: request.StepIndex,
             // ADR 0052: an answer to a step revealed first is saved assisted.
-            Assisted: drill?.Exam?.AssistedSteps?.Contains(request.StepIndex!.Value) == true ? true : null, Confidence: request.Confidence);
+            Assisted: drill?.Exam?.AssistedSteps?.Contains(request.StepIndex!.Value) == true ? true : null, Confidence: request.Confidence, Lab: prepared.Lab);
         state.TrainingAttempts.Add(attempt.Id, attempt);
         state.TrainingOperations.Add(request.RequestId, new("submit", attempt.Id, fingerprint));
         // ADR 0052: saving (or skipping) an exam step closes it, so its reference can be shown.
