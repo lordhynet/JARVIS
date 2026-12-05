@@ -148,6 +148,12 @@ public static class LabEndpoints
         recall.MapGet("", (int? minutes, LabPlanService plans, CancellationToken ct) => plans.QueueAsync(minutes ?? 30, ct));
         // ADR 0053 §3: the saved plan and its history, and replanning (one atomic revision per request).
         recall.MapGet("/plan", (LabPlanService plans, CancellationToken ct) => plans.ReadAsync(ct));
+        // ADR 0053 §3: a diagnostic records its chosen cards, so it is a Lab change with the data epoch too.
+        recall.MapPost("/diagnostic", (LabDiagnosticRequest request, HttpContext context, LabPlanService plans, CancellationToken ct) =>
+        {
+            RequireEpoch(context);
+            return plans.DiagnosticAsync(request, ct);
+        });
         // E205-1: a replan is a Lab change, so it carries the data epoch the client saw, like every other Lab mutation.
         recall.MapPost("/plan", (LabPlanRequest request, HttpContext context, LabPlanService plans, CancellationToken ct) =>
         {

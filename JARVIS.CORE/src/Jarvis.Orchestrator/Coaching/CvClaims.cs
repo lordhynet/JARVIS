@@ -62,16 +62,23 @@ public static partial class CvClaims
     }
 
     /// <summary>
-    /// Makes one practice card from a claim marked needs work: the card's id is the request id (a replay returns it), its prompt is the
-    /// claim and its challenge ladder, and it carries the claim's identity so it is retired with the claim. One card per claim.
+    /// Makes one practice card from a claim marked needs work: its prompt is the claim and its challenge ladder, and it carries the claim's
+    /// identity so it is retired with the claim. One card per claim. E215-1: the request is bound through the existing learning creation
+    /// receipt (story, claim and expected story version, in this data epoch), written with the card; a replay must match it, and once the
+    /// card is retired the receipt is retired too, so an old request can never recreate or rebind a card.
     /// </summary>
     public static LearningItem NeedsWorkCard(RuntimeState state, Guid storyId, string claimHash, CvClaimCardRequest request, DateTimeOffset now)
     {
         Guard.Require(request.RequestId != Guid.Empty, 400, "A request id is required.");
-        if (state.Learning.GetValueOrDefault(request.RequestId) is { } existing)
+        var epoch = PrivacyContext.Epoch ?? 0;
+        var fingerprint = CardFingerprint(storyId, claimHash, request.ExpectedStoryVersion);
+        if (state.CreationReceipts.GetValueOrDefault(request.RequestId) is { } previous)
         {
-            Guard.Require(existing.CvClaimStoryId == storyId && existing.CvClaimHash == claimHash, 409, "That request made a card for another claim.");
-            return existing;
+            previous.Validate();
+            Guard.Require(previous.Epoch == epoch, 409, "Creation request belongs to another data generation.");
+            Guard.Require(previous.Status != LearningCreationReceipt.Retired, 410, "Creation request has been retired.", "learning_creation_retired");
+            Guard.Require(previous.Fingerprint == fingerprint, 409, "That request was used for a different card.");
+            return state.Learning.GetValueOrDefault(previous.Result!.Id) ?? previous.Result!;
         }
         Guard.Require(state.Stories.TryGetValue(storyId, out var story), 404, "There's no story with that id.");
         Guard.Require(story!.Version == request.ExpectedStoryVersion, 409, "The story changed. Reload it and try again.");
@@ -80,12 +87,18 @@ public static partial class CvClaims
         Guard.Require(state.CvClaimStatuses.GetValueOrDefault(Key(storyId, claimHash))?.Mark == NeedsWork, 409, "Mark the claim as needs work first.");
         Guard.Require(!state.Learning.Values.Any(c => c.CvClaimStoryId == storyId && c.CvClaimHash == claimHash), 409, "That claim already has a practice card.");
         var ladder = string.Join('\n', CvAttackLadder.For(claim!).Select(c => "- " + c.Question));
-        var card = new LearningItem(request.RequestId, LearningDomain.InterviewStory, $"Defend this claim: \"{claim}\"\n{ladder}",
+        var card = new LearningItem(Guid.NewGuid(), LearningDomain.InterviewStory, $"Defend this claim: \"{claim}\"\n{ladder}",
             "Answer each challenge with what you did, the decision, the numbers and how it failed safely.", 1, 5, now, now,
             CvClaimStoryId: storyId, CvClaimHash: claimHash);
         state.Learning[card.Id] = card;
+        state.CreationReceipts[request.RequestId] = new LearningCreationReceipt(request.RequestId, epoch, LearningCreationReceipt.Created,
+            LearningCreationReceipt.CurrentFingerprintVersion, fingerprint, card, null);
         return card;
     }
+
+    // The card request's input: the claim's identity and the story version it was made against.
+    private static string CardFingerprint(Guid storyId, string claimHash, int expectedStoryVersion) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"cv-claim-card:1:{storyId:N}:{claimHash}:{expectedStoryVersion}")));
 
     /// <summary>
     /// Removes the marks and practice cards of claims the story no longer holds (all of them when the story is gone), with each card's

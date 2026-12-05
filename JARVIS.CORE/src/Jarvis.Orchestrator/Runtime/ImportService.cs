@@ -101,7 +101,8 @@ public sealed class ImportService(IRuntimeStore store, TimeProvider clock, ICore
         var before = Jarvis.Orchestrator.Training.GeneratedPracticeTriggers.StoryVersions(s);
         var at = clock.GetUtcNow();
         Purge(s, document, at);
-        // Removing CV claims edits stories; generated practice shown those stories is purged in this same transaction.
+        // Saved CV claims stay in their stories (ADR 0057 §1a), so deleting an import no longer edits a story. This check stays as a
+        // safeguard: if a story did change here, generated practice shown it would be purged in this same transaction.
         var affected = Jarvis.Orchestrator.Training.GeneratedPracticeTriggers.AffectedByStoryChanges(s, before);
         if (affected.Count > 0)
         {
@@ -119,17 +120,9 @@ public sealed class ImportService(IRuntimeStore store, TimeProvider clock, ICore
     {
         if (document.SourceRecordingId is { } recording) Jarvis.Orchestrator.Recordings.RecordedPracticePrivacy.Purge(s, recording, at);
         AgentRuntime.InvalidateSource(s, "import", document.Id);
-        foreach (var group in s.SourceClaims.Values.Where(x => x.DocumentId == document.Id).GroupBy(x => x.StoryId).ToList())
-        {
-            if (s.Stories.TryGetValue(group.Key, out var story))
-            {
-                var removed = group.Select(x => x.Quote).ToHashSet();
-                s.Stories[story.Id] = story with { Content = story.Content with { CvClaims = (story.Content.CvClaims ?? []).Where(x => !removed.Contains(x)).ToArray() }, Version = story.Version + 1, UpdatedAt = at };
-                foreach (var attempt in s.CoachingAttempts.Values.Where(x => x.StoryId == story.Id && x.DeletedAt is null).ToList()) CoachingService.Purge(s, attempt, at);
-                AgentRuntime.InvalidateSource(s, "story", story.Id);
-            }
-            foreach (var claim in group) s.SourceClaims.Remove(claim.Id);
-        }
+        // ADR 0057 §1a (E215-2): claims the owner saved to a story are the owner's own and stay when the imported CV is removed, with
+        // their marks and practice cards; only the import's link to them (SourceClaims) and the import's own content go.
+        foreach (var claim in s.SourceClaims.Values.Where(x => x.DocumentId == document.Id).ToList()) s.SourceClaims.Remove(claim.Id);
         foreach (var assessment in s.AiCoachAssessments.Values.Where(x => x.AttemptId == document.Id).ToList()) s.AiCoachAssessments.Remove(assessment.Id);
         ReasoningLifecycle.Retire(s, document.Id);
         s.ImportedDocuments[document.Id] = document with { Title = "", Text = "", Segments = [], DeletedAt = at, Revision = document.Revision + 1 };
