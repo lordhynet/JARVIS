@@ -23,6 +23,25 @@ public static partial class CvClaims
     public static string Key(Guid storyId, string hash) => storyId.ToString("N") + ":" + hash;
     public static IReadOnlySet<string> Hashes(Story story) => (story.Content.CvClaims ?? []).Select(Hash).ToHashSet(StringComparer.Ordinal);
 
+    /// <summary>The story's current claims (identical ones once), each with its mark and practice card, if any.</summary>
+    public static IReadOnlyList<CvClaimView> Views(RuntimeState state, Guid storyId)
+    {
+        Guard.Require(state.Stories.TryGetValue(storyId, out var story), 404, "There's no story with that id.");
+        return (story!.Content.CvClaims ?? []).Select(text => (Text: text, Hash: Hash(text))).DistinctBy(x => x.Hash).Select(x =>
+        {
+            var status = state.CvClaimStatuses.GetValueOrDefault(Key(storyId, x.Hash));
+            var card = state.Learning.Values.FirstOrDefault(c => c.CvClaimStoryId == storyId && c.CvClaimHash == x.Hash);
+            return new CvClaimView(x.Hash, x.Text, status?.Mark, status?.MarkedAt, card?.Id, status?.Revision ?? 0);
+        }).ToArray();
+    }
+
+    /// <summary>A claim hash from a route: 64 lowercase hexadecimal characters.</summary>
+    public static string RequireHash(string hash)
+    {
+        Guard.Require(hash is { Length: 64 } && hash.All(c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f')), 400, "That isn't a claim id.");
+        return hash;
+    }
+
     /// <summary>Marks a claim. The story must be at the expected version and still hold the claim; a replay of the same request returns its mark.</summary>
     public static CvClaimStatus Mark(RuntimeState state, Guid storyId, string claimHash, MarkCvClaimRequest request, DateTimeOffset now)
     {
