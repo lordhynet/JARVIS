@@ -32,6 +32,7 @@ public sealed class MemoryPrivacyBoundary
     internal Dictionary<(string Owner, Guid Id), LabOverlayRecord> LabNotebookOverlays { get; } = [];
     internal Dictionary<(string Owner, Guid Id), LabOverlayDecisionRecord> LabOverlayDecisions { get; } = [];
     internal Dictionary<(string Owner, int Revision), LabPlanRevisionRecord> LabPlanRevisions { get; } = [];
+    internal Dictionary<(string Owner, Guid Request), LabDiagnosticRecord> LabDiagnostics { get; } = [];
     internal Dictionary<string, LabSourcePinRecord> LabSourcePins { get; } = [];
     internal List<Jarvis.Orchestrator.Forge.ForgeProtectedRecord> ForgeProtectedRecords { get; } = [];
     public Jarvis.Orchestrator.Travel.TravelState Travel { get; internal set; } = new();
@@ -174,6 +175,7 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
                 LabNotebookOverlays = boundary.LabNotebookOverlays.Count == 0 ? null : boundary.LabNotebookOverlays.Values.OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToArray(),
                 LabOverlayDecisions = boundary.LabOverlayDecisions.Count == 0 ? null : boundary.LabOverlayDecisions.Values.OrderBy(x => x.At).ThenBy(x => x.OperationId).ToArray(),
                 LabPlanRevisions = boundary.LabPlanRevisions.Count == 0 ? null : boundary.LabPlanRevisions.Values.OrderBy(x => x.OwnerScope, StringComparer.Ordinal).ThenBy(x => x.Revision).ToArray(),
+                LabDiagnostics = boundary.LabDiagnostics.Count == 0 ? null : boundary.LabDiagnostics.Values.OrderBy(x => x.At).ThenBy(x => x.RequestId).ToArray(),
                 ForgeProtectedRecords = protectedExport,
                 ExportSensitivity = protectedExport is null ? null : ForgeProtectedRevisionExport.Sensitivity,
                 ExportStorageAdvice = protectedExport is null ? null : ForgeProtectedRevisionExport.StorageAdvice });
@@ -244,6 +246,7 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
             boundary.LabNotebookOverlays.Clear();
             boundary.LabOverlayDecisions.Clear();
             boundary.LabPlanRevisions.Clear();
+            boundary.LabDiagnostics.Clear();
             boundary.LabSourcePins.Clear();   // ADR 0046: erasure removes the PIN; phone approvals stay off until it is set again
             pinChallenges?.ClearAll();        // and any challenge, with its issue history, held in memory
             boundary.ForgeProtectedRecords.Clear();

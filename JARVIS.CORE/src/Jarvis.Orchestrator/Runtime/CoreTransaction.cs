@@ -93,6 +93,9 @@ public interface ICoreTransactionWrites
     Task<IReadOnlyList<LabPlanRevisionRecord>> ListLabPlanRevisionsAsync(string ownerScope, int limit) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     // Adds the next revision (exactly latest + 1, request id unused) and drops the oldest beyond LabPlanLimits.Revisions.
     Task AddLabPlanRevisionAsync(LabPlanRevisionRecord revision) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    // ADR 0053 §3: diagnostic receipts, one per owner and request; adding prunes the oldest beyond LabDiagnosticLimits.Kept.
+    Task<LabDiagnosticRecord?> ReadLabDiagnosticAsync(string ownerScope, Guid requestId) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task AddLabDiagnosticAsync(LabDiagnosticRecord diagnostic) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     // ADR 0049: published items. Counted across sources; listed per source (optionally one version) for quarantine; found by publish request or prompt hash.
     Task<int> CountPublishedLabItemsAsync(string ownerScope) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task<IReadOnlyList<LabDerivedItemRecord>> ListPublishedLabItemsAsync(string ownerScope, string sourceKey, int? versionSequence = null) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
@@ -311,6 +314,7 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
         private readonly Dictionary<(string Owner, Guid Id), LabOverlayRecord?> stagedOverlays = [];
         private readonly Dictionary<(string Owner, Guid Id), LabOverlayDecisionRecord> stagedDecisions = [];
         private readonly Dictionary<(string Owner, int Revision), LabPlanRevisionRecord?> stagedPlans = [];
+        private readonly Dictionary<(string Owner, Guid Request), LabDiagnosticRecord?> stagedDiagnostics = [];
         private IEnumerable<LabOverlayRecord> Overlays() =>
             boundary.LabNotebookOverlays.Where(p => !stagedOverlays.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedOverlays.Values.OfType<LabOverlayRecord>());
         public Task<LabAskRequestRecord?> ReadLabAskRequestAsync(string ownerScope, Guid requestId) =>
@@ -354,6 +358,20 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
         {
             var id = (decision.OwnerScope, decision.OperationId);
             Guard.Require(!boundary.LabOverlayDecisions.ContainsKey(id) && stagedDecisions.TryAdd(id, decision), 409, "That decision was already recorded.");
+            return Task.CompletedTask;
+        }
+        private IEnumerable<LabDiagnosticRecord> Diagnostics(string ownerScope) =>
+            boundary.LabDiagnostics.Where(p => !stagedDiagnostics.ContainsKey(p.Key)).Select(p => p.Value)
+                .Concat(stagedDiagnostics.Values.OfType<LabDiagnosticRecord>()).Where(x => x.OwnerScope == ownerScope);
+        public Task<LabDiagnosticRecord?> ReadLabDiagnosticAsync(string ownerScope, Guid requestId) =>
+            Task.FromResult(Diagnostics(ownerScope).SingleOrDefault(x => x.RequestId == requestId));
+        public Task AddLabDiagnosticAsync(LabDiagnosticRecord diagnostic)
+        {
+            var kept = Diagnostics(diagnostic.OwnerScope).ToArray();
+            Guard.Require(kept.All(x => x.RequestId != diagnostic.RequestId), 409, "That diagnostic request was already recorded.");
+            stagedDiagnostics[(diagnostic.OwnerScope, diagnostic.RequestId)] = diagnostic;
+            foreach (var old in kept.OrderByDescending(x => x.At).ThenByDescending(x => x.RequestId).Skip(LabDiagnosticLimits.Kept - 1))
+                stagedDiagnostics[(old.OwnerScope, old.RequestId)] = null;
             return Task.CompletedTask;
         }
         private IEnumerable<LabPlanRevisionRecord> Plans(string ownerScope) =>
@@ -534,6 +552,7 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             foreach (var (key, overlay) in stagedOverlays) { if (overlay is null) boundary.LabNotebookOverlays.Remove(key); else boundary.LabNotebookOverlays[key] = overlay; }
             foreach (var (key, decision) in stagedDecisions) boundary.LabOverlayDecisions[key] = decision;
             foreach (var (key, plan) in stagedPlans) { if (plan is null) boundary.LabPlanRevisions.Remove(key); else boundary.LabPlanRevisions[key] = plan; }
+            foreach (var (key, d) in stagedDiagnostics) { if (d is null) boundary.LabDiagnostics.Remove(key); else boundary.LabDiagnostics[key] = d; }
             foreach (var (owner, pin) in stagedPins) { if (pin is null) boundary.LabSourcePins.Remove(owner); else boundary.LabSourcePins[owner] = pin; }
             boundary.ForgeProtectedRecords.AddRange(stagedProtected);
             // Remove every encrypted revision and its retry material, including newly staged values.

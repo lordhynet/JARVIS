@@ -138,6 +138,11 @@ public sealed record LabPlanRevisionRecord(string OwnerScope, int Revision, Guid
     IReadOnlyList<LearningDomain> Order, IReadOnlyList<LearningDomain> Pins, IReadOnlyList<LearningDomain> Skips, string EvidenceJson);
 public static class LabPlanLimits { public const int Revisions = 500; }
 
+// ADR 0053 §3: one diagnostic request and the cards it chose, so a replay returns the same set. Card ids and the topic only, never card
+// text. At most LabDiagnosticLimits.Kept per owner, oldest first out.
+public sealed record LabDiagnosticRecord(string OwnerScope, Guid RequestId, LearningDomain Topic, IReadOnlyList<Guid> CardIds, DateTimeOffset At);
+public static class LabDiagnosticLimits { public const int Kept = 500, Cards = 8; }
+
 public sealed record LabOverlayDecisionRecord(string OwnerScope, Guid OperationId, Guid OverlayId, Guid NotebookId, LabOverlayDecision Decision,
     int ResultRevision, DateTimeOffset At);
 
