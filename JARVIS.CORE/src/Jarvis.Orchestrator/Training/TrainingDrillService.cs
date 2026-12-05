@@ -137,6 +137,44 @@ public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader ses
         var updated = ExamPolicy.Close(GeneratedDrillFlow.Cancel(drill), drill.Steps.Select(st => st.Index));
         s.TrainingDrills[id] = updated; return View(s, updated);
     }, ct);
+    /// <summary>
+    /// ADR 0052 §3: reveal one exam step's reference. The step joins AssistedSteps and ClosedSteps (both only grow); an attempt already
+    /// saved for it is marked assisted and its card rebuilt in the same update, so the assisted score leaves the canonical evidence. The
+    /// request id is bound to the step: a replay returns the current view, another step or drill is a 409. A stale revision is a 409.
+    /// </summary>
+    public Task<TrainingDrillView> RevealAsync(Guid id, int stepIndex, RevealExamStepRequest request, CancellationToken ct) => store.UpdateAsync(s =>
+    {
+        Guard.Require(request.RequestId != Guid.Empty, 400, "A request ID is required.");
+        Guard.Require(s.TrainingDrills.TryGetValue(id, out var drill), 404, "Drill not found.");
+        Guard.Require(drill!.Exam is not null, 409, "Only an exam step can be revealed.");
+        if (drill.Exam.RevealedBy?.TryGetValue(request.RequestId, out var revealed) == true)
+        {
+            // Only the identical request replays: same step and the revision it originally expected (E206-1).
+            Guard.Require(revealed.Step == stepIndex && revealed.ExpectedRevision == request.ExpectedRevision, 409,
+                "That reveal request was used for different input.");
+            return View(s, drill);
+        }
+        Guard.Require(s.TrainingDrills.Values.All(d => d.Exam?.RevealedBy?.ContainsKey(request.RequestId) != true), 409, "That reveal request was used for another exam.");
+        Guard.Require(drill.Revision == request.ExpectedRevision, 409, "The exam changed. Reload it before revealing.");
+        Guard.Require(drill.Status != "Cancelled", 409, "A cancelled exam can't be revealed.");
+        Guard.Require(stepIndex >= 0 && stepIndex < drill.Steps.Count, 404, "That step isn't in this exam.");
+        // A step is revealed once: a fresh request for it changes nothing, so it is refused and state stays bounded (E206-2).
+        Guard.Require(drill.Exam.AssistedSteps?.Contains(stepIndex) != true, 409, "That step is already revealed. Reload the exam to see it.");
+        var assisted = (drill.Exam.AssistedSteps ?? []).Append(stepIndex).Distinct().Order().ToArray();
+        var reveals = new Dictionary<Guid, ExamRevealReceipt>(drill.Exam.RevealedBy ?? new Dictionary<Guid, ExamRevealReceipt>())
+            { [request.RequestId] = new ExamRevealReceipt(stepIndex, request.ExpectedRevision) };
+        var updated = ExamPolicy.Close(drill with { Revision = drill.Revision + 1, Exam = drill.Exam with { AssistedSteps = assisted, RevealedBy = reveals } }, [stepIndex]);
+        s.TrainingDrills[id] = updated;
+        // An answer already saved for this step becomes assisted, and its card is rebuilt without it.
+        foreach (var attemptId in updated.AttemptIds)
+            if (s.TrainingAttempts.GetValueOrDefault(attemptId) is { StepIndex: var index, Assisted: not true } attempt && index == stepIndex)
+            {
+                s.TrainingAttempts[attemptId] = attempt with { Assisted = true };
+                if (s.TrainingBaselines.ContainsKey(attempt.QuestionId)) TrainingProjection.Rebuild(s, attempt.QuestionId);
+            }
+        return View(s, updated);
+    }, ct);
+
     // ADR 0052: every drill view passes through the withholding rule, read from the same state.
     public static TrainingDrillView View(RuntimeState state, TrainingDrill drill)
     {

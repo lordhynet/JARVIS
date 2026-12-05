@@ -21,6 +21,9 @@ public static class TrainingEndpoints
         group.MapPost("/drills", (StartTrainingDrillRequest r, ICommandHandler<StartTrainingDrill, TrainingDrillView> h, CancellationToken ct) => h.HandleAsync(new(r), ct));
         group.MapGet("/drills/{id:guid}", (Guid id, IQueryHandler<GetTrainingDrill, TrainingDrillView> h, CancellationToken ct) => h.HandleAsync(new(id), ct));
         group.MapGet("/sessions/{id:guid}/drills", (Guid id, IQueryHandler<ListTrainingDrills, IReadOnlyList<TrainingDrillView>> h, CancellationToken ct) => h.HandleAsync(new(id), ct));
+        // ADR 0052 §3: reveal one exam step (marks it, and any answer to it, assisted for good).
+        group.MapPost("/drills/{id:guid}/steps/{index:int}/reveal", (Guid id, int index, RevealExamStepRequest r, TrainingDrillService drills, CancellationToken ct) =>
+            drills.RevealAsync(id, index, r, ct));
         group.MapPost("/drills/{id:guid}/cancel", (Guid id, CancelTrainingDrillRequest r, ICommandHandler<CancelTrainingDrill, TrainingDrillView> h, CancellationToken ct) => h.HandleAsync(new(id, r.ExpectedRevision), ct));
         // PF-04: hard removal of all language practice rows. Owner step-up; refused while the language practice switch is on.
         group.MapPost("/language-practice/remove", (LanguagePracticeHistory history, CancellationToken ct) => history.RemoveAsync(ct))

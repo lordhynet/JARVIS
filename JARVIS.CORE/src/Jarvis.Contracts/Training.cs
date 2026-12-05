@@ -32,7 +32,14 @@ public sealed record TrainingDrill(Guid Id, Guid SessionId, TrainingMode Mode, G
 
 // ADR 0052: an exam drill's state. ClosedSteps only ever grows: a step closes when its attempt is saved (answered or skipped) or the
 // drill is cancelled; deleting an attempt never reopens it.
-public sealed record TrainingDrillExam(DateTimeOffset StartedAt, IReadOnlyList<int> ClosedSteps);
+public sealed record TrainingDrillExam(DateTimeOffset StartedAt, IReadOnlyList<int> ClosedSteps,
+    // ADR 0052 §3: steps revealed before or after their answer. Only ever grows; omitted when none.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<int>? AssistedSteps = null,
+    // Each accepted reveal request id, bound to the step it revealed and the revision it expected, so only the identical request replays.
+    // At most one per step: a fresh request for an already-revealed step is refused, so this never grows past the step count.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyDictionary<Guid, ExamRevealReceipt>? RevealedBy = null);
+public sealed record ExamRevealReceipt(int Step, int ExpectedRevision);
+public sealed record RevealExamStepRequest(Guid RequestId, int ExpectedRevision);
 
 // The language a practice drill is in, and the versions of the authored catalogue and profiles it was started under.
 public sealed record TrainingDrillLanguage(string Locale, string CatalogueVersion, string ProfilesVersion);
@@ -83,7 +90,9 @@ public sealed record TrainingAttempt(Guid Id, Guid SessionId, Guid QuestionId, i
     long Sequence, int Revision, bool Skipped, DateTimeOffset SubmittedAt,
     IReadOnlyList<TrainingAnswerVersion> Answers, IReadOnlyList<TrainingAssessment> Assessments,
     Guid? CanonicalAssessmentId = null, DateTimeOffset? DeletedAt = null, Guid? DrillId = null, int? StepIndex = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PracticeTurnRecord? Practice = null)
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PracticeTurnRecord? Practice = null,
+    // ADR 0052 §3: set by Core when the attempt's exam step was revealed (before or after it was saved). Never cleared, never input.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? Assisted = null)
 {
     public string CurrentAnswer => Answers.LastOrDefault()?.Text ?? "";
     public int TextRevision => Answers.LastOrDefault()?.Revision ?? 0;
