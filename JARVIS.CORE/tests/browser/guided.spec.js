@@ -28,7 +28,11 @@ test('guided code review saves distinct stages and resumes canonical progress', 
   await panel.getByLabel('Guided answer', { exact: true }).fill(literal);
   await panel.getByRole('button', { name: 'Save guided stage', exact: true }).click();
   await expect(panel).toContainText('Stage 2: Correct and verify'); await expect(panel.getByLabel('Guided answer', { exact: true })).toHaveValue('');
+  // Reload re-renders the whole stage (answer box and Save button) when Core answers, but "1/2" is already shown before that. Wait until
+  // the old answer box has been replaced, so the next fill and click can't land on the form being removed (then nothing is submitted).
+  const beforeReload = await panel.getByLabel('Guided answer', { exact: true }).elementHandle();
   await panel.getByRole('button', { name: 'Reload guided progress', exact: true }).click();
+  await expect.poll(() => beforeReload.evaluate(node => node.isConnected)).toBe(false);
   await expect(panel).toContainText('1/2 stages answered or skipped');
   await panel.getByLabel('Guided answer', { exact: true }).fill('Make the action asynchronous, await the two I/O operations, and test failures and cancellation.');
   await panel.getByRole('button', { name: 'Save guided stage', exact: true }).click();

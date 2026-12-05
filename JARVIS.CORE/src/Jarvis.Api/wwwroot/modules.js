@@ -210,9 +210,11 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
   const guideMode = field(guideCard, 'Guided drill mode', 'select'); const guideDescription = el('p', '', guideCard, 'muted');
   const guideBody = el('div', '', guideCard, 'list'); const guideHistory = el('div', '', guideCard, 'list'); let modeCatalog = [];
   guideMode.addEventListener('change', () => { guideDescription.textContent = modeCatalog.find(x => x.mode === guideMode.value)?.description || ''; });
+  // ADR 0052 §5: an exam hides each stage's answer until it is submitted, skipped or revealed; revealing marks it assisted.
+  const guideExam = field(guideCard, 'Start as exam', 'input', { type: 'checkbox' });
   action(guideCard, 'Start guided drill', async () => {
     const session = await ensureSession('General', 'Guided technical practice'); const epoch = guideEpoch;
-    const result = await mutate('start-guided', '/training/drills', { sessionId: session.id, mode: guideMode.value });
+    const result = await mutate('start-guided', '/training/drills', { sessionId: session.id, mode: guideMode.value, ...(guideExam.checked ? { exam: true } : {}) });
     if (epoch !== guideEpoch) return; guided = result; renderGuided(); await loadGuidedHistory();
   }, 'primary');
   action(guideCard, 'Load saved guided drills', loadGuidedHistory);
@@ -222,12 +224,15 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
     guideHistory.replaceChildren();
     saved.forEach(view => action(guideHistory, `${view.drill.generated ? 'AI-generated · ' : ''}${view.drill.mode} · ${view.drill.status} · ${view.drill.attemptIds.length}/${view.drill.steps.length} stages`, async () => {
       const token = guideEpoch; const value = await api(`/training/drills/${view.drill.id}`);
-      if (token !== guideEpoch) return; guided = value; renderGuided();
+      if (token !== guideEpoch || stale(value)) return; guided = value; renderGuided();
     }));
   }
+  // E223-2: a drill's revision only grows, so a refresh that finishes late (after a newer save, reveal or reload of the same drill) is
+  // older than the view already shown and is ignored, rather than drawing an earlier stage back.
+  const stale = view => guided?.drill.id === view.drill.id && view.drill.revision < guided.drill.revision;
   function renderGuided() {
     guideBody.replaceChildren(); if (!guided) return; const plan = guided.drill;
-    el('h4', `${plan.mode} · ${plan.status}`, guideBody); el('p', `${plan.attemptIds.length}/${plan.steps.length} stages answered or skipped. Completion is not a mastery grade.`, guideBody);
+    el('h4', `${plan.mode} · ${plan.status}${plan.exam ? ' · exam' : ''}`, guideBody); el('p', `${plan.attemptIds.length}/${plan.steps.length} stages answered or skipped. Completion is not a mastery grade.`, guideBody);
     if (plan.generated) el('small', 'AI-generated practice. Questions and reference answers are AI-written and not verified.', guideBody);
     const current = plan.status === 'Active' ? plan.steps[plan.attemptIds.length] : undefined;
     if (plan.status === 'Active' && (!current || current.generatedQuestionId)) {
@@ -239,24 +244,42 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
       el('h4', `Stage ${step.index + 1}: ${step.title}`, guideBody); el('p', step.prompt, guideBody);
       if (step.suggestedSeconds) el('small', `Target: 20–${step.suggestedSeconds}s. Text does not measure duration.`, guideBody);
       if (step.codeSnippet) el('pre', step.codeSnippet, guideBody);
+      const revealed = plan.exam?.assistedSteps?.includes(step.index);
+      if (plan.exam && !revealed) {
+        const hidden = el('p', 'Answer hidden until you submit.', guideBody, 'muted'); hidden.dataset.withheld = 'true';
+        action(guideBody, 'Reveal (marks this attempt assisted)', async () => {
+          if (!confirm('Reveal the answer? This attempt will be marked assisted and won\'t count toward your card.')) return;
+          const epoch = guideEpoch;
+          await mutate(`reveal-${plan.id}-${step.index}`, `/training/drills/${plan.id}/steps/${step.index}/reveal`, { expectedRevision: plan.revision });
+          const current = await api(`/training/drills/${plan.id}`); if (epoch !== guideEpoch || guided?.drill.id !== plan.id || stale(current)) return; guided = current; renderGuided();
+        });
+      } else if (plan.exam && revealed) {
+        const shown = el('p', `Revealed (assisted): ${step.reference}`, guideBody); shown.dataset.revealed = 'true';
+      }
       const form = el('form', '', guideBody); const text = field(form, 'Guided answer', 'textarea', { required: true, rows: 5, maxLength: 20000, value: guideDrafts.get(draftKey) || '' });
+      // ADR 0052 §4: how sure you are, stored as calibration evidence beside the score. Nothing is derived from it.
+      const confidence = field(form, 'Confidence (optional)', 'select'); option(confidence, 'Not given', ''); for (let i = 1; i <= 5; i++) option(confidence, String(i), String(i));
       text.addEventListener('input', () => guideDrafts.set(draftKey, text.value)); el('button', 'Save guided stage', form, 'primary');
       async function save(skipped) {
         const epoch = guideEpoch;
         const submittedText = skipped ? '' : text.value;
         const result = await mutate(`guided-${plan.id}-${step.index}`, '/training/attempts', { sessionId: plan.sessionId, questionId: step.questionId,
-          questionVersion: step.questionVersion, mode: plan.mode, text: submittedText, skipped, drillId: plan.id, stepIndex: step.index });
+          questionVersion: step.questionVersion, mode: plan.mode, text: submittedText, skipped, drillId: plan.id, stepIndex: step.index,
+          ...(!skipped && confidence.value ? { confidence: Number(confidence.value) } : {}) });
         if (guideDrafts.get(draftKey) === submittedText) guideDrafts.delete(draftKey);
         const current = await api(`/training/drills/${plan.id}`); if (epoch !== guideEpoch || guided?.drill.id !== plan.id) return;
-        guided = current; drill = result; drillAnswer.value = result.currentAnswer; renderGuided(); if (!skipped) renderDrill(); await loadGuidedHistory();
+        if (!stale(current)) guided = current; drill = result; drillAnswer.value = result.currentAnswer; renderGuided(); if (!skipped) renderDrill(); await loadGuidedHistory();
       }
       form.addEventListener('submit', async event => { event.preventDefault(); event.submitter.disabled = true; try { await save(false); } catch (error) { notice(error.message, true); } finally { event.submitter.disabled = false; } });
       action(guideBody, 'Skip guided stage without a score', () => save(true));
-      action(guideBody, 'Reload guided progress', async () => { const epoch = guideEpoch; const current = await api(`/training/drills/${plan.id}`); if (epoch !== guideEpoch) return; guided = current; renderGuided(); });
-      action(guideBody, 'Cancel guided drill', async () => { const epoch = guideEpoch; const value = await api(`/training/drills/${plan.id}/cancel`, { expectedRevision: plan.revision }); if (epoch !== guideEpoch) return; guided = value; renderGuided(); await loadGuidedHistory(); });
+      action(guideBody, 'Reload guided progress', async () => { const epoch = guideEpoch; const current = await api(`/training/drills/${plan.id}`); if (epoch !== guideEpoch || stale(current)) return; guided = current; renderGuided(); });
+      action(guideBody, 'Cancel guided drill', async () => { const epoch = guideEpoch; const value = await api(`/training/drills/${plan.id}/cancel`, { expectedRevision: plan.revision }); if (epoch !== guideEpoch || stale(value)) return; guided = value; renderGuided(); await loadGuidedHistory(); });
     }
     guided.answers.filter(a => !a.skipped).forEach(attempt => {
-      const details = el('details', '', guideBody); el('summary', `Saved stage ${(attempt.stepIndex ?? 0) + 1} · ${attempt.canonicalAssessment?.source || 'unrated'}`, details);
+      // Provenance badge (ADR 0052 §3): assisted wins; an unassisted exam answer is exam; everything else is ordinary and unlabelled.
+      const provenance = attempt.assisted ? 'assisted' : plan.exam ? 'exam' : '';
+      const details = el('details', '', guideBody); const summary = el('summary', `Saved stage ${(attempt.stepIndex ?? 0) + 1} · ${attempt.canonicalAssessment?.source || 'unrated'}${provenance ? ` · ${provenance}` : ''}${attempt.confidence ? ` · confidence ${attempt.confidence}/5` : ''}`, details);
+      if (provenance) summary.dataset.provenance = provenance;
       el('p', attempt.currentAnswer, details); const step = plan.steps[attempt.stepIndex];
       el('p', step?.generatedQuestionId ? `AI-written reference (not verified): ${step.reference || 'question removed'}` : `Reference: ${step.reference}`, details);
       // Generated answers carry their trusted step context: the AI-written reference, or removed when the question was purged.
