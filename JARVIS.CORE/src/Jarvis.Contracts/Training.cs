@@ -80,7 +80,15 @@ public sealed record TrainingQuestion(Guid Id, int Version, LearningDomain Domai
 public sealed record SubmitTrainingAnswerRequest(Guid RequestId, Guid SessionId, Guid QuestionId,
     int QuestionVersion, TrainingMode Mode, string? Text, bool Skipped = false, Guid? DrillId = null, int? StepIndex = null,
     // ADR 0052 §4: how sure the owner was (1–5), stored as calibration evidence beside the assessed score. Nothing is derived from it.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? Confidence = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? Confidence = null,
+    // ADR 0055 (plan slice 3): the owner's structured prediction for a lab exercise step. Required there and refused anywhere else; Core
+    // grades it with the pinned calculator. Omitted when null, so every other request keeps its exact shape and fingerprint.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] LabPrediction? Prediction = null);
+/// <summary>The owner's structured prediction: capacity figures by criterion, or an algorithm's result and counts.</summary>
+public sealed record LabPrediction(IReadOnlyDictionary<string, double>? Figures = null, IReadOnlyList<int>? Result = null, int? Comparisons = null,
+    int? Swaps = null,
+    // A data-model prediction: each finding as "rule@entity" (for example "2nf-partial-dependency@OrderLine"); order doesn't matter.
+    IReadOnlyList<string>? Findings = null);
 public sealed record DimensionScore(AssessmentDimension Dimension, int? Value, string? Evidence, string? Rationale);
 public sealed record SelfAssessmentRequest(Guid RequestId, int ExpectedRevision, int TextRevision,
     IReadOnlyList<DimensionScore>? Scores, string TimeZone = "Europe/London");
