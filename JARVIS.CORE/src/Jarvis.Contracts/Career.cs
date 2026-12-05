@@ -26,3 +26,13 @@ public static class JobApplicationLimits
     public static readonly IReadOnlyList<string> Pipeline = [Interested, Applied, Screening, Interviewing, Offer];
     public static readonly IReadOnlyList<string> Statuses = [Interested, Applied, Screening, Interviewing, Offer, Rejected, Withdrawn];
 }
+
+// ADR 0057 §2 routes. A create is idempotent by request id; edits, moves and deletes name the revision they change.
+public sealed record CreateJobApplicationRequest(Guid RequestId, Guid GoalId, string Company, string Role, string? Link = null,
+    string Status = JobApplicationLimits.Interested, DateOnly? AppliedOn = null, DateOnly? NextFollowUp = null, string? Contact = null,
+    string? Notes = null, IReadOnlyList<Guid>? InterviewRecordIds = null);
+public sealed record UpdateJobApplicationRequest(int ExpectedRevision, string Company, string Role, string? Link = null, DateOnly? AppliedOn = null,
+    DateOnly? NextFollowUp = null, string? Contact = null, string? Notes = null, IReadOnlyList<Guid>? InterviewRecordIds = null);
+public sealed record MoveJobApplicationRequest(int ExpectedRevision, string Status);
+/// <summary>A due follow-up: the application, and how many days the follow-up date has passed (0 is today).</summary>
+public sealed record JobApplicationFollowUp(JobApplication Application, int DaysOverdue);
