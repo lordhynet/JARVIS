@@ -34,7 +34,15 @@ public sealed record LearningItem(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? GeneratedQuestionId = null,
     // ADR 0049: set only on a card published from an accepted Lab lesson; carries the practice label and links. Removal finds every
     // copy through LabProvenance.ItemId. Omitted when null, so every other card serialises exactly as before.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] LabProvenance? LabProvenance = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] LabProvenance? LabProvenance = null,
+    // ADR 0057 §1a: a needs-work card made from one saved CV claim; retired with that claim (an edit or the story's deletion).
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? CvClaimStoryId = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? CvClaimHash = null,
+    // ADR 0056 §1a: a private card from a remembered interview question, bound to the question version the owner approved. Neutral text
+    // only; the company, question and answer resolve in the private view. Never put into SourceRecordingId.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? InterviewRecordId = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? InterviewQuestionId = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? InterviewQuestionVersion = null);
 
 /// <summary>Where a Lab card came from (ADR 0049 section 7), copied from the lesson when it was published.</summary>
 public sealed record LabProvenance(Guid ItemId, string SourceName, string Attribution, string Licence, bool PrivateUseOnly);
