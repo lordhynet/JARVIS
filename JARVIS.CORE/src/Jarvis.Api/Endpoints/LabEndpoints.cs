@@ -76,6 +76,26 @@ public static class LabEndpoints
             return sources.ApplyAsync(Actor(context), key, new LabSourceCommand(request.Action, request.BaseRevision, request.Terms?.ToTerms(), request.Requested, request.PracticeDomain), ct);
         });
 
+        // ADR 0054: owner notes on sources. Excerpts and links are computed per read from the current permission; no AI call.
+        owner.MapGet("/{key}/notes", (string key, string? after, int? limit, HttpContext context, LabSourceNoteService notes, CancellationToken ct) =>
+            notes.ListAsync(Actor(context), key, after, limit, ct));
+        owner.MapPost("/{key}/notes", (string key, CreateLabSourceNoteRequest request, HttpContext context, LabSourceNoteService notes, CancellationToken ct) =>
+        {
+            RequireEpoch(context);
+            return notes.CreateAsync(Actor(context), key, request, ct);
+        });
+        app.MapPut(Prefix + "/notes/{id:guid}", (Guid id, EditLabSourceNoteRequest request, HttpContext context, LabSourceNoteService notes, CancellationToken ct) =>
+        {
+            RequireEpoch(context);
+            return notes.EditAsync(Actor(context), id, request, ct);
+        }).WithTags("Engineering Lab sources").RequireAuthorization(CorePolicies.Owner);
+        app.MapPost(Prefix + "/notes/{id:guid}/delete", async (Guid id, HttpContext context, LabSourceNoteService notes, CancellationToken ct) =>
+        {
+            RequireEpoch(context);
+            await notes.DeleteAsync(Actor(context), id, ct);
+            return Results.NoContent();
+        }).WithTags("Engineering Lab sources").RequireAuthorization(CorePolicies.Owner);
+
         // Fetch one page of an approved source and store it as a version (ADR 0047). Owner step-up, because it causes outbound network
         // use and storage; the data epoch like every other Lab change. The service refuses (503) unless the operator switched
         // fetching on, and it decides everything else.
@@ -125,12 +145,15 @@ public static class LabEndpoints
         // ADR 0053 §1–§2: the Lab recall queue sized to a session, and per-topic evidence as counts. Owner only, read-only: the topic
         // order is computed from the evidence and marked not saved until plan revisions exist. Nothing is written, generated or paid.
         var recall = app.MapGroup(Prefix + "/recall").WithTags("Engineering Lab recall").RequireAuthorization(CorePolicies.Owner);
-        recall.MapGet("", (int? minutes, IRuntimeReader reader, TimeProvider clock, CancellationToken ct) => reader.ReadAsync(s =>
+        recall.MapGet("", (int? minutes, LabPlanService plans, CancellationToken ct) => plans.QueueAsync(minutes ?? 30, ct));
+        // ADR 0053 §3: the saved plan and its history, and replanning (one atomic revision per request).
+        recall.MapGet("/plan", (LabPlanService plans, CancellationToken ct) => plans.ReadAsync(ct));
+        // E205-1: a replan is a Lab change, so it carries the data epoch the client saw, like every other Lab mutation.
+        recall.MapPost("/plan", (LabPlanRequest request, HttpContext context, LabPlanService plans, CancellationToken ct) =>
         {
-            var now = clock.GetUtcNow();
-            var order = LabRecall.Order(LabRecall.Evidence(s, now));
-            return new LabRecallQueueView(minutes ?? 30, order, LabRecall.Queue(s, now, minutes ?? 30, order), PlanSaved: false);
-        }, ct));
+            RequireEpoch(context);
+            return plans.ReplanAsync(request, ct);
+        });
         recall.MapGet("/evidence", (IRuntimeReader reader, TimeProvider clock, CancellationToken ct) =>
             reader.ReadAsync(s => LabRecall.Evidence(s, clock.GetUtcNow()), ct));
 
@@ -139,6 +162,14 @@ public static class LabEndpoints
         // the PIN. The device never becomes the owner; Core re-checks its grant, credential and unlocked report at each step.
         var phone = app.MapGroup(PhoneSources).WithTags("Engineering Lab sources").RequireAuthorization(CorePolicies.LabDevice);
         phone.MapGet("", (HttpContext context, LabSourceService sources, CancellationToken ct) => sources.ListForDeviceAsync(Actor(context), ct));
+        // ADR 0054: a granted phone may read and create notes (never edit or delete). The grant is re-checked in the transaction.
+        phone.MapGet("/{key}/notes", (string key, string? after, int? limit, HttpContext context, LabSourceNoteService notes, CancellationToken ct) =>
+            notes.ListAsync(Actor(context), key, after, limit, ct));
+        phone.MapPost("/{key}/notes", (string key, CreateLabSourceNoteRequest request, HttpContext context, LabSourceNoteService notes, CancellationToken ct) =>
+        {
+            RequireEpoch(context);
+            return notes.CreateAsync(Actor(context), key, request, ct);
+        });
         // What has been stored for a source (ADR 0047), for a granted phone: manifests only, never the page text. No PIN to read.
         phone.MapGet("/{key}/versions", (string key, HttpContext context, LabSourceService sources, CancellationToken ct) =>
             sources.VersionsForDeviceAsync(Actor(context), key, ct));
@@ -211,6 +242,3 @@ public static class LabEndpoints
         }
     }
 }
-
-/// <summary>ADR 0053 §1: the recall queue for a session, the topic order it used, and whether that order is a saved plan revision.</summary>
-public sealed record LabRecallQueueView(int Minutes, IReadOnlyList<LearningDomain> Order, IReadOnlyList<LearningItem> Cards, bool PlanSaved);

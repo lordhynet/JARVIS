@@ -4,6 +4,7 @@ using Jarvis.Contracts;
 using Jarvis.Orchestrator.Runtime;
 using Jarvis.Orchestrator.Sessions;
 using Jarvis.Orchestrator.Training;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Jarvis.Tests;
@@ -84,5 +85,71 @@ public sealed class LabAttemptPayloadTests
             DateTimeOffset.UtcNow, [], [], Lab: Payload));
         var back = JsonSerializer.Deserialize<TrainingAttempt>(json)!;
         Assert.Equal(("capacity-rubric-v1", "workers: 100", 1), (back.Lab!.RubricVersion, back.Lab.Prediction, back.Lab.Met));
+    }
+}
+
+// E209-1: the Lab payload is an answer copy, so every content-clearing transition removes it with the answers: deletion (repeated too),
+// answer retention, and on PostgreSQL the persisted tombstone after a restart. Other live lab attempts keep theirs.
+public sealed class LabAttemptPurgeTests
+{
+    internal const string Sentinel = "SENTINEL-PREDICTION-W9";
+    internal static readonly LabAttemptPayload Secret = new("capacity", "capacity-v1", "capacity-rubric-v1", Sentinel, [new("Workers " + Sentinel, true)]);
+    private sealed class Clock(DateTimeOffset now) : TimeProvider { public override DateTimeOffset GetUtcNow() => now; }
+
+    [Fact]
+    public async Task Deletion_and_retention_clear_the_lab_payload()
+    {
+        var at = DateTimeOffset.Parse("2026-12-05T05:30Z"); var clock = new Clock(at);
+        var store = new InMemoryRuntimeStore(); var sessions = new InMemorySessionStore(); var sessionId = Guid.NewGuid();
+        await sessions.AddAsync(new(sessionId, ActivityType.General, "Lab", SessionStatus.Active, null, null, at, at, []));
+        var training = new TrainingService(store, sessions, clock); var q = LabAttemptPayloadTests.Q;
+        async Task<TrainingAttempt> LabAttempt()
+        {
+            var a = await training.SubmitAsync(new(Guid.NewGuid(), sessionId, q.Id, q.Version, TrainingMode.RapidDrill, "workers: 100"), default);
+            await store.UpdateAsync(s => { s.TrainingAttempts[a.Id] = s.TrainingAttempts[a.Id] with { Lab = Secret }; return 0; });
+            return await store.ReadAsync(s => s.TrainingAttempts[a.Id]);
+        }
+        var deleted = await LabAttempt(); var kept = await LabAttempt(); var aged = await LabAttempt();
+
+        Assert.True(await ((IRuntimeStore)store).DeleteTrainingAttemptAsync(deleted.Id, deleted.Revision, clock));
+        Assert.False(await ((IRuntimeStore)store).DeleteTrainingAttemptAsync(deleted.Id, deleted.Revision, clock));                // repeated: idempotent
+        var tombstone = await store.ReadAsync(s => s.TrainingAttempts[deleted.Id]);
+        Assert.Null(tombstone.Lab); Assert.NotNull(tombstone.DeletedAt);
+
+        var later = at.AddDays(2);
+        await store.UpdateAsync(s =>
+        {
+            s.TrainingAttempts[kept.Id] = s.TrainingAttempts[kept.Id] with { Answers = [s.TrainingAttempts[kept.Id].Answers[0] with { At = later }] };
+            var policy = new RetentionPolicy(AnswerDays: 1); var selection = PrivacyData.Select(s, [], [], policy, later);
+            Assert.Contains(aged.Id, selection.Training); Assert.DoesNotContain(kept.Id, selection.Training);
+            PrivacyData.RetainRuntime(s, policy, later, selection); return 0;
+        });
+        Assert.Null(await store.ReadAsync(s => s.TrainingAttempts[aged.Id].Lab));
+        Assert.Equal(Sentinel, await store.ReadAsync(s => s.TrainingAttempts[kept.Id].Lab!.Prediction));        // a live lab attempt keeps it
+        Assert.DoesNotContain(Sentinel, await store.ReadAsync(s => JsonSerializer.Serialize(s.TrainingAttempts.Values.Where(a => a.DeletedAt is not null))));
+    }
+}
+
+public sealed partial class PostgresSessionTests
+{
+    [PostgresFact]
+    public async Task A_deleted_lab_attempt_keeps_no_payload_in_its_stored_row()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        Guid id;
+        using (var host = new PostgresApiFactory(database.ConnectionString))
+        {
+            using var client = host.AuthorisedClient(); var session = await CreateSession(client); var q = LabAttemptPayloadTests.Q;
+            var attempt = await LifeScenarioTests.Post<TrainingAttempt>(client, "/api/training/attempts",
+                new SubmitTrainingAnswerRequest(Guid.NewGuid(), session.Id, q.Id, q.Version, TrainingMode.RapidDrill, "workers: 100"));
+            id = attempt.Id;
+            await host.Services.GetRequiredService<IRuntimeStore>().UpdateAsync(s => s.TrainingAttempts[id] = s.TrainingAttempts[id] with { Lab = LabAttemptPurgeTests.Secret });
+            using var deleted = await client.DeleteAsync($"/api/training/attempts/{id}?expectedRevision={attempt.Revision}");
+            deleted.EnsureSuccessStatusCode();
+        }
+        using (var restarted = new PostgresApiFactory(database.ConnectionString))
+            Assert.Null(await restarted.Services.GetRequiredService<IRuntimeStore>().ReadAsync(s => s.TrainingAttempts[id].Lab));
+        await using var db = SchemaContext(database.ConnectionString);
+        Assert.DoesNotContain(await db.RuntimeTrainingRows.AsNoTracking().Select(r => r.Json).ToListAsync(), json => json.Contains(LabAttemptPurgeTests.Sentinel));
     }
 }
