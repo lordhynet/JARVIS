@@ -10,7 +10,13 @@ public sealed record InterviewRecord(string OwnerScope, Guid Id, Guid RequestId,
 // (a reorder moves Position alone). The answer is a captured canonical voice turn (AnswerTurnId) or typed text, never both.
 public sealed record InterviewQuestion(string OwnerScope, Guid RecordId, Guid Id, int Version, int Position, string Text,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? AnswerTurnId, [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? AnswerText, [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<Guid>? StoryIds, [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Weak, bool Drill,
-    DateTimeOffset UpdatedAt, [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? DeletedAt = null);
+    DateTimeOffset UpdatedAt, [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? DeletedAt = null,
+    // ADR 0056 §3: owner-confirmed links to stories and CV claims, each bound to the story version it was confirmed against. Additive:
+    // omitted when null, so earlier questions keep their exact shape. A link isn't content, so it never changes the question version.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<InterviewLink>? Links = null);
+
+/// <summary>A confirmed link: a story, or one CV claim in it (by its hash), at the story version the owner confirmed.</summary>
+public sealed record InterviewLink(string Kind, Guid StoryId, int StoryVersion, [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ClaimHash = null);
 
 public static class InterviewLimits
 {
@@ -37,7 +43,8 @@ public sealed record InterviewComparisonView(Guid RecordId, int RecordRevision, 
 public sealed record InterviewQuestionComparison(Guid QuestionId, int Version, string AnswerSource, string? Weak,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] CoachingAnalysis? TextHeuristics,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] InterviewPreMark? PreMark,
-    IReadOnlyList<InterviewLinkSuggestion> Suggestions, string Label);
+    IReadOnlyList<InterviewLinkSuggestion> Suggestions, string Label,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<InterviewLinkView>? Links = null);
 /// <summary>An observation, not a judgement: the reasons the answer may be weak. The owner confirms or clears it.</summary>
 public sealed record InterviewPreMark(bool SuggestWeak, IReadOnlyList<string> Reasons, string Version);
 /// <summary>A suggested story or CV claim, by the words it shares with the question and answer. Shown only; never linked on its own.</summary>
@@ -45,3 +52,8 @@ public sealed record InterviewLinkSuggestion(string Kind, Guid StoryId, int Stor
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ClaimHash,
     IReadOnlyList<string> SharedWords);
 public sealed record MarkInterviewQuestionRequest(int ExpectedRecordRevision, string? Weak);
+/// <summary>The owner's chosen links (replacing the current ones); Core binds each to the story's current version.</summary>
+public sealed record LinkInterviewQuestionRequest(int ExpectedRecordRevision, IReadOnlyList<InterviewLinkChoice> Links);
+public sealed record InterviewLinkChoice(string Kind, Guid StoryId, string? ClaimHash = null);
+/// <summary>A link as shown: current while the story is at the linked version (and still holds the claim), stale otherwise.</summary>
+public sealed record InterviewLinkView(InterviewLink Link, bool Current);

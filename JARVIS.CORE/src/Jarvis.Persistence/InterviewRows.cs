@@ -47,16 +47,19 @@ public sealed class InterviewQuestionRow
     public Guid? AnswerTurnId { get; set; }
     public string? AnswerText { get; set; }
     public string? StoryIdsJson { get; set; }
+    public string? LinksJson { get; set; }
     public string? Weak { get; set; }
     public bool Drill { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
     public DateTimeOffset? DeletedAt { get; set; }
     public InterviewQuestion Contract() => new(OwnerScope, RecordId, Id, Version, Position, Text, AnswerTurnId, AnswerText,
-        StoryIdsJson is null ? null : JsonSerializer.Deserialize<Guid[]>(StoryIdsJson), Weak, Drill, UpdatedAt, DeletedAt);
+        StoryIdsJson is null ? null : JsonSerializer.Deserialize<Guid[]>(StoryIdsJson), Weak, Drill, UpdatedAt, DeletedAt,
+        LinksJson is null ? null : JsonSerializer.Deserialize<InterviewLink[]>(LinksJson));
     public void Apply(InterviewQuestion q)
     {
         OwnerScope = q.OwnerScope; Id = q.Id; RecordId = q.RecordId; Version = q.Version; Position = q.Position; Text = q.Text; AnswerTurnId = q.AnswerTurnId;
-        AnswerText = q.AnswerText; StoryIdsJson = q.StoryIds is null ? null : JsonSerializer.Serialize(q.StoryIds); Weak = q.Weak; Drill = q.Drill;
+        AnswerText = q.AnswerText; StoryIdsJson = q.StoryIds is null ? null : JsonSerializer.Serialize(q.StoryIds); LinksJson = q.Links is null ? null : JsonSerializer.Serialize(q.Links);
+        Weak = q.Weak; Drill = q.Drill;
         UpdatedAt = q.UpdatedAt; DeletedAt = q.DeletedAt;
     }
     public static void Configure(ModelBuilder model) => model.Entity<InterviewQuestionRow>(b =>
@@ -64,7 +67,8 @@ public sealed class InterviewQuestionRow
         b.ToTable("InterviewQuestions"); b.HasKey(x => new { x.OwnerScope, x.Id });
         b.Property(x => x.OwnerScope).HasMaxLength(80); b.Property(x => x.Id).ValueGeneratedNever();
         b.Property(x => x.Text).HasMaxLength(InterviewLimits.QuestionText); b.Property(x => x.AnswerText).HasMaxLength(InterviewLimits.AnswerText);
-        b.Property(x => x.StoryIdsJson).HasMaxLength(InterviewLimits.Stories * 40 + 2); b.Property(x => x.Weak).HasMaxLength(20);
+        b.Property(x => x.StoryIdsJson).HasMaxLength(InterviewLimits.Stories * 40 + 2);
+        b.Property(x => x.LinksJson).HasMaxLength(InterviewLimits.Stories * 200 + 2); b.Property(x => x.Weak).HasMaxLength(20);
         b.HasIndex(x => new { x.OwnerScope, x.RecordId });
     });
 }

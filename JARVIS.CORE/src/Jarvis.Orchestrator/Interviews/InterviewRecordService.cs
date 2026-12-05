@@ -108,6 +108,31 @@ public sealed class InterviewRecordService(ICoreTransaction transaction, TimePro
             return new InterviewRecordView(revised, (await w.ListInterviewQuestionsAsync(Owner, recordId)).Where(q => q.DeletedAt is null).ToArray());
         }, ct);
 
+    /// <summary>
+    /// ADR 0056 §3: the owner confirms which stories and CV claims a question draws on, replacing its links, at the expected record revision.
+    /// Each link is bound to the story's current version; a claim must be in the story now. A link isn't content (the version stays).
+    /// </summary>
+    public Task<InterviewRecordView> LinkQuestionAsync(Guid recordId, Guid questionId, LinkInterviewQuestionRequest request, CancellationToken ct) =>
+        transaction.ExecuteAsync(async w =>
+        {
+            var record = Current(await w.ReadInterviewRecordAsync(Owner, recordId), request.ExpectedRecordRevision);
+            var question = (await w.ListInterviewQuestionsAsync(Owner, recordId)).SingleOrDefault(q => q.Id == questionId);
+            Guard.Require(question is not null, 404, "There's no question with that id.");
+            Guard.Require(request.Links is not null && request.Links.All(l => l is not null), 400, "Give the links (an empty list clears them).");
+            var links = request.Links!.Select(choice =>
+            {
+                Guard.Require(w.Runtime.Stories.TryGetValue(choice.StoryId, out var story), 404, "There's no story with that id.");
+                Guard.Require(choice.Kind != InterviewRecords.LinkClaim || choice.ClaimHash is { } hash && Coaching.CvClaims.Hashes(story!).Contains(hash), 409,
+                    "That claim is no longer in the story.");
+                return new InterviewLink(choice.Kind, story!.Id, story.Version, choice.ClaimHash);
+            }).ToArray();
+            var now = clock.GetUtcNow();
+            await w.SaveInterviewQuestionAsync(InterviewRecords.Revise(question!, question! with { Links = links.Length == 0 ? null : links }, now));
+            var revised = record with { UpdatedAt = now, Revision = record.Revision + 1 };
+            await w.SaveInterviewRecordAsync(revised);
+            return new InterviewRecordView(revised, (await w.ListInterviewQuestionsAsync(Owner, recordId)).Where(q => q.DeletedAt is null).ToArray());
+        }, ct);
+
     private static InterviewRecord Live(InterviewRecord? record)
     {
         Guard.Require(record is { DeletedAt: null }, 404, "There's no interview with that id.");

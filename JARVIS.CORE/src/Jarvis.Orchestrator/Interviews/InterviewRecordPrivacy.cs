@@ -53,5 +53,5 @@ public sealed class InterviewRecordPrivacy(ICoreTransaction transaction, TimePro
     }, ct);
 
     private static InterviewQuestion Redacted(InterviewQuestion q, DateTimeOffset at) =>
-        q with { Text = "", AnswerTurnId = null, AnswerText = null, StoryIds = null, Weak = null, Drill = false, DeletedAt = at, UpdatedAt = at };
+        q with { Text = "", AnswerTurnId = null, AnswerText = null, StoryIds = null, Links = null, Weak = null, Drill = false, DeletedAt = at, UpdatedAt = at };
 }

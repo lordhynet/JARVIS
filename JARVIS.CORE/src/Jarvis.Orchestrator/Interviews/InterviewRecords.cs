@@ -27,7 +27,16 @@ public static class InterviewRecords
         Guard.Require(question.AnswerText is null || question.AnswerText.Length <= InterviewLimits.AnswerText, 400, $"A typed answer is at most {InterviewLimits.AnswerText:N0} characters.");
         Guard.Require((question.StoryIds?.Count ?? 0) <= InterviewLimits.Stories, 400, $"A question links at most {InterviewLimits.Stories} stories.");
         Guard.Require(question.Weak is null || InterviewLimits.WeakMarks.Contains(question.Weak), 400, "A weak mark is weak or generic.");
+        if (question.Links is { } links)
+        {
+            Guard.Require(links.Count <= InterviewLimits.Stories && links.All(l => l is not null && l.StoryId != Guid.Empty && l.StoryVersion >= 1 &&
+                (l.Kind == LinkStory && l.ClaimHash is null || l.Kind == LinkClaim && l.ClaimHash is { Length: 64 })), 400,
+                $"A question links at most {InterviewLimits.Stories} stories or claims, each a story or one claim in a story.");
+            Guard.Require(links.Select(l => (l.Kind, l.StoryId, l.ClaimHash)).Distinct().Count() == links.Count, 400, "Each story or claim is linked once.");
+        }
     }
+
+    public const string LinkStory = "story", LinkClaim = "cv-claim";
 
     /// <summary>
     /// The question after an edit: a text or answer change advances the version; position, links, marks and the drill decision don't.
