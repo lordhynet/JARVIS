@@ -24,15 +24,22 @@ public sealed class TrainingService(IRuntimeStore store, ISessionReader sessions
         Guard.Require(question.Version == request.QuestionVersion, 409, "Question version changed. Reload the question.");
         var text = request.Skipped ? "" : Guard.Text(request.Text, "Answer", 20000);
         Guard.Require(!request.Skipped || string.IsNullOrWhiteSpace(request.Text), 400, "A skipped attempt cannot include an answer.");
-        return new(request, question, text, SubmitFingerprint(request.SessionId, question.Id, question.Version, request.Mode, text, request.Skipped, request.DrillId, request.StepIndex));
+        Guard.Require(request.Confidence is null or (>= 1 and <= 5), 400, "Confidence is from 1 to 5.");
+        return new(request, question, text, SubmitFingerprint(request.SessionId, question.Id, question.Version, request.Mode, text, request.Skipped, request.DrillId, request.StepIndex,
+            request.Confidence));
     }
 
     // The fingerprint stored on a "submit" receipt. The property names and their order are part of stored data: receipts written
     // by earlier builds must keep matching, so this shape must never change.
+    // A confidence, when given, wraps the unchanged shape, so receipts without one keep their exact fingerprint.
     public static string SubmitFingerprint(Guid sessionId, Guid questionId, int questionVersion, TrainingMode mode, string text, bool skipped,
-        Guid? drillId, int? stepIndex) => drillId.HasValue
-        ? Hash(new { SessionId = sessionId, Id = questionId, Version = questionVersion, Mode = mode, text, Skipped = skipped, DrillId = drillId, StepIndex = stepIndex })
-        : Hash(new { SessionId = sessionId, Id = questionId, Version = questionVersion, Mode = mode, text, Skipped = skipped });
+        Guid? drillId, int? stepIndex, int? confidence = null)
+    {
+        var shape = drillId.HasValue
+            ? Hash(new { SessionId = sessionId, Id = questionId, Version = questionVersion, Mode = mode, text, Skipped = skipped, DrillId = drillId, StepIndex = stepIndex })
+            : Hash(new { SessionId = sessionId, Id = questionId, Version = questionVersion, Mode = mode, text, Skipped = skipped });
+        return confidence is null ? shape : Hash(new { Shape = shape, Confidence = confidence });
+    }
 
     public async Task<TrainingAttempt> SubmitAsync(SubmitTrainingAnswerRequest request, CancellationToken ct)
     {
@@ -80,7 +87,7 @@ public sealed class TrainingService(IRuntimeStore store, ISessionReader sessions
         var attempt = new TrainingAttempt(request.RequestId, request.SessionId, question.Id, question.Version, request.Mode,
             sequence, 1, request.Skipped, now, request.Skipped ? [] : [new(1, text, "text_only", now)], [], DrillId: request.DrillId, StepIndex: request.StepIndex,
             // ADR 0052: an answer to a step revealed first is saved assisted.
-            Assisted: drill?.Exam?.AssistedSteps?.Contains(request.StepIndex!.Value) == true ? true : null);
+            Assisted: drill?.Exam?.AssistedSteps?.Contains(request.StepIndex!.Value) == true ? true : null, Confidence: request.Confidence);
         state.TrainingAttempts.Add(attempt.Id, attempt);
         state.TrainingOperations.Add(request.RequestId, new("submit", attempt.Id, fingerprint));
         // ADR 0052: saving (or skipping) an exam step closes it, so its reference can be shown.
@@ -114,6 +121,8 @@ public sealed class TrainingService(IRuntimeStore store, ISessionReader sessions
             var attempt = Current(state, id, request.ExpectedRevision);
             // PF-04: a practice turn is never assessed. Checked first, so the refusal names the real reason.
             Guard.Require(attempt.Practice is null, 409, PracticeTurns.NotAssessed, PracticeTurns.Code);
+            // ADR 0055 (plan D55-I2): the lab criteria are the grade; no self or AI assessment, before any write or card rebuild.
+            Guard.Require(TrainingProjection.InterviewEvidence(attempt), 409, TrainingCorrection.LabNotAssessed, TrainingCorrection.LabCode);
             Guard.Require(!attempt.Skipped && request.TextRevision == attempt.TextRevision, 409, "Only the current non-skipped answer can be assessed.");
             Guard.Require(attempt.Assessments.Count < 5, 409, "Assessment history is full. Start a fresh practice attempt.");
             foreach (var score in scores)

@@ -86,9 +86,23 @@ public static class TrainingProjection
         return current;
     }
 
+    // Summaries carry Core's provenance label from the same classifier the dashboard counts use.
+    public static TrainingAttemptSummary Summary(RuntimeState state, TrainingAttempt attempt) =>
+        Summary(attempt) with { Provenance = Provenance(state, attempt) is var p && p == OrdinaryProvenance ? null : p };
     public static TrainingAttemptSummary Summary(TrainingAttempt attempt) => new(attempt.Id, attempt.SessionId,
         attempt.QuestionId, attempt.Revision, attempt.Skipped, attempt.SubmittedAt,
-        attempt.CanonicalAssessment?.ContentScore, attempt.CanonicalAssessment?.Source ?? "unassessed", Origin(attempt));
+        attempt.CanonicalAssessment?.ContentScore, attempt.CanonicalAssessment?.Source ?? "unassessed", Origin(attempt), attempt.Confidence);
+
+    // ADR 0055 (plan D55-I1): lab attempts are diagnostic Lab activity, not interview evidence. Every interview-facing attempt reader
+    // uses this one rule; lab attempts appear only in the Lab views over the same canonical attempts.
+    public static bool InterviewEvidence(TrainingAttempt attempt) => attempt.Lab is null && !Jarvis.Orchestrator.Lab.LabExercises.Contains(attempt.QuestionId);
+
+    // ADR 0052 §3: assisted wins; an unassisted answer to an exam drill is exam; everything else, legacy included, is ordinary.
+    public const string ExamProvenance = "exam", AssistedProvenance = "assisted", OrdinaryProvenance = "ordinary";
+    public static string Provenance(RuntimeState state, TrainingAttempt attempt) =>
+        attempt.Assisted == true ? AssistedProvenance
+        : attempt.DrillId is { } drill && state.TrainingDrills.TryGetValue(drill, out var d) && d.Exam is not null ? ExamProvenance
+        : OrdinaryProvenance;
     // Trusted origin: only the authored submit path (QuestionBank-enforced) and the generated-practice path write attempts, so
     // a question outside the authored bank is AI-generated and its reference unverified. Null means authored.
     public const string GeneratedOrigin = "ai-generated-unverified";

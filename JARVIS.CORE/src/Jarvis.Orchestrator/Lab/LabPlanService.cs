@@ -7,6 +7,11 @@ namespace Jarvis.Orchestrator.Lab;
 /// <summary>A replan request: the revision the owner is looking at, topics pinned to the top in order, and topics skipped.</summary>
 public sealed record LabPlanRequest(Guid RequestId, int BaseRevision, IReadOnlyList<LearningDomain>? Pins = null, IReadOnlyList<LearningDomain>? Skips = null);
 
+/// <summary>A diagnostic request: check up to 8 Lab cards of one topic.</summary>
+public sealed record LabDiagnosticRequest(Guid RequestId, LearningDomain Topic);
+/// <summary>The cards chosen for a diagnostic (still present ones, in the chosen order); the owner rates each through the normal review.</summary>
+public sealed record LabDiagnosticView(Guid RequestId, LearningDomain Topic, IReadOnlyList<LearningItem> Cards);
+
 /// <summary>The current plan: the latest saved revision (null before the first), recent history, and the order and evidence as of now.</summary>
 public sealed record LabPlanView(LabPlanRevisionRecord? Latest, IReadOnlyList<LabPlanRevisionRecord> History, IReadOnlyList<LearningDomain> Order,
     IReadOnlyList<LabTopicEvidence> Evidence, bool Saved);
@@ -57,6 +62,32 @@ public sealed class LabPlanService(ICoreTransaction transaction, TimeProvider cl
                 LabRecall.Order(evidence, pins, skips), pins, skips, JsonSerializer.Serialize(evidence));
             await w.AddLabPlanRevisionAsync(revision);
             return revision;
+        }, ct);
+    }
+
+    /// <summary>
+    /// ADR 0053 §3: up to 8 Lab cards of a topic, never-reviewed first, then the least recently reviewed (then by id). The choice is saved
+    /// against the request id, so a replay returns the same cards (any since removed are left out) and the same id for another topic is a
+    /// 409. Nothing is reviewed or rescheduled here: the owner rates each card through the normal review.
+    /// </summary>
+    public Task<LabDiagnosticView> DiagnosticAsync(LabDiagnosticRequest request, CancellationToken ct = default)
+    {
+        Guard.Require(request.RequestId != Guid.Empty && Enum.IsDefined(request.Topic), 400, "A request ID and a known topic are required.");
+        return transaction.ExecuteAsync(async w =>
+        {
+            var state = w.Runtime;
+            if (await w.ReadLabDiagnosticAsync(OwnerScope, request.RequestId) is { } earlier)
+            {
+                Guard.Require(earlier.Topic == request.Topic, 409, "That diagnostic request was already used for another topic.");
+                return new LabDiagnosticView(request.RequestId, earlier.Topic,
+                    earlier.CardIds.Select(id => state.Learning.GetValueOrDefault(id)).OfType<LearningItem>().Where(c => c.LabProvenance is not null).ToArray());
+            }
+            var lastReview = state.Reviews.Values.GroupBy(r => r.Event.LearningItemId).ToDictionary(g => g.Key, g => g.Max(r => r.Event.ReviewedAt));
+            var chosen = state.Learning.Values.Where(c => c.LabProvenance is not null && c.Domain == request.Topic)
+                .OrderBy(c => lastReview.ContainsKey(c.Id)).ThenBy(c => lastReview.GetValueOrDefault(c.Id)).ThenBy(c => c.Id)
+                .Take(LabDiagnosticLimits.Cards).ToArray();
+            await w.AddLabDiagnosticAsync(new(OwnerScope, request.RequestId, request.Topic, chosen.Select(c => c.Id).ToArray(), clock.GetUtcNow()));
+            return new LabDiagnosticView(request.RequestId, request.Topic, chosen);
         }, ct);
     }
 

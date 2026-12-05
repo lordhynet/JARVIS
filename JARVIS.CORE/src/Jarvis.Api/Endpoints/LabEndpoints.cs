@@ -29,6 +29,14 @@ public static class LabEndpoints
         var group = app.MapGroup(Prefix).WithTags("Engineering Lab").RequireAuthorization(CorePolicies.LabDevice);
         group.MapGet("/access", (HttpContext context) =>
             new LabAccessView(true, context.User.HasClaim("jarvis_actor", "owner") ? "owner" : "device"));
+        // ADR 0055 §3a and §4: free calculators and the exercise catalogue, for the owner and a granted Lab device. Calculators return
+        // the full result and store nothing; exercises show the task and fixed inputs, never a solution. No AI call.
+        group.MapPost("/labs/capacity", (CapacityInput input) => CapacityLab.Estimate(input));
+        group.MapPost("/labs/algorithm", (LabAlgorithmRequest request) => LabCalculators.Algorithm(request));
+        group.MapPost("/labs/data-model", (DataModel model) => DataModelLab.Check(model));
+        group.MapGet("/labs/exercises", () => LabExercises.All.Select(LabCalculators.View).ToArray());
+        group.MapGet("/labs/exercises/{key}", (string key) =>
+            LabExercises.All.SingleOrDefault(x => x.Key == key) is { } e ? LabCalculators.View(e) : throw new DomainException(404, "There's no exercise with that key."));
         group.MapGet("/notebooks", (HttpContext context, LabNotebookService notebooks, CancellationToken ct) =>
             notebooks.ListAsync(Actor(context), ct));
         group.MapGet("/notebooks/{id:guid}", (Guid id, HttpContext context, LabNotebookService notebooks, CancellationToken ct) =>
@@ -148,6 +156,12 @@ public static class LabEndpoints
         recall.MapGet("", (int? minutes, LabPlanService plans, CancellationToken ct) => plans.QueueAsync(minutes ?? 30, ct));
         // ADR 0053 §3: the saved plan and its history, and replanning (one atomic revision per request).
         recall.MapGet("/plan", (LabPlanService plans, CancellationToken ct) => plans.ReadAsync(ct));
+        // ADR 0053 §3: a diagnostic records its chosen cards, so it is a Lab change with the data epoch too.
+        recall.MapPost("/diagnostic", (LabDiagnosticRequest request, HttpContext context, LabPlanService plans, CancellationToken ct) =>
+        {
+            RequireEpoch(context);
+            return plans.DiagnosticAsync(request, ct);
+        });
         // E205-1: a replan is a Lab change, so it carries the data epoch the client saw, like every other Lab mutation.
         recall.MapPost("/plan", (LabPlanRequest request, HttpContext context, LabPlanService plans, CancellationToken ct) =>
         {
