@@ -1,0 +1,133 @@
+// Engineering Lab calculators (ADR 0055 §5). The capacity page: sliders for the owner's assumptions, each with an exact number beside
+// it, and Core's full estimate with every formula written out. Core computes, validates and stores nothing; this panel only sends the
+// inputs and shows what Core returns, through textContent only. The newest request wins, so a slow older answer never replaces it.
+const ALGORITHMS = ['insertion-sort', 'merge-sort', 'quick-sort', 'binary-search', 'bfs', 'dfs'];
+const CAPACITY = [
+  { key: 'peakRequestsPerSecond', label: 'Peak requests per second', min: 1, max: 100000, step: 1, value: 1200 },
+  { key: 'meanPayloadBytes', label: 'Mean payload bytes', min: 1, max: 1000000, step: 1, value: 2000 },
+  { key: 'writeFraction', label: 'Write fraction', min: 0, max: 1, step: 0.05, value: 0.5 },
+  { key: 'retentionDays', label: 'Retention days', min: 0, max: 3650, step: 1, value: 7 },
+  { key: 'perWorkerRequestsPerSecond', label: 'Requests per second per worker', min: 1, max: 100000, step: 1, value: 200 },
+  { key: 'headroomPercent', label: 'Headroom percent', min: 0, max: 200, step: 5, value: 25 },
+  { key: 'replicationFactor', label: 'Replication factor', min: 1, max: 10, step: 1, value: 2 },
+];
+
+export function initLabs({ api, node, button, notice }) {
+  const tab = node('button', 'Lab calculators'); tab.dataset.tab = 'labs'; document.querySelector('nav').append(tab);
+  const panel = document.createElement('section'); panel.dataset.panel = 'labs'; panel.hidden = true; document.getElementById('workspace').append(panel);
+  const card = node('div', '', 'card'); panel.append(card);
+  card.append(node('h2', 'Capacity'));
+  card.append(node('p', 'Move the sliders or type an exact value. Every figure shows its formula. Nothing is saved, and no AI is used.'));
+  const inputs = node('div', '', 'stack');
+  const result = node('div', '', 'stack'); result.dataset.capacityResult = '';
+  const fields = {}, sliders = {};
+  for (const spec of CAPACITY) {
+    const row = node('div', '', 'list-item');
+    const slider = document.createElement('input'); slider.type = 'range'; slider.setAttribute('aria-label', `${spec.label} slider`);
+    const exact = document.createElement('input'); exact.type = 'number'; exact.setAttribute('aria-label', spec.label);
+    for (const field of [slider, exact]) { field.min = String(spec.min); field.step = String(spec.step); field.value = String(spec.value); }
+    slider.max = String(spec.max);                                     // the slider covers the usual range; the number box takes any value Core accepts
+    slider.addEventListener('input', () => { exact.value = slider.value; schedule(); });
+    exact.addEventListener('input', () => { if (exact.value !== '') slider.value = exact.value; schedule(); });
+    row.append(node('strong', spec.label), slider, exact);
+    inputs.append(row); fields[spec.key] = exact; sliders[spec.key] = slider;
+  }
+  card.append(inputs, button('Estimate', () => estimate()), result);
+  let generation = 0, sequence = 0, timer = null;
+
+  // The algorithm step player (ADR 0055 §5): Core traces its own fixed implementation of the chosen algorithm on the owner's input;
+  // the player steps through that trace (step, back, play, reset) with the running counts. Nothing the owner types is executed here.
+  const algo = node('div', '', 'card'); panel.append(algo);
+  algo.append(node('h2', 'Algorithms'), node('p', 'Trace a sort, a binary search or a graph walk, then step through it. Nothing is saved.'));
+  const algorithm = document.createElement('select'); algorithm.setAttribute('aria-label', 'Algorithm');
+  for (const name of ALGORITHMS) { const option = document.createElement('option'); option.value = name; option.textContent = name; algorithm.append(option); }
+  const text = label => { const input = document.createElement('input'); input.type = 'text'; input.setAttribute('aria-label', label); return input; };
+  const values = text('Values'), target = text('Target'), nodes = text('Nodes'), edges = text('Edges'), start = text('Start node');
+  values.value = '3, 1, 2'; target.value = '9'; nodes.value = '4'; edges.value = '0-1, 1-2, 2-3'; start.value = '0';
+  const player = node('div', '', 'stack'); player.dataset.algorithmPlayer = '';
+  const showFields = () => {
+    const graph = algorithm.value === 'bfs' || algorithm.value === 'dfs';
+    values.hidden = graph; target.hidden = algorithm.value !== 'binary-search'; nodes.hidden = edges.hidden = start.hidden = !graph;
+  };
+  algorithm.addEventListener('change', showFields); showFields();
+  algo.append(algorithm, values, target, nodes, edges, start, button('Trace', () => trace()), player);
+  let steps = [], position = 0, playing = null, traced = null;
+
+  function numbers(input, label) {
+    const parts = input.value.split(',').map(x => x.trim()).filter(x => x !== '');
+    if (!parts.every(x => /^-?\d+$/.test(x))) throw Error(`${label}: use whole numbers separated by commas.`);
+    return parts.map(Number);
+  }
+  function whole(input, label) { if (!/^-?\d+$/.test(input.value.trim())) throw Error(`${label}: use a whole number.`); return Number(input.value.trim()); }
+
+  async function trace() {
+    const token = generation; stop();
+    try {
+      const graph = algorithm.value === 'bfs' || algorithm.value === 'dfs';
+      const body = graph
+        ? { algorithm: algorithm.value, nodes: whole(nodes, 'Nodes'), start: whole(start, 'Start node'), edges: edges.value.split(',').map(x => x.trim()).filter(x => x !== '').map(pair => {
+            const m = /^(\d+)\s*-\s*(\d+)$/.exec(pair); if (!m) throw Error('Edges: write each as from-to, for example 0-1.'); return { from: Number(m[1]), to: Number(m[2]) }; }) }
+        : { algorithm: algorithm.value, values: numbers(values, 'Values'), ...(algorithm.value === 'binary-search' ? { target: whole(target, 'Target') } : {}) };
+      const view = await api('/lab/v1/labs/algorithm', body, 'POST');
+      if (token !== generation) return;
+      traced = view; steps = view.steps; position = 0; render();
+    } catch (error) { if (token === generation) { traced = null; steps = []; player.replaceChildren(); notice(error.message, true); } }
+  }
+
+  function render() {
+    if (!traced) { player.replaceChildren(); return; }
+    const step = steps[position];
+    const list = items => `[${items.join(', ')}]`;
+    const current = node('div', '', 'list-item'); current.dataset.step = String(position);
+    current.append(node('strong', `Step ${position + 1} of ${steps.length}: ${step.operation}`),
+      node('p', `Involved: ${list(step.involved)}`), node('p', `State: ${list(step.state)}`),
+      node('p', `Comparisons ${step.comparisons} · swaps ${step.swaps}`));
+    if (step.note) current.append(node('p', step.note));
+    const controls = node('div', '', 'actions');
+    const back = button('Back', () => { stop(); if (position > 0) { position--; render(); } });
+    const forward = button('Step', () => { stop(); if (position < steps.length - 1) { position++; render(); } });
+    const play = button(playing ? 'Pause' : 'Play', () => playing ? stop(true) : run());
+    const reset = button('Reset', () => { stop(); position = 0; render(); });
+    back.disabled = position === 0; forward.disabled = position === steps.length - 1;
+    controls.append(back, forward, play, reset);
+    player.replaceChildren(node('h3', `${traced.algorithm} on ${list(traced.input)}`), current, controls,
+      node('p', `Result ${list(traced.result)} · ${traced.comparisons} comparisons · ${traced.swaps} swaps · ${traced.version}`));
+  }
+  function run() {
+    if (position >= steps.length - 1) position = 0;
+    playing = setInterval(() => { if (position < steps.length - 1) { position++; render(); } else stop(true); }, 600); render();
+  }
+  function stop(redraw = false) { if (playing) { clearInterval(playing); playing = null; if (redraw) render(); } }
+
+  function schedule() { clearTimeout(timer); timer = setTimeout(() => estimate(), 250); }
+
+  async function estimate() {
+    clearTimeout(timer);
+    const token = generation, mine = ++sequence;
+    const body = Object.fromEntries(CAPACITY.map(spec => [spec.key, Number(fields[spec.key].value)]));
+    try {
+      const view = await api('/lab/v1/labs/capacity', body, 'POST');
+      if (token !== generation || mine !== sequence) return;
+      result.replaceChildren(node('h3', 'Estimate'));
+      for (const figure of view.figures) {
+        const row = node('div', '', 'list-item'); row.dataset.figure = figure.name;
+        row.append(node('strong', `${figure.name}: ${format(figure.value)} ${figure.unit}`), node('p', figure.formula),
+          node('p', figure.grading === 'Exact' ? 'Graded exactly' : 'Graded within 5 per cent'));
+        result.append(row);
+      }
+      result.append(node('p', view.caveat), node('p', `Calculator ${view.version}`));
+    } catch (error) {
+      if (token === generation && mine === sequence) { result.replaceChildren(); notice(error.message, true); }
+    }
+  }
+
+  const format = value => Number.isInteger(value) ? value.toLocaleString('en-GB') : value.toLocaleString('en-GB', { maximumFractionDigits: 2 });
+
+  return {
+    async load() { await estimate(); },
+    clear() {
+      generation++; clearTimeout(timer); result.replaceChildren(); stop(); traced = null; steps = []; position = 0; player.replaceChildren();
+      for (const spec of CAPACITY) { fields[spec.key].value = String(spec.value); sliders[spec.key].value = String(spec.value); }
+    },
+  };
+}
