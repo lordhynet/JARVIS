@@ -60,6 +60,9 @@ public static class LabExercises
     ];
 
     public static LabExercise? Find(Guid id, int version) => All.SingleOrDefault(x => x.Id == id && x.Version == version);
+    private static readonly IReadOnlySet<Guid> Ids = All.Select(x => x.Id).ToHashSet();
+    /// <summary>Whether a question id is a lab exercise (any version).</summary>
+    public static bool Contains(Guid questionId) => Ids.Contains(questionId);
 
     /// <summary>
     /// Grades a prediction against the exercise's pinned calculator. A calculator version that is no longer present is reported

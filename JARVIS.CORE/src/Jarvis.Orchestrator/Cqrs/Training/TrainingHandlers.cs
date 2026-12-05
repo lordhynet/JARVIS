@@ -31,7 +31,7 @@ public sealed class TrainingQueryHandlers(IRuntimeReader reader, TimeProvider cl
     // ADR 0052 §3: per card, the live assisted attempts the card leaves out (the same rule the fold uses). Cards without any are omitted.
     public Task<IReadOnlyList<CardAssistance>> HandleAsync(ListCardAssistance q, CancellationToken ct = default) =>
         reader.ReadAsync<IReadOnlyList<CardAssistance>>(s => s.TrainingAttempts.Values
-            .Where(a => a.DeletedAt is null && a.Practice is null && a.Assisted == true && s.Learning.ContainsKey(a.QuestionId))
+            .Where(a => a.DeletedAt is null && a.Practice is null && a.Assisted == true && TrainingProjection.InterviewEvidence(a) && s.Learning.ContainsKey(a.QuestionId))
             .GroupBy(a => a.QuestionId).Select(g => new CardAssistance(g.Key, g.Count())).OrderBy(x => x.QuestionId).ToList(), ct);
     public Task<IReadOnlyList<LearningItem>> HandleAsync(ListTrainingCards q, CancellationToken ct = default) =>
         // Owner-wide: authored cards in bank order, then retained AI-generated cards from every conversation, each carrying its
@@ -50,7 +50,7 @@ public sealed class TrainingQueryHandlers(IRuntimeReader reader, TimeProvider cl
     }, ct);
     public Task<IReadOnlyList<TrainingAttemptSummary>> HandleAsync(ListTraining q, CancellationToken ct = default) =>
         reader.ReadAsync<IReadOnlyList<TrainingAttemptSummary>>(s => s.TrainingAttempts.Values
-            .Where(x => x.DeletedAt is null && x.Practice is null && x.SessionId == q.SessionId).OrderByDescending(x => x.Sequence)
+            .Where(x => x.DeletedAt is null && x.Practice is null && x.SessionId == q.SessionId && TrainingProjection.InterviewEvidence(x)).OrderByDescending(x => x.Sequence)
             .Take(50).Select(a => TrainingProjection.Summary(s, a)).ToList(), ct);
     private static TrainingProvenanceCounts? Provenance(RuntimeState state, IEnumerable<TrainingAttempt> attempts)
     {
@@ -65,7 +65,7 @@ public sealed class TrainingQueryHandlers(IRuntimeReader reader, TimeProvider cl
         return reader.ReadAsync(s =>
         {
             // PF-04: language practice turns are left out of every interview statistic.
-            var attempts = s.TrainingAttempts.Values.Where(x => x.DeletedAt is null && x.Practice is null).ToList();
+            var attempts = s.TrainingAttempts.Values.Where(x => x.DeletedAt is null && x.Practice is null && TrainingProjection.InterviewEvidence(x)).ToList();
             var ids = QuestionBank.All.Select(x => x.Id).ToHashSet();
             var cards = s.Learning.Values.Where(x => ids.Contains(x.Id) || x.GeneratedQuestionId == x.Id).ToList();
             // A domain mean that includes AI-generated questions says so in its source label.

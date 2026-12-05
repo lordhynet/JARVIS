@@ -17,8 +17,10 @@ public sealed record UpdateStoryRequest(int ExpectedVersion, StoryContent Conten
 // ADR 0057 §1a: the owner's mark on one saved CV claim. The claim's identity is (StoryId, ClaimHash), the hash of its normalised text, so a
 // reorder keeps the mark and an edit is a new claim. StoryVersion is the story version the mark was made against; RequestId makes a mark
 // idempotent. Holds no claim text.
-public sealed record CvClaimStatus(Guid StoryId, string ClaimHash, string Mark, DateTimeOffset MarkedAt, int StoryVersion, Guid RequestId);
-public sealed record MarkCvClaimRequest(Guid RequestId, int ExpectedStoryVersion, string Mark);
+// Revision counts the marks made on this claim (1 for the first); E215-3: a mark request names the revision it expects, so an older request
+// can never overwrite a newer mark.
+public sealed record CvClaimStatus(Guid StoryId, string ClaimHash, string Mark, DateTimeOffset MarkedAt, int StoryVersion, Guid RequestId, int Revision = 1);
+public sealed record MarkCvClaimRequest(Guid RequestId, int ExpectedStoryVersion, string Mark, int ExpectedMarkRevision = 0);
 public sealed record CvClaimCardRequest(Guid RequestId, int ExpectedStoryVersion);
 // A saved claim as the owner sees it: its identity, its text, its current mark and its practice card, if any.
 public sealed record CvClaimView(string Hash, string Text, string? Mark, DateTimeOffset? MarkedAt, Guid? CardId);
