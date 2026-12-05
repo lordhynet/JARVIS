@@ -60,7 +60,8 @@ public static class PrivacyData
         state.AgentTriggers.Values.ToList(), state.UsageReconciliations.Values.ToList(), state.ImportedDocuments.Values.Where(x => x.DeletedAt is null).ToList(), state.SourceClaims.Values.ToList(), state.VoiceRecalls.Values.ToList(),
         state.GbpCommitments.Values.ToList(), state.BudgetApprovals.Values.ToList(), state.BudgetReceipts.Values.ToList(), state.VoiceCoachings.Values.ToList(), state.ProviderAttempts.Values.ToList(), domains ?? state.DomainRegistry.Export(),
         state.AgentToolGrants.Values.ToArray(), state.AgentToolInvocations.Values.ToArray(), state.AgentActions.Values.ToArray(), state.DeviceVoiceAuthorities, state.ContextMemories.Values.ToArray()) with {
-            CreationReceipts = state.CreationReceipts.Count == 0 ? null : state.CreationReceipts.Values.OrderBy(x => x.RequestId).Select(x => x.Export()).ToArray() };
+            CreationReceipts = state.CreationReceipts.Count == 0 ? null : state.CreationReceipts.Values.OrderBy(x => x.RequestId).Select(x => x.Export()).ToArray(),
+            CvClaimStatuses = state.CvClaimStatuses.Count == 0 ? null : state.CvClaimStatuses.Values.OrderBy(x => x.StoryId).ThenBy(x => x.ClaimHash, StringComparer.Ordinal).ToArray() };
     public static RuntimeState EmptyAfterErase(RuntimeState old) => new()
     {
         UsageReservations = old.UsageReservations, NextAudioFence = checked(old.NextAudioFence + 1), AgentControls = new(Paused: true, PaidAiPaused: true, AgentsPaused: true),

@@ -40,6 +40,7 @@ public sealed class StoryCommandHandlers(IRuntimeStore store, TimeProvider clock
             var story = Current(s, command.Id, command.Request.ExpectedVersion);
             var updated = story with { Content = content, Version = checked(story.Version + 1), UpdatedAt = clock.GetUtcNow() };
             s.Stories[story.Id] = updated;
+            Jarvis.Orchestrator.Coaching.CvClaims.Retire(s, story.Id);      // ADR 0057: marks of claims that changed or went are retired
             return updated;
         }, clock, ct);
     }
@@ -51,6 +52,7 @@ public sealed class StoryCommandHandlers(IRuntimeStore store, TimeProvider clock
             foreach (var attempt in s.CoachingAttempts.Values.Where(x => x.StoryId == command.Id && x.DeletedAt is null).ToList())
                 Jarvis.Orchestrator.Coaching.CoachingService.Purge(s, attempt, clock.GetUtcNow());
             s.Stories.Remove(command.Id);
+            Jarvis.Orchestrator.Coaching.CvClaims.Retire(s, command.Id);
             foreach (var claim in s.SourceClaims.Values.Where(x => x.StoryId == command.Id).ToList()) s.SourceClaims.Remove(claim.Id);
             Jarvis.Orchestrator.Workflows.AgentRuntime.InvalidateSource(s, "story", command.Id);
             return new CommandCompleted();
