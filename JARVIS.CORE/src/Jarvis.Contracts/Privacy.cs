@@ -41,6 +41,7 @@ public sealed record CoreDataExport(int SchemaVersion, DateTimeOffset ExportedAt
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ExportSensitivity = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ExportStorageAdvice = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<LearningCreationExport>? CreationReceipts = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<CvClaimStatus>? CvClaimStatuses = null,
     // Engineering Lab notebooks, including tombstones (content already purged). Receipts are content-free and not exported.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<LabNotebook>? LabNotebooks = null,
     // The Lab source registry (ADR 0045): sources, their terms checks and the content-free change history.
