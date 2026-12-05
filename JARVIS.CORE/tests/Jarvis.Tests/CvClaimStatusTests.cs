@@ -152,3 +152,98 @@ public sealed class CvClaimCardTests
         Assert.DoesNotContain(Kafka, System.Text.Json.JsonSerializer.Serialize(await services.GetRequiredService<IPrivacyStore>().ExportAsync(DateTimeOffset.UtcNow)));
     }
 }
+
+// E215-1: card requests are bound by the learning creation receipt: no changed-input reuse, and no recreation after retirement,
+// including across a story deleted and recreated with the same id. Memory and PostgreSQL.
+public sealed partial class PostgresSessionTests
+{
+    [PostgresFact]
+    public async Task Cv_claim_card_receipts_on_postgres()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        using var host = new PostgresApiFactory(database.ConnectionString);
+        await CvClaimReceiptTests.Exercise(host.Services);
+    }
+}
+
+public sealed class CvClaimReceiptTests
+{
+    private const string Kafka = "Moved payment events to Kafka, cutting lag by 40%";
+
+    [Fact]
+    public async Task Cv_claim_card_receipts_in_memory()
+    {
+        using var host = new JarvisApiFactory();
+        await Exercise(host.Services);
+    }
+
+    internal static async Task Exercise(IServiceProvider services)
+    {
+        var store = services.GetRequiredService<IRuntimeStore>();
+        var create = services.GetRequiredService<ICommandHandler<CreateStory, Story>>();
+        var update = services.GetRequiredService<ICommandHandler<UpdateStory, Story>>();
+        var delete = services.GetRequiredService<ICommandHandler<DeleteStory, CommandCompleted>>();
+        StoryContent Content(params string[] claims) => new("Payments", "Acme", "Ledger") { CvClaims = claims };
+        Task Mark(Guid story, string claim, int version) =>
+            store.UpdateAsync(s => CvClaims.Mark(s, story, CvClaims.Hash(claim), new(Guid.NewGuid(), version, CvClaims.NeedsWork), DateTimeOffset.UtcNow));
+        Task<LearningItem> Card(Guid story, string claim, int version, Guid request) =>
+            store.UpdateAsync(s => CvClaims.NeedsWorkCard(s, story, CvClaims.Hash(claim), new(request, version), DateTimeOffset.UtcNow));
+        async Task<int> Status(Func<Task> act) => (await Assert.ThrowsAsync<DomainException>(act)).StatusCode;
+
+        var storyRequest = Guid.NewGuid();
+        var story = await create.HandleAsync(new(new(storyRequest, Content(Kafka))));
+        await Mark(story.Id, Kafka, 1);
+        var r = Guid.NewGuid();
+        var card = await Card(story.Id, Kafka, 1, r);
+        var receipt = await store.ReadAsync(s => s.CreationReceipts[r]);
+        Assert.Equal((LearningCreationReceipt.Created, card.Id, story.Id), (receipt.Status, receipt.Result!.Id, receipt.Result.CvClaimStoryId!.Value));
+        Assert.Equal(card.Id, (await Card(story.Id, Kafka, 1, r)).Id);                                           // matching replay
+        Assert.Equal(409, await Status(() => Card(story.Id, Kafka, 999, r)));                                    // changed input, same id
+
+        // Deleting and recreating the story with the same id: the old request is retired and can't recreate the card.
+        await delete.HandleAsync(new(story.Id, 1));
+        Assert.Equal((LearningCreationReceipt.Retired, null as LearningItem), await store.ReadAsync(s => (s.CreationReceipts[r].Status, s.CreationReceipts[r].Result)));
+        story = await create.HandleAsync(new(new(storyRequest, Content(Kafka))));
+        await Mark(story.Id, Kafka, 1);
+        Assert.Equal(410, await Status(() => Card(story.Id, Kafka, 1, r)));
+        Assert.False(await store.ReadAsync(s => s.Learning.Values.Any(c => c.CvClaimStoryId == story.Id)));
+        var fresh = await Card(story.Id, Kafka, 1, Guid.NewGuid());                                               // a fresh request is fine
+
+        Assert.True(await store.ReadAsync(s => s.Learning.ContainsKey(fresh.Id)));
+    }
+}
+
+// E215-2 (under the current import policy): deleting an imported CV removes its quotes from the story, and with them their marks and
+// practice cards, atomically; unrelated claims keep theirs.
+public sealed class CvClaimImportDeletionTests
+{
+    [Fact]
+    public async Task Deleting_an_import_retires_the_marks_and_cards_of_the_claims_it_removes()
+    {
+        using var host = new JarvisApiFactory(); var services = host.Services;
+        var store = services.GetRequiredService<IRuntimeStore>(); var imports = services.GetRequiredService<ImportService>();
+        var create = services.GetRequiredService<ICommandHandler<CreateStory, Story>>();
+        const string Quote = "Owned the PostgreSQL migration for ledgers", Own = "Led the on-call rotation";
+        var document = await imports.ImportAsync(new(Guid.NewGuid(), "cv", "CV", Quote, true));
+        var story = await create.HandleAsync(new(new(Guid.NewGuid(), new StoryContent("Payments", "Acme", "Ledger") { CvClaims = [Own] })));
+        await imports.AttachClaimAsync(document.Id, new(Guid.NewGuid(), story.Id, 1, 1, 0, Quote.Length));
+        var version = await store.ReadAsync(s => s.Stories[story.Id].Version);
+        LearningItem card = null!;
+        foreach (var claim in new[] { Quote, Own })
+        {
+            await store.UpdateAsync(s => CvClaims.Mark(s, story.Id, CvClaims.Hash(claim), new(Guid.NewGuid(), version, CvClaims.NeedsWork), DateTimeOffset.UtcNow));
+            var made = await store.UpdateAsync(s => CvClaims.NeedsWorkCard(s, story.Id, CvClaims.Hash(claim), new(Guid.NewGuid(), version), DateTimeOffset.UtcNow));
+            if (claim == Quote) card = made;
+        }
+        await imports.DeleteAsync(document.Id, 1);
+        await store.ReadAsync(s =>
+        {
+            Assert.Equal([Own], s.Stories[story.Id].Content.CvClaims!);
+            Assert.False(s.CvClaimStatuses.ContainsKey(CvClaims.Key(story.Id, CvClaims.Hash(Quote))));
+            Assert.False(s.Learning.ContainsKey(card.Id));
+            Assert.True(s.CvClaimStatuses.ContainsKey(CvClaims.Key(story.Id, CvClaims.Hash(Own))));
+            Assert.Single(s.Learning.Values, c => c.CvClaimStoryId == story.Id);
+            return 0;
+        });
+    }
+}

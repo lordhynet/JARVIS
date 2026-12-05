@@ -126,6 +126,8 @@ public sealed class ImportService(IRuntimeStore store, TimeProvider clock, ICore
                 var removed = group.Select(x => x.Quote).ToHashSet();
                 s.Stories[story.Id] = story with { Content = story.Content with { CvClaims = (story.Content.CvClaims ?? []).Where(x => !removed.Contains(x)).ToArray() }, Version = story.Version + 1, UpdatedAt = at };
                 foreach (var attempt in s.CoachingAttempts.Values.Where(x => x.StoryId == story.Id && x.DeletedAt is null).ToList()) CoachingService.Purge(s, attempt, at);
+                // E215-2: this is a claim-removing writer too, so the removed claims' marks and practice cards are retired with them, atomically.
+                Jarvis.Orchestrator.Coaching.CvClaims.Retire(s, story.Id, at);
                 AgentRuntime.InvalidateSource(s, "story", story.Id);
             }
             foreach (var claim in group) s.SourceClaims.Remove(claim.Id);
