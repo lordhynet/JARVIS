@@ -209,7 +209,7 @@ public sealed class LabAccessTests
             a => a.Policy == CorePolicies.LabDevice || a.Policy == CorePolicies.Owner || a.Policy == CorePolicies.LabIngestionFetch ||
                 a.Policy == CorePolicies.LabSourcePinManage || a.Policy == CorePolicies.LabDerive));
         var sources = lab.Where(e => e.RoutePattern.RawText!.StartsWith(LabEndpoints.Prefix + "/sources", StringComparison.OrdinalIgnoreCase)).ToArray();
-        Assert.Equal(8, sources.Length);   // list, add, actions, versions, summary, lessons (all owner-only), fetch and lesson (step-up)
+        Assert.Equal(10, sources.Length);  // list, add, actions, versions, summary, lessons, notes list and create (all owner-only), fetch and lesson (step-up)
         // ADR 0047: the one route that causes outbound network use needs owner step-up, exactly; the registry routes stay owner-only.
         var fetch = Assert.Single(sources, e => e.RoutePattern.RawText!.EndsWith("/fetch", StringComparison.Ordinal));
         Assert.Equal([CorePolicies.LabIngestionFetch], fetch.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy));
@@ -234,8 +234,12 @@ public sealed class LabAccessTests
         Assert.Equal([LabEndpoints.Prefix + "/recall/", LabEndpoints.Prefix + "/recall/diagnostic", LabEndpoints.Prefix + "/recall/evidence", LabEndpoints.Prefix + "/recall/plan", LabEndpoints.Prefix + "/recall/plan"],
             recall.Select(e => e.RoutePattern.RawText!).Order(StringComparer.Ordinal));   // the plan has a read and a replan
         Assert.All(recall, e => Assert.Equal([CorePolicies.Owner], e.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy)));
-        // Outside the source registry, the PIN, lesson review and publishing, and the recall queue, nothing in the Lab is owner-only by this exception.
-        Assert.All(lab.Except(sources).Except(pin).Except(lessons).Except(recall), e => Assert.Contains(e.Metadata.GetOrderedMetadata<IAuthorizeData>(), a => a.Policy == CorePolicies.LabDevice));
+        // ADR 0054: editing and deleting a source note are the owner's; a granted phone may only list and create (phone routes).
+        var notes = lab.Where(e => e.RoutePattern.RawText!.StartsWith(LabEndpoints.Prefix + "/notes", StringComparison.OrdinalIgnoreCase)).ToArray();
+        Assert.Equal([LabEndpoints.Prefix + "/notes/{id:guid}", LabEndpoints.Prefix + "/notes/{id:guid}/delete"], notes.Select(e => e.RoutePattern.RawText!).Order(StringComparer.Ordinal));
+        Assert.All(notes, e => Assert.Equal([CorePolicies.Owner], e.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy)));
+        // Outside the source registry, the PIN, lesson review and publishing, the recall queue and note edits, nothing in the Lab is owner-only by this exception.
+        Assert.All(lab.Except(sources).Except(pin).Except(lessons).Except(recall).Except(notes), e => Assert.Contains(e.Metadata.GetOrderedMetadata<IAuthorizeData>(), a => a.Policy == CorePolicies.LabDevice));
         Assert.DoesNotContain(endpoints, e => e.RoutePattern.RawText is { } raw &&
             (raw.Contains("pilot", StringComparison.OrdinalIgnoreCase) || raw.Contains("student", StringComparison.OrdinalIgnoreCase) ||
              raw.Contains("cohort", StringComparison.OrdinalIgnoreCase)));
