@@ -46,8 +46,10 @@ public sealed class LabAttemptPayloadTests
     }
     private sealed class Clock : TimeProvider { public override DateTimeOffset GetUtcNow() => DateTimeOffset.Parse("2026-12-05T00:30Z"); }
 
+    // E222-1: under the approved policy a lab answer is never assessed or corrected (both refused before any write), and a lab payload
+    // never folds into the card even when an assessment is present: that historical input is seeded directly to test the defensive fold.
     [Fact]
-    public async Task A_lab_attempt_never_feeds_the_card_and_keeps_its_payload_through_correction_and_assessment()
+    public async Task A_lab_attempt_never_feeds_the_card_and_is_never_assessed_or_corrected()
     {
         var store = new InMemoryRuntimeStore(); var sessions = new InMemorySessionStore(); var clock = new Clock(); var sessionId = Guid.NewGuid();
         await sessions.AddAsync(new(sessionId, ActivityType.General, "Lab", SessionStatus.Active, null, null, clock.GetUtcNow(), clock.GetUtcNow(), []));
@@ -56,17 +58,24 @@ public sealed class LabAttemptPayloadTests
         var baseline = await store.ReadAsync(s => s.Learning[Q.Id]);
         await store.UpdateAsync(s =>                                                                     // as Core's lab submit will set it
         {
-            s.TrainingAttempts[answer.Id] = s.TrainingAttempts[answer.Id] with { Lab = Payload };
+            var a = s.TrainingAttempts[answer.Id];
+            var assessment = new TrainingAssessment(Guid.NewGuid(), 1, a.TextRevision, "self", "self-rubric-v1",
+                [new(AssessmentDimension.TechnicalAccuracy, 4, "workers: 100", "Synthetic")], 4, "Europe/London", clock.GetUtcNow());
+            s.TrainingAttempts[answer.Id] = a with { Lab = Payload, Assessments = [assessment], CanonicalAssessmentId = assessment.Id, Revision = a.Revision + 1 };
+            Jarvis.Orchestrator.Training.TrainingProjection.Rebuild(s, Q.Id);
             return 0;
         });
-        var marked = await store.ReadAsync(s => s.TrainingAttempts[answer.Id]);
-        var assessed = await training.AssessAsync(marked.Id, new(Guid.NewGuid(), marked.Revision, marked.TextRevision,
-            [new(AssessmentDimension.TechnicalAccuracy, 4, "workers: 100", "Synthetic")]), default);
-        AssertPayload(assessed.Lab);
         var card = await store.ReadAsync(s => s.Learning[Q.Id]);
         Assert.Equal((baseline.MasteryScore, baseline.StrongStreak, baseline.DueAt), (card.MasteryScore, card.StrongStreak, card.DueAt));   // diagnostic only
-        var corrected = await training.CorrectAsync(answer.Id, new(Guid.NewGuid(), assessed.Revision, "workers: 101"), default);
-        AssertPayload(corrected.Lab);
+
+        var marked = await store.ReadAsync(s => s.TrainingAttempts[answer.Id]); var operations = await store.ReadAsync(s => s.TrainingOperations.Count);
+        Assert.Equal(409, (await Assert.ThrowsAsync<DomainException>(() => training.AssessAsync(marked.Id, new(Guid.NewGuid(), marked.Revision, marked.TextRevision,
+            [new(AssessmentDimension.TechnicalAccuracy, 4, "workers: 100", "Synthetic")]), default))).StatusCode);
+        Assert.Equal(409, (await Assert.ThrowsAsync<DomainException>(() => training.CorrectAsync(answer.Id, new(Guid.NewGuid(), marked.Revision, "workers: 101"), default))).StatusCode);
+        var after = await store.ReadAsync(s => s.TrainingAttempts[answer.Id]);
+        Assert.Equal((marked.Revision, marked.CurrentAnswer, operations), (after.Revision, after.CurrentAnswer, await store.ReadAsync(s => s.TrainingOperations.Count)));
+        AssertPayload(after.Lab);
+        Assert.Equal(card.MasteryScore, (await store.ReadAsync(s => s.Learning[Q.Id])).MasteryScore);
 
         // An ordinary attempt on the same question still counts, and still serialises without a Lab field.
         var ordinary = await training.SubmitAsync(new(Guid.NewGuid(), sessionId, Q.Id, Q.Version, TrainingMode.RapidDrill, "await releases the thread"), default);
