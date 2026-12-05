@@ -138,6 +138,18 @@ public sealed record LabPlanRevisionRecord(string OwnerScope, int Revision, Guid
     IReadOnlyList<LearningDomain> Order, IReadOnlyList<LearningDomain> Pins, IReadOnlyList<LearningDomain> Skips, string EvidenceJson);
 public static class LabPlanLimits { public const int Revisions = 500; }
 
+// ADR 0054: an owner's note on a source. Text is the owner's own words; the anchor is either a character range (Start, Length) in a stored
+// version with that version's ContentHash, or a video URL under the source root with a timestamp. No source text is ever stored here.
+// Revision advances on each edit; DeletedAt marks a soft delete. RequestId makes create idempotent.
+public sealed record LabSourceNoteRecord(string OwnerScope, Guid Id, Guid RequestId, string SourceKey, string Text,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? VersionSequence, [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? Start, [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? Length, [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ContentHash,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? VideoUrl, [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? TimestampSeconds,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? NotebookId, bool QuestionForLater, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, int Revision,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? DeletedAt = null);
+public static class LabSourceNoteLimits
+{
+    public const int PerOwner = 5_000, PerSource = 500, TextMax = 2_000, RangeMax = 20_000, TimestampMax = 86_400;
+}
 // ADR 0053 §3: one diagnostic request and the cards it chose, so a replay returns the same set. Card ids and the topic only, never card
 // text. At most LabDiagnosticLimits.Kept per owner, oldest first out.
 public sealed record LabDiagnosticRecord(string OwnerScope, Guid RequestId, LearningDomain Topic, IReadOnlyList<Guid> CardIds, DateTimeOffset At);
