@@ -97,6 +97,40 @@ public sealed class DataModelLabTests
         Assert.Contains("you declared", DataModelLab.Check(new([user], [], [new("User", ["email"], ["name"])])).Notice);
     }
 
+    // E197-1 (R3): prime means "in a candidate key" (a minimal superkey), including keys implied by combining the declared dependencies.
+    [Fact]
+    public void Prime_attributes_come_from_candidate_keys_not_from_any_superkey()
+    {
+        static string[] Rules(ModelEntity e, params ModelDependency[] d) =>
+            DataModelLab.Check(new([e], [], d)).Findings.Where(f => f.Kind == DataModelLab.FromDeclaredDependencies).Select(f => f.Rule).ToArray();
+        var dept = new ModelEntity("E", [Pk("id"), A("dept"), A("dept_name")]);
+        Assert.Equal(["3nf-transitive-dependency"], Rules(dept, new ModelDependency("E", ["dept"], ["dept_name"])));
+        // A redundant dependency through a nonminimal superkey must not hide the violation.
+        Assert.Equal(["3nf-transitive-dependency"], Rules(dept, new ModelDependency("E", ["dept"], ["dept_name"]), new ModelDependency("E", ["id", "dept_name"], ["dept"])));
+        Assert.Equal(["3nf-transitive-dependency"], Rules(dept, new ModelDependency("E", ["id", "dept_name"], ["dept"]), new ModelDependency("E", ["dept"], ["dept_name"])));   // reordered
+        // An alternate composite key implied by the dependencies: (a, b) and (b, c) are keys, so every attribute is prime.
+        var r = new ModelEntity("R", [Pk("a"), Pk("b"), A("c")]);
+        Assert.Empty(Rules(r, new ModelDependency("R", ["a"], ["c"]), new ModelDependency("R", ["c"], ["a"])));
+        Assert.Empty(Rules(r, new ModelDependency("R", ["c"], ["a"]), new ModelDependency("R", ["a"], ["c"])));
+        // Controls: a minimal alternate key keeps its own attributes prime, but a nonprime dependent is still flagged.
+        var user = new ModelEntity("U", [Pk("id"), A("email"), A("name"), A("team"), A("team_name")]);
+        Assert.Equal(["3nf-transitive-dependency"], Rules(user, new ModelDependency("U", ["email"], ["id"]), new ModelDependency("U", ["team"], ["team_name"])));
+        var line = new ModelEntity("L", [Pk("order_id"), Pk("product_id"), A("product_name")]);
+        Assert.Equal(["2nf-partial-dependency"], Rules(line, new ModelDependency("L", ["product_id"], ["product_name"])));
+    }
+
+    // E197-1 (R3): finding candidate keys is bounded; past the bound the entity's result is reported unknown, never guessed.
+    [Fact]
+    public void Too_many_possible_keys_are_reported_unknown_not_guessed()
+    {
+        var xs = Enumerable.Range(0, 14).Select(i => $"x{i}").ToArray();
+        var wide = new ModelEntity("W", [Pk("p"), .. xs.Select(A)]);
+        var report = DataModelLab.Check(new([wide], [], [new("W", xs[..7], ["p"]), new("W", xs[7..], ["p"]), new("W", ["x0"], ["x1"])]));
+        Assert.DoesNotContain(report.Findings, f => f.Kind == DataModelLab.FromDeclaredDependencies);
+        Assert.Contains(DataModelLab.KeysUnknown, report.Notice);
+        Assert.EndsWith("(W)", report.Notice);
+    }
+
     // E197-2: names reaching a lookup or a finding are bounded, and a refusal doesn't echo the input.
     [Fact]
     public void Relationship_reference_and_dependency_names_are_bounded()

@@ -38,10 +38,12 @@ public static partial class DataModelLab
     public const string Structural = "structural", Heuristic = "heuristic", FromDeclaredDependencies = "from-declared-dependencies";
     public const string NoDependencies = "Normal form beyond 1NF can't be checked without your dependencies.";
     public const int MaxName = 100;
-    // What a 2NF or 3NF finding proves: the declared dependencies (and the primary key determining every attribute) imply that the
-    // determinant isn't a superkey of the entity, and the flagged attributes are outside it and outside every known key. Other candidate
-    // keys that the declared dependencies don't reveal stay unknown.
-    public const string DependencyNotice = "2NF and 3NF findings follow only from the dependencies you declared and your primary key. A candidate key you didn't declare stays unknown.";
+    // What a 2NF or 3NF finding proves: under the declared dependencies and the primary key, the determinant isn't a superkey and the
+    // flagged attributes are in no candidate key those dependencies imply. A key that holds only through an undeclared dependency stays
+    // unknown. Candidate keys are found with at most MaxKeyChecks closure checks per entity; past that, the entity is reported unknown.
+    public const string DependencyNotice = "2NF and 3NF findings follow only from the dependencies you declared and your primary key. A key that holds only through a dependency you didn't declare stays unknown.";
+    public const string KeysUnknown = "These entities have too many possible keys to check, so their 2NF and 3NF results are unknown:";
+    public const int MaxKeyChecks = 4_096;
     private static bool Bounded(string? name) => !string.IsNullOrWhiteSpace(name) && name.Length <= MaxName;
 
     // The attributes a set determines under the entity's declared dependencies plus key → everything (bounded: ≤ 30 attributes, ≤ 60 FDs).
@@ -109,6 +111,8 @@ public static partial class DataModelLab
         }
 
         if (model.Dependencies is not { Count: > 0 } dependencies) return new(findings, NoDependencies, Version);
+        var keysByEntity = new Dictionary<string, IReadOnlyList<HashSet<string>>?>(StringComparer.OrdinalIgnoreCase);
+        var unknown = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var d in dependencies)
         {
             Guard.Require(entities.TryGetValue(d.Entity, out var entity), 400, "A dependency names an entity that doesn't exist.");
@@ -120,23 +124,57 @@ public static partial class DataModelLab
             var key = entity.Attributes.Where(a => a.Key == "primary").Select(a => a.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (key.Count == 0) continue;                                                     // already reported as a missing key
             // E197-1: reason with the closure. A superkey determinant is never a violation, trivial dependents (already on the left)
-            // are dropped, and attributes inside a known key (the primary key or a declared superkey determinant) are prime.
+            // are dropped, and an attribute is prime only when it belongs to a candidate key (a minimal superkey) implied by the declared
+            // dependencies and the primary key. If those keys can't be worked out within the bound, the entity's result is unknown.
             var fds = dependencies.Where(x => string.Equals(x.Entity, entity.Name, StringComparison.OrdinalIgnoreCase))
                 .Select(x => (From: x.Determinant.ToHashSet(StringComparer.OrdinalIgnoreCase), To: x.Dependent.ToArray()))
                 .Append((From: key, To: names.ToArray())).ToArray();
             bool Superkey(IEnumerable<string> set) => Closure(set, fds).IsSupersetOf(names);
-            var prime = key.Concat(fds.Where(f => Superkey(f.From)).SelectMany(f => f.From)).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var determinant = d.Determinant.ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (Superkey(determinant)) continue;
+            if (!keysByEntity.TryGetValue(entity.Name, out var candidates)) keysByEntity[entity.Name] = candidates = CandidateKeys(names, fds);
+            if (candidates is null) { unknown.Add(entity.Name); continue; }
+            var prime = candidates.SelectMany(k => k).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var flagged = d.Dependent.Where(x => !determinant.Contains(x) && !prime.Contains(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             if (flagged.Length == 0) continue;
-            if (determinant.IsProperSubsetOf(key))
+            if (candidates.Any(determinant.IsProperSubsetOf))
                 findings.Add(new("2nf-partial-dependency", entity.Name,
                     $"{string.Join(", ", flagged)} depend on part of the key ({string.Join(", ", d.Determinant)})."));
             else
                 findings.Add(new("3nf-transitive-dependency", entity.Name,
                     $"{string.Join(", ", flagged)} depend on {string.Join(", ", d.Determinant)}, which isn't a key."));
         }
-        return new(findings, DependencyNotice, Version);
+        return new(findings, unknown.Count == 0 ? DependencyNotice
+            : $"{DependencyNotice} {KeysUnknown} ({string.Join(", ", unknown.Order(StringComparer.OrdinalIgnoreCase))})", Version);
+    }
+
+    /// <summary>
+    /// The candidate keys (minimal superkeys) implied by the dependencies, or null when finding them would take more than
+    /// <see cref="MaxKeyChecks"/> closure checks. Attributes no nontrivial dependency determines are in every key; attributes that never
+    /// determine anything are in none; subsets of the rest are tried by increasing size, skipping supersets of keys already found.
+    /// </summary>
+    private static IReadOnlyList<HashSet<string>>? CandidateKeys(HashSet<string> names, IReadOnlyList<(HashSet<string> From, string[] To)> fds)
+    {
+        var determined = fds.SelectMany(f => f.To.Where(x => !f.From.Contains(x))).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var determining = fds.SelectMany(f => f.From).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var core = names.Where(n => !determined.Contains(n)).ToArray();
+        var middle = names.Where(n => determined.Contains(n) && determining.Contains(n)).Order(StringComparer.OrdinalIgnoreCase).ToArray();
+        var keys = new List<HashSet<string>>(); var checks = 0;
+        for (var size = 0; size <= middle.Length; size++)
+            foreach (var pick in Combinations(middle, size))
+            {
+                var candidate = core.Concat(pick).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (keys.Any(k => k.IsSubsetOf(candidate))) continue;
+                if (++checks > MaxKeyChecks) return null;
+                if (Closure(candidate, fds).IsSupersetOf(names)) keys.Add(candidate);
+            }
+        return keys;
+    }
+
+    private static IEnumerable<string[]> Combinations(string[] items, int size, int start = 0)
+    {
+        if (size == 0) { yield return []; yield break; }
+        for (var i = start; i <= items.Length - size; i++)
+            foreach (var rest in Combinations(items, size - 1, i + 1)) yield return [items[i], .. rest];
     }
 }
