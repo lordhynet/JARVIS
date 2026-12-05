@@ -58,6 +58,8 @@ public sealed class RuntimeState
     public Dictionary<Guid, GbpCommitment> GbpCommitments { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];
     public Dictionary<Guid, BudgetApproval> BudgetApprovals { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];
     public Dictionary<Guid, BudgetManagementReceipt> BudgetReceipts { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];
+    // ADR 0057 §1a: CV claim marks, keyed by CvClaims.Key(story, hash). Changed atomically with the story they belong to.
+    public Dictionary<string, CvClaimStatus> CvClaimStatuses { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];
     public Dictionary<Guid, VoiceRecall> VoiceRecalls { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];
     public Dictionary<Guid, BrowserPushSubscription> PushSubscriptions { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];
     public Dictionary<Guid, PushDelivery> PushDeliveries { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];
