@@ -145,6 +145,8 @@ public static class AlgorithmLab
                 foreach (var m in adjacent[n].Reverse()) if (!seen[m]) { stack.Push(m); r.Add("push", [m], order); }
             }
         }
+        // E196-1: checks after the last visit (seen neighbours, duplicate pops) are counted, so a terminal step shows the final counters.
+        r.Add("done", [], order);
         return r.Done(algorithm, order);
     }
 }

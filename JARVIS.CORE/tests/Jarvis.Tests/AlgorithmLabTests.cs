@@ -99,6 +99,23 @@ public sealed class AlgorithmLabTests
         Assert.True(AlgorithmLab.Walk("dfs", AlgorithmLab.MaxNodes, dense, 0).Steps.Count <= AlgorithmLab.MaxSteps);
     }
 
+    // E196-1: the last visible step always shows the final counters, so a step player ends on the totals it reports.
+    [Fact]
+    public void The_last_step_shows_the_final_counters_for_every_algorithm()
+    {
+        static void Ends(AlgorithmTrace t) => Assert.Equal((t.Comparisons, t.Swaps), (t.Steps[^1].Comparisons, t.Steps[^1].Swaps));
+        var bfsPair = AlgorithmLab.Walk("bfs", 2, [(0, 1)], 0);                                   // visiting 1 rechecks 0 after the last visit
+        Assert.Equal((2, "done"), (bfsPair.Comparisons, bfsPair.Steps[^1].Operation)); Ends(bfsPair);
+        var diamond = AlgorithmLab.Walk("dfs", 5, [(0, 1), (0, 2), (1, 3), (2, 3), (3, 4)], 0);  // 2 is left on the stack and popped again
+        Assert.Equal((6, "done"), (diamond.Comparisons, diamond.Steps[^1].Operation)); Ends(diamond);
+        Ends(AlgorithmLab.Walk("bfs", 3, [(0, 1), (1, 2), (2, 0)], 0));                          // cyclic
+        Ends(AlgorithmLab.Walk("dfs", 3, [(0, 1), (1, 2), (2, 0)], 0));
+        Ends(AlgorithmLab.Walk("bfs", 3, [], 2));                                                 // isolated
+        Ends(AlgorithmLab.Walk("dfs", 4, [(0, 1), (1, 2), (2, 3)], 0));                           // a path, no duplicates
+        foreach (var sort in new[] { "insertion-sort", "merge-sort", "quick-sort" }) Ends(AlgorithmLab.Sort(sort, [5, 1, 4, 2, 3]));
+        Ends(AlgorithmLab.BinarySearch([1, 3, 5, 7], 7)); Ends(AlgorithmLab.BinarySearch([1, 3, 5], 4));
+    }
+
     [Fact]
     public void The_same_input_always_gives_the_same_trace()
     {
