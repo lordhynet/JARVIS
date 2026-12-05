@@ -87,6 +87,18 @@ public interface ICoreTransactionWrites
     Task<int> DeleteLabOverlaysForNotebookAsync(string ownerScope, Guid notebookId) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task<LabOverlayDecisionRecord?> ReadLabOverlayDecisionAsync(string ownerScope, Guid operationId) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task AddLabOverlayDecisionAsync(LabOverlayDecisionRecord decision) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    // ADR 0054: owner notes on sources. Counts exclude soft-deleted notes; save adds or replaces by id (callers check revisions).
+    Task<LabSourceNoteRecord?> ReadLabSourceNoteAsync(string ownerScope, Guid id) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task<LabSourceNoteRecord?> ReadLabSourceNoteByRequestAsync(string ownerScope, Guid requestId) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task<IReadOnlyList<LabSourceNoteRecord>> ListLabSourceNotesAsync(string ownerScope, string sourceKey) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task<(int Owner, int Source)> CountLabSourceNotesAsync(string ownerScope, string sourceKey) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task SaveLabSourceNoteAsync(LabSourceNoteRecord note) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    // ADR 0053 §3: Lab plan revisions, append-only per owner.
+    Task<LabPlanRevisionRecord?> ReadLatestLabPlanRevisionAsync(string ownerScope) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task<LabPlanRevisionRecord?> ReadLabPlanRevisionByRequestAsync(string ownerScope, Guid requestId) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task<IReadOnlyList<LabPlanRevisionRecord>> ListLabPlanRevisionsAsync(string ownerScope, int limit) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    // Adds the next revision (exactly latest + 1, request id unused) and drops the oldest beyond LabPlanLimits.Revisions.
+    Task AddLabPlanRevisionAsync(LabPlanRevisionRecord revision) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     // ADR 0049: published items. Counted across sources; listed per source (optionally one version) for quarantine; found by publish request or prompt hash.
     Task<int> CountPublishedLabItemsAsync(string ownerScope) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task<IReadOnlyList<LabDerivedItemRecord>> ListPublishedLabItemsAsync(string ownerScope, string sourceKey, int? versionSequence = null) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
@@ -304,6 +316,8 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
         private readonly Dictionary<(string Owner, Guid Id), LabAskRequestRecord> stagedAsks = [];
         private readonly Dictionary<(string Owner, Guid Id), LabOverlayRecord?> stagedOverlays = [];
         private readonly Dictionary<(string Owner, Guid Id), LabOverlayDecisionRecord> stagedDecisions = [];
+        private readonly Dictionary<(string Owner, int Revision), LabPlanRevisionRecord?> stagedPlans = [];
+        private readonly Dictionary<(string Owner, Guid Id), LabSourceNoteRecord> stagedNotes = [];
         private IEnumerable<LabOverlayRecord> Overlays() =>
             boundary.LabNotebookOverlays.Where(p => !stagedOverlays.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedOverlays.Values.OfType<LabOverlayRecord>());
         public Task<LabAskRequestRecord?> ReadLabAskRequestAsync(string ownerScope, Guid requestId) =>
@@ -347,6 +361,43 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
         {
             var id = (decision.OwnerScope, decision.OperationId);
             Guard.Require(!boundary.LabOverlayDecisions.ContainsKey(id) && stagedDecisions.TryAdd(id, decision), 409, "That decision was already recorded.");
+            return Task.CompletedTask;
+        }
+        private IEnumerable<LabSourceNoteRecord> Notes(string ownerScope) =>
+            boundary.LabSourceNotes.Where(p => !stagedNotes.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedNotes.Values).Where(x => x.OwnerScope == ownerScope);
+        public Task<LabSourceNoteRecord?> ReadLabSourceNoteAsync(string ownerScope, Guid id) =>
+            Task.FromResult(stagedNotes.GetValueOrDefault((ownerScope, id)) ?? boundary.LabSourceNotes.GetValueOrDefault((ownerScope, id)));
+        public Task<LabSourceNoteRecord?> ReadLabSourceNoteByRequestAsync(string ownerScope, Guid requestId) =>
+            Task.FromResult(Notes(ownerScope).FirstOrDefault(x => x.RequestId == requestId));
+        public Task<IReadOnlyList<LabSourceNoteRecord>> ListLabSourceNotesAsync(string ownerScope, string sourceKey) =>
+            Task.FromResult<IReadOnlyList<LabSourceNoteRecord>>(Notes(ownerScope).Where(x => x.SourceKey == sourceKey && x.DeletedAt is null).ToArray());
+        public Task<(int Owner, int Source)> CountLabSourceNotesAsync(string ownerScope, string sourceKey)
+        {
+            var live = Notes(ownerScope).Where(x => x.DeletedAt is null).ToArray();
+            return Task.FromResult((live.Length, live.Count(x => x.SourceKey == sourceKey)));
+        }
+        public Task SaveLabSourceNoteAsync(LabSourceNoteRecord note)
+        {
+            // E207-1: one note per owner and request id, as PostgreSQL's unique index; an accepted request is never rebound.
+            Guard.Require(!Notes(note.OwnerScope).Any(x => x.RequestId == note.RequestId && x.Id != note.Id), 409, "That request id already belongs to another note.");
+            stagedNotes[(note.OwnerScope, note.Id)] = note; return Task.CompletedTask;
+        }
+        private IEnumerable<LabPlanRevisionRecord> Plans(string ownerScope) =>
+            boundary.LabPlanRevisions.Where(p => !stagedPlans.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedPlans.Values.OfType<LabPlanRevisionRecord>())
+                .Where(x => x.OwnerScope == ownerScope);
+        public Task<LabPlanRevisionRecord?> ReadLatestLabPlanRevisionAsync(string ownerScope) =>
+            Task.FromResult(Plans(ownerScope).OrderByDescending(x => x.Revision).FirstOrDefault());
+        public Task<LabPlanRevisionRecord?> ReadLabPlanRevisionByRequestAsync(string ownerScope, Guid requestId) =>
+            Task.FromResult(Plans(ownerScope).FirstOrDefault(x => x.RequestId == requestId));
+        public Task<IReadOnlyList<LabPlanRevisionRecord>> ListLabPlanRevisionsAsync(string ownerScope, int limit) =>
+            Task.FromResult<IReadOnlyList<LabPlanRevisionRecord>>(Plans(ownerScope).OrderByDescending(x => x.Revision).Take(Math.Clamp(limit, 1, LabPlanLimits.Revisions)).ToArray());
+        public Task AddLabPlanRevisionAsync(LabPlanRevisionRecord revision)
+        {
+            var plans = Plans(revision.OwnerScope).ToArray();
+            Guard.Require(revision.Revision == (plans.Length == 0 ? 1 : plans.Max(x => x.Revision) + 1), 409, "The plan changed. Reload it and try again.");
+            Guard.Require(plans.All(x => x.RequestId != revision.RequestId), 409, "That plan request was already recorded.");
+            stagedPlans[(revision.OwnerScope, revision.Revision)] = revision;
+            foreach (var old in plans.Where(x => x.Revision <= revision.Revision - LabPlanLimits.Revisions)) stagedPlans[(old.OwnerScope, old.Revision)] = null;
             return Task.CompletedTask;
         }
         public Task<IReadOnlyList<LabSourceIngestionTally>> TallyLabIngestionAsync(string ownerScope) =>
@@ -508,6 +559,8 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             foreach (var (key, ask) in stagedAsks) boundary.LabAskRequests[key] = ask;
             foreach (var (key, overlay) in stagedOverlays) { if (overlay is null) boundary.LabNotebookOverlays.Remove(key); else boundary.LabNotebookOverlays[key] = overlay; }
             foreach (var (key, decision) in stagedDecisions) boundary.LabOverlayDecisions[key] = decision;
+            foreach (var (key, plan) in stagedPlans) { if (plan is null) boundary.LabPlanRevisions.Remove(key); else boundary.LabPlanRevisions[key] = plan; }
+            foreach (var (key, note) in stagedNotes) boundary.LabSourceNotes[key] = note;
             foreach (var (owner, pin) in stagedPins) { if (pin is null) boundary.LabSourcePins.Remove(owner); else boundary.LabSourcePins[owner] = pin; }
             boundary.ForgeProtectedRecords.AddRange(stagedProtected);
             // Remove every encrypted revision and its retry material, including newly staged values.
