@@ -84,3 +84,71 @@ public sealed class CvClaimStatusTests
         Assert.Null((await privacy.ExportAsync(DateTimeOffset.UtcNow)).CvClaimStatuses);
     }
 }
+
+// ADR 0057 §1a: a needs-work claim becomes one practice card carrying the claim's identity. Editing that claim, or deleting the story,
+// removes the card with its reviews; the other claim's card and unrelated cards stay. Memory and PostgreSQL.
+public sealed partial class PostgresSessionTests
+{
+    [PostgresFact]
+    public async Task Cv_claim_cards_on_postgres()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        using var host = new PostgresApiFactory(database.ConnectionString);
+        await CvClaimCardTests.Exercise(host.Services);
+    }
+}
+
+public sealed class CvClaimCardTests
+{
+    private const string Kafka = "Moved payment events to Kafka, cutting lag by 40%", Pg = "Owned the PostgreSQL migration for ledgers";
+
+    [Fact]
+    public async Task Cv_claim_cards_in_memory()
+    {
+        using var host = new JarvisApiFactory();
+        await Exercise(host.Services);
+    }
+
+    internal static async Task Exercise(IServiceProvider services)
+    {
+        var store = services.GetRequiredService<IRuntimeStore>(); var learning = services.GetRequiredService<LearningService>();
+        var create = services.GetRequiredService<ICommandHandler<CreateStory, Story>>();
+        var update = services.GetRequiredService<ICommandHandler<UpdateStory, Story>>();
+        var delete = services.GetRequiredService<ICommandHandler<DeleteStory, CommandCompleted>>();
+        StoryContent Content(params string[] claims) => new("Payments", "Acme", "Ledger") { CvClaims = claims };
+        Task Mark(Guid story, string claim, int version, string mark) =>
+            store.UpdateAsync(s => CvClaims.Mark(s, story, CvClaims.Hash(claim), new(Guid.NewGuid(), version, mark), DateTimeOffset.UtcNow));
+        Task<LearningItem> Card(Guid story, string claim, int version, Guid request) =>
+            store.UpdateAsync(s => CvClaims.NeedsWorkCard(s, story, CvClaims.Hash(claim), new(request, version), DateTimeOffset.UtcNow));
+        async Task<int> Status(Func<Task> act) => (await Assert.ThrowsAsync<DomainException>(act)).StatusCode;
+
+        var story = await create.HandleAsync(new(new(Guid.NewGuid(), Content(Kafka, Pg))));
+        await Mark(story.Id, Kafka, 1, CvClaims.NeedsWork); await Mark(story.Id, Pg, 1, CvClaims.NeedsWork);
+        Assert.Equal(400, await Status(() => Card(story.Id, Kafka, 1, Guid.Empty)));
+        Assert.Equal(409, await Status(() => Card(story.Id, "Not in the story", 1, Guid.NewGuid())));
+        var request = Guid.NewGuid();
+        var kafkaCard = await Card(story.Id, Kafka, 1, request);
+        Assert.Equal((LearningDomain.InterviewStory, story.Id, CvClaims.Hash(Kafka)), (kafkaCard.Domain, kafkaCard.CvClaimStoryId, kafkaCard.CvClaimHash));
+        Assert.Contains(Kafka, kafkaCard.Prompt); Assert.Contains("How was 40% measured, and over what period?", kafkaCard.Prompt);
+        Assert.Equal(kafkaCard.Id, (await Card(story.Id, Kafka, 1, request)).Id);                                   // replay
+        Assert.Equal(409, await Status(() => Card(story.Id, Kafka, 1, Guid.NewGuid())));                          // one card per claim
+        var pgCard = await Card(story.Id, Pg, 1, Guid.NewGuid());
+        await learning.ReviewAsync(kafkaCard.Id, new(Guid.NewGuid(), ReviewRating.Hard, 4), default);
+        Assert.Equal(1, await store.ReadAsync(s => s.Reviews.Values.Count(r => r.Event.LearningItemId == kafkaCard.Id)));
+
+        await Mark(story.Id, Pg, 1, CvClaims.Defended);                                                             // a mark change keeps cards
+        story = await update.HandleAsync(new(story.Id, new(1, Content(Kafka + " (about)", Pg))));                  // edit the Kafka claim
+        await store.ReadAsync(s =>
+        {
+            Assert.False(s.Learning.ContainsKey(kafkaCard.Id));
+            Assert.DoesNotContain(s.Reviews.Values, r => r.Event.LearningItemId == kafkaCard.Id);                    // its reviews go with it
+            Assert.True(s.Learning.ContainsKey(pgCard.Id));
+            return 0;
+        });
+        Assert.Equal(409, await Status(() => Card(story.Id, Kafka, 2, Guid.NewGuid())));                           // the old claim is gone
+
+        await delete.HandleAsync(new(story.Id, 2));
+        Assert.False(await store.ReadAsync(s => s.Learning.ContainsKey(pgCard.Id)));
+        Assert.DoesNotContain(Kafka, System.Text.Json.JsonSerializer.Serialize(await services.GetRequiredService<IPrivacyStore>().ExportAsync(DateTimeOffset.UtcNow)));
+    }
+}

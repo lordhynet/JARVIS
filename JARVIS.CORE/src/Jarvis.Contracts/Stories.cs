@@ -19,3 +19,4 @@ public sealed record UpdateStoryRequest(int ExpectedVersion, StoryContent Conten
 // idempotent. Holds no claim text.
 public sealed record CvClaimStatus(Guid StoryId, string ClaimHash, string Mark, DateTimeOffset MarkedAt, int StoryVersion, Guid RequestId);
 public sealed record MarkCvClaimRequest(Guid RequestId, int ExpectedStoryVersion, string Mark);
+public sealed record CvClaimCardRequest(Guid RequestId, int ExpectedStoryVersion);

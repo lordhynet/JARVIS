@@ -42,11 +42,42 @@ public static partial class CvClaims
         return status;
     }
 
-    /// <summary>Removes the marks of claims the story no longer holds (all of them when the story is gone). Called inside the story change.</summary>
-    public static void Retire(RuntimeState state, Guid storyId)
+    /// <summary>
+    /// Makes one practice card from a claim marked needs work: the card's id is the request id (a replay returns it), its prompt is the
+    /// claim and its challenge ladder, and it carries the claim's identity so it is retired with the claim. One card per claim.
+    /// </summary>
+    public static LearningItem NeedsWorkCard(RuntimeState state, Guid storyId, string claimHash, CvClaimCardRequest request, DateTimeOffset now)
+    {
+        Guard.Require(request.RequestId != Guid.Empty, 400, "A request id is required.");
+        if (state.Learning.GetValueOrDefault(request.RequestId) is { } existing)
+        {
+            Guard.Require(existing.CvClaimStoryId == storyId && existing.CvClaimHash == claimHash, 409, "That request made a card for another claim.");
+            return existing;
+        }
+        Guard.Require(state.Stories.TryGetValue(storyId, out var story), 404, "There's no story with that id.");
+        Guard.Require(story!.Version == request.ExpectedStoryVersion, 409, "The story changed. Reload it and try again.");
+        var claim = (story.Content.CvClaims ?? []).FirstOrDefault(c => Hash(c) == claimHash);
+        Guard.Require(claim is not null, 409, "That claim is no longer in the story.");
+        Guard.Require(state.CvClaimStatuses.GetValueOrDefault(Key(storyId, claimHash))?.Mark == NeedsWork, 409, "Mark the claim as needs work first.");
+        Guard.Require(!state.Learning.Values.Any(c => c.CvClaimStoryId == storyId && c.CvClaimHash == claimHash), 409, "That claim already has a practice card.");
+        var ladder = string.Join('\n', CvAttackLadder.For(claim!).Select(c => "- " + c.Question));
+        var card = new LearningItem(request.RequestId, LearningDomain.InterviewStory, $"Defend this claim: \"{claim}\"\n{ladder}",
+            "Answer each challenge with what you did, the decision, the numbers and how it failed safely.", 1, 5, now, now,
+            CvClaimStoryId: storyId, CvClaimHash: claimHash);
+        state.Learning[card.Id] = card;
+        return card;
+    }
+
+    /// <summary>
+    /// Removes the marks and practice cards of claims the story no longer holds (all of them when the story is gone), with each card's
+    /// derived records. Called inside the story change.
+    /// </summary>
+    public static void Retire(RuntimeState state, Guid storyId, DateTimeOffset at)
     {
         var kept = state.Stories.TryGetValue(storyId, out var story) ? Hashes(story) : new HashSet<string>();
         foreach (var (key, status) in state.CvClaimStatuses.Where(p => p.Value.StoryId == storyId && !kept.Contains(p.Value.ClaimHash)).ToArray())
             state.CvClaimStatuses.Remove(key);
+        var cards = state.Learning.Values.Where(c => c.CvClaimStoryId == storyId && !kept.Contains(c.CvClaimHash!)).Select(c => c.Id).ToHashSet();
+        if (cards.Count > 0) LearningCardRemoval.Remove(state, cards, at);
     }
 }
