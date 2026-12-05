@@ -348,6 +348,46 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
             await db.LabPlanRevisions.Where(x => x.OwnerScope == ownerScope).LoadAsync(ct);
             return db.LabPlanRevisions.Local.Where(x => x.OwnerScope == ownerScope).OrderByDescending(x => x.Revision).ToArray();
         }
+        // ADR 0056: interview records and questions as this transaction sees them: the owner's committed rows (at most 500 records, 200
+        // question rows each) loaded into the change tracker, whose Local view includes this transaction's staged changes, as in memory.
+        private async Task<IReadOnlyList<InterviewRecordRow>> OwnerInterviewsAsync(string ownerScope)
+        {
+            await db.InterviewRecords.Where(x => x.OwnerScope == ownerScope).LoadAsync(ct);
+            return db.InterviewRecords.Local.Where(x => x.OwnerScope == ownerScope).ToArray();
+        }
+        public async Task<InterviewRecord?> ReadInterviewRecordAsync(string ownerScope, Guid id) =>
+            (await OwnerInterviewsAsync(ownerScope)).SingleOrDefault(x => x.Id == id)?.Contract();
+        public async Task<InterviewRecord?> ReadInterviewRecordByRequestAsync(string ownerScope, Guid requestId) =>
+            (await OwnerInterviewsAsync(ownerScope)).SingleOrDefault(x => x.RequestId == requestId)?.Contract();
+        public async Task<IReadOnlyList<InterviewRecord>> ListInterviewRecordsAsync(string ownerScope) =>
+            (await OwnerInterviewsAsync(ownerScope)).OrderByDescending(x => x.Date).ThenBy(x => x.Id).Select(x => x.Contract()).ToArray();
+        public async Task SaveInterviewRecordAsync(InterviewRecord record)
+        {
+            var existing = await OwnerInterviewsAsync(record.OwnerScope);
+            Guard.Require(!existing.Any(x => x.RequestId == record.RequestId && x.Id != record.Id), 409, "That request id already belongs to another interview.");
+            var row = existing.SingleOrDefault(x => x.Id == record.Id);
+            Guard.Require(row is not null || existing.Count(x => x.DeletedAt is null) < InterviewLimits.Records, 409,
+                $"You have {InterviewLimits.Records} interview records. Delete one before adding another.");
+            if (row is null) { row = new InterviewRecordRow(); row.Apply(record); db.InterviewRecords.Add(row); } else row.Apply(record);
+        }
+        private async Task<IReadOnlyList<InterviewQuestionRow>> RecordQuestionsAsync(string ownerScope, Guid recordId)
+        {
+            await db.InterviewQuestions.Where(x => x.OwnerScope == ownerScope && x.RecordId == recordId).LoadAsync(ct);
+            return db.InterviewQuestions.Local.Where(x => x.OwnerScope == ownerScope && x.RecordId == recordId).ToArray();
+        }
+        public async Task<IReadOnlyList<InterviewQuestion>> ListInterviewQuestionsAsync(string ownerScope, Guid recordId) =>
+            (await RecordQuestionsAsync(ownerScope, recordId)).OrderBy(x => x.Position).ThenBy(x => x.Id).Select(x => x.Contract()).ToArray();
+        public async Task SaveInterviewQuestionAsync(InterviewQuestion question)
+        {
+            var siblings = await RecordQuestionsAsync(question.OwnerScope, question.RecordId);
+            var row = siblings.SingleOrDefault(x => x.Id == question.Id);
+            Guard.Require(row is not null || (db.InterviewQuestions.Local.All(x => !(x.OwnerScope == question.OwnerScope && x.Id == question.Id)) &&
+                !await db.InterviewQuestions.AnyAsync(x => x.OwnerScope == question.OwnerScope && x.Id == question.Id, ct)), 409, "That question id belongs to another interview.");
+            Guard.Require(row is not null || siblings.Count < InterviewLimits.QuestionRows, 409, "That interview has too many questions.");
+            Guard.Require(question.DeletedAt is not null || row is { DeletedAt: null } || siblings.Count(x => x.DeletedAt is null) < InterviewLimits.Questions, 409,
+                $"An interview can hold at most {InterviewLimits.Questions} questions.");
+            if (row is null) { row = new InterviewQuestionRow(); row.Apply(question); db.InterviewQuestions.Add(row); } else row.Apply(question);
+        }
         // Diagnostic receipts as this transaction sees them (committed rows merged with staged ones through the change tracker), so
         // reads, the duplicate check and pruning agree with the memory store inside one transaction. At most the 500 kept are loaded.
         private async Task<IReadOnlyList<LabDiagnosticRow>> OwnerDiagnosticsAsync(string ownerScope)
