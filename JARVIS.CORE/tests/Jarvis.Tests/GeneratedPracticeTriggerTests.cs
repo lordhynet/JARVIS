@@ -150,7 +150,9 @@ public sealed class GeneratedPracticeImportDeletionTests
     }
 
     [Fact]
-    public async Task Deleting_a_CV_import_purges_practice_from_conversations_shown_the_edited_story()
+    // ADR 0057 §1a (owner decision, 5 December 2026): claims saved to a story stay when the imported CV is deleted, so the story is not
+    // edited and practice built from it is kept; the import's own text and links go.
+    public async Task Deleting_a_CV_import_keeps_saved_claims_and_the_practice_built_from_them()
     {
         using var host = new ProviderFactory(_ => throw new InvalidOperationException("No provider call"));
         var services = host.Services; var store = services.GetRequiredService<IRuntimeStore>(); var inner = services.GetRequiredService<InMemoryRuntimeStore>();
@@ -159,21 +161,25 @@ public sealed class GeneratedPracticeImportDeletionTests
         var exposed = Guid.NewGuid(); var question = await GenerateIn(store, exposed, story);
         var revision = await store.ReadAsync(s => s.ImportedDocuments[document].Revision);
         Assert.True(await service.DeleteAsync(document, revision));
-        Assert.Null(inner.GeneratedQuestionsSnapshot().Single(r => r.Question.Id == question).Question.Prompt);
-        Assert.False(await store.ReadAsync(s => s.Learning.ContainsKey(question)));
-        Assert.True((await store.ReadAsync(s => s.PracticeContextManifests[exposed])).Unverifiable);
-        Assert.Equal(3, await store.ReadAsync(s => s.Stories[story].Version));   // the claim removal edited the story
+        Assert.NotNull(inner.GeneratedQuestionsSnapshot().Single(r => r.Question.Id == question).Question.Prompt);
+        Assert.True(await store.ReadAsync(s => s.Learning.ContainsKey(question)));
+        Assert.False((await store.ReadAsync(s => s.PracticeContextManifests[exposed])).Unverifiable);
+        Assert.Equal(2, await store.ReadAsync(s => s.Stories[story].Version));   // the story is not edited
+        Assert.Single(await store.ReadAsync(s => s.Stories[story].Content.CvClaims!));
+        Assert.Equal("", await store.ReadAsync(s => s.ImportedDocuments[document].Text));
     }
 
     [Fact]
-    public async Task Without_the_composite_transaction_deletion_refuses_rather_than_leaving_practice_behind()
+    // With saved claims kept, nothing depends on the deleted import, so it deletes without the composite transaction and leaves the
+    // practice built from the (unchanged) story in place.
+    public async Task A_CV_import_with_saved_claims_deletes_without_touching_practice()
     {
         var store = new InMemoryRuntimeStore(); var service = new ImportService(store, TimeProvider.System);
         var (document, story) = await CvWithClaim(service, store);
         var question = await GenerateIn(store, Guid.NewGuid(), story);
         var revision = await store.ReadAsync(s => s.ImportedDocuments[document].Revision);
-        Assert.Equal(503, (await Assert.ThrowsAsync<DomainException>(() => service.DeleteAsync(document, revision))).StatusCode);
-        Assert.Null(await store.ReadAsync(s => s.ImportedDocuments[document].DeletedAt));
+        Assert.True(await service.DeleteAsync(document, revision));
+        Assert.NotNull(await store.ReadAsync(s => s.ImportedDocuments[document].DeletedAt));
         Assert.NotNull(store.GeneratedQuestionsSnapshot().Single(r => r.Question.Id == question).Question.Prompt);
     }
 
