@@ -1157,6 +1157,50 @@ namespace Jarvis.Persistence.Migrations
                     b.ToTable("LabOverlayDecisions", (string)null);
                 });
 
+            modelBuilder.Entity("Jarvis.Persistence.LabPlanRevisionRow", b =>
+                {
+                    b.Property<string>("OwnerScope")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("At")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("EvidenceJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("InputHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("OrderJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("PinsJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SkipsJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("OwnerScope", "Revision");
+
+                    b.HasIndex("OwnerScope", "RequestId")
+                        .IsUnique();
+
+                    b.ToTable("LabPlanRevisions", (string)null);
+                });
+
             modelBuilder.Entity("Jarvis.Persistence.LabSourceChangeRow", b =>
                 {
                     b.Property<string>("OwnerScope")
