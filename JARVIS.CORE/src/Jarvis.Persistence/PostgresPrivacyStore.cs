@@ -72,6 +72,10 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
         var decisions = (await db.LabOverlayDecisions.AsNoTracking().OrderBy(x => x.At).ThenBy(x => x.OperationId).ToListAsync(ct)).Select(x => x.Contract()).ToArray();
         var plans = (await db.LabPlanRevisions.AsNoTracking().OrderBy(x => x.OwnerScope).ThenBy(x => x.Revision).ToListAsync(ct)).Select(x => x.Contract()).ToArray();
         var notes = (await db.LabSourceNotes.AsNoTracking().OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToListAsync(ct)).Select(x => x.Contract()).ToArray();
+        var diagnostics = (await db.LabDiagnostics.AsNoTracking().OrderBy(x => x.At).ThenBy(x => x.RequestId).ToListAsync(ct)).Select(x => x.Contract()).ToArray();
+        var interviews = (await db.InterviewRecords.AsNoTracking().OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToListAsync(ct)).Select(x => x.Contract()).ToArray();
+        var interviewQuestions = (await db.InterviewQuestions.AsNoTracking().OrderBy(x => x.RecordId).ThenBy(x => x.Position).ThenBy(x => x.Id).ToListAsync(ct))
+            .Select(x => x.Contract()).ToArray();
         var export = PrivacyData.Export(control.Status(), state, sessions, runs, events, jobs, now, (await PostgresDomainRegistryStore.Snapshot(db, ct)).Export()) with {
             TravelRoutes = travel.Routes.Values.ToArray(), TravelLineStates = travel.Lines.Values.ToArray(), InterviewRecordings = recordings.Sessions.Values.Select(r => r.View).ToArray(),
             ForgeProgrammes = forge.Length == 0 ? null : forge, ForgeProtectedRecords = protectedExport, LabNotebooks = lab.Length == 0 ? null : lab,
@@ -84,6 +88,9 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
             LabOverlayDecisions = decisions.Length == 0 ? null : decisions,
             LabPlanRevisions = plans.Length == 0 ? null : plans,
             LabSourceNotes = notes.Length == 0 ? null : notes,
+            LabDiagnostics = diagnostics.Length == 0 ? null : diagnostics,
+            InterviewRecords = interviews.Length == 0 ? null : interviews,
+            InterviewQuestions = interviewQuestions.Length == 0 ? null : interviewQuestions,
             ExportSensitivity = protectedExport is null ? null : ForgeProtectedRevisionExport.Sensitivity,
             ExportStorageAdvice = protectedExport is null ? null : ForgeProtectedRevisionExport.StorageAdvice };
         await tx.CommitAsync(ct); return export;
@@ -159,6 +166,9 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
         await db.LabOverlayDecisions.ExecuteDeleteAsync(ct); await db.LabNotebookOverlays.ExecuteDeleteAsync(ct); await db.LabAskRequests.ExecuteDeleteAsync(ct);
         await db.LabPlanRevisions.ExecuteDeleteAsync(ct);   // ADR 0053: plan history is owner content and goes with erasure
         await db.LabSourceNotes.ExecuteDeleteAsync(ct);     // ADR 0054: notes are owner content and go with erasure
+        await db.LabDiagnostics.ExecuteDeleteAsync(ct);     // ADR 0053: diagnostic receipts go with it
+        await db.InterviewQuestions.ExecuteDeleteAsync(ct); // ADR 0056: remembered interviews are private owner content
+        await db.InterviewRecords.ExecuteDeleteAsync(ct);
         await db.LabSourcePins.ExecuteDeleteAsync(ct);   // ADR 0046: erasure removes the PIN; phone approvals stay off until it is set again
         await db.LabSourceChanges.ExecuteDeleteAsync(ct); await db.LabSourceTerms.ExecuteDeleteAsync(ct); await db.LabSources.ExecuteDeleteAsync(ct);
         control.Epoch = checked(control.Epoch + 1); control.Revision++; control.Erased = true; control.ErasedAt = now;
