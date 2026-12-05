@@ -44,7 +44,7 @@ public static partial class ContextSelector
             if (Size() > maxBytes) chosenStories.RemoveAt(chosenStories.Count - 1);
         }
         // Recording-derived, AI-generated (unverified) and Lab (ADR 0049) cards are never placed back into model context.
-        foreach (var x in cards.Where(x => x.SourceRecordingId is null && x.GeneratedQuestionId is null && x.LabProvenance is null && x.DueAt <= now).Select(x => new { Card = x, Score = Score(x.Prompt + " " + x.Domain, terms) })
+        foreach (var x in cards.Where(x => !Jarvis.Orchestrator.Recordings.RecordedPracticePrivacy.PrivateCard(x) && x.GeneratedQuestionId is null && x.LabProvenance is null && x.DueAt <= now).Select(x => new { Card = x, Score = Score(x.Prompt + " " + x.Domain, terms) })
             .OrderByDescending(x => x.Score).ThenBy(x => x.Card.MasteryScore ?? 0).ThenBy(x => x.Card.DueAt).ThenBy(x => x.Card.Id))
         {
             if (chosenCards.Count >= maxCards) break;
