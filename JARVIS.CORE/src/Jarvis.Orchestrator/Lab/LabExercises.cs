@@ -59,11 +59,36 @@ public static class LabExercises
 
     /// <summary>
     /// The exercise as a training question (ADR 0055 plan slice 3): same id and version, capacity and data-model under system design and
-    /// algorithms under C#; the prompt is the task, and the reference is the worked solution, computed now by the pinned calculator.
+    /// algorithms under C#; the prompt is the task. E224-3: the reference is empty, so no drill step ever stores a solution; the worked
+    /// solution is computed by the pinned calculator only when a step may be shown (<see cref="WorkedSolution"/>).
     /// </summary>
     public static TrainingQuestion AsQuestion(LabExercise exercise) => new(exercise.Id, exercise.Version,
-        exercise.Kind == Algorithm ? LearningDomain.CSharpDotNet : LearningDomain.SystemDesign, exercise.Title, exercise.Task,
-        "Worked solution: " + Canonical(exercise, Solution(exercise)), [], "");
+        exercise.Kind == Algorithm ? LearningDomain.CSharpDotNet : LearningDomain.SystemDesign, exercise.Title, exercise.Task, "", [], "");
+
+    /// <summary>
+    /// The worked solution of exactly this exercise version, computed now by its pinned calculator; the replay-unavailable notice when
+    /// that version or its calculator is no longer here. Never a stored text and never another version's answer.
+    /// </summary>
+    public static string WorkedSolution(Guid id, int version)
+    {
+        if (Find(id, version) is not { } exercise) return ReplayUnavailable;
+        try { return "Worked solution: " + Canonical(exercise, Solution(exercise)); }
+        catch (DomainException) { return ReplayUnavailable; }
+    }
+
+    /// <summary>
+    /// E224-2: the prediction's graded content as unambiguous structured data, for the request fingerprint: only the fields the
+    /// exercise's criteria read (figures by criterion name, in criterion order), with findings kept as a sorted list rather than joined
+    /// display text. Two predictions with the same normalized form always get the same grade and the same stored answer.
+    /// </summary>
+    public static object Normalized(LabExercise exercise, LabPrediction prediction) => new
+    {
+        Figures = exercise.Kind == Capacity ? exercise.Criteria.Select(c => prediction.Figures?.TryGetValue(c, out var v) == true ? (double?)v : null).ToArray() : null,
+        Result = exercise.Criteria.Contains("Result") ? prediction.Result?.ToArray() : null,
+        Comparisons = exercise.Criteria.Contains("Comparisons") ? prediction.Comparisons : null,
+        Swaps = exercise.Criteria.Contains("Swaps") ? prediction.Swaps : null,
+        Findings = exercise.Criteria.Contains("Findings") ? prediction.Findings?.Order(StringComparer.Ordinal).ToArray() : null,
+    };
 
     /// <summary>The prediction that meets every criterion, computed by the exercise's pinned calculator.</summary>
     public static LabPrediction Solution(LabExercise exercise) => exercise.Kind switch
@@ -140,8 +165,11 @@ public static class LabExercises
 
     private static void RequireBounded(LabPrediction prediction)
     {
-        Guard.Require((prediction.Findings?.Count ?? 0) <= MaxFindings && (prediction.Findings?.All(f => f.Length <= 250) ?? true), 400,
-            $"A prediction can list at most {MaxFindings} findings.");
+        // E224-1: JSON can put a null inside a list whatever the annotations say, so members are checked before they're read.
+        Guard.Require(prediction is not null, 400, "Give a prediction.");
+        Guard.Require((prediction!.Findings?.Count ?? 0) <= MaxFindings && (prediction.Findings?.All(f => f is not null && f.Length <= 250) ?? true), 400,
+            $"A prediction can list at most {MaxFindings} findings, each a rule@entity of at most 250 characters.");
+        Guard.Require(prediction.Figures?.Keys.All(k => k is not null) ?? true, 400, "Every figure needs its criterion name.");
         Guard.Require((prediction.Figures?.Count ?? 0) <= MaxFigures && (prediction.Figures?.All(f => f.Key.Length <= 100 && double.IsFinite(f.Value)) ?? true), 400,
             $"A prediction can give at most {MaxFigures} finite figures.");
         Guard.Require((prediction.Result?.Count ?? 0) <= MaxResult, 400, $"A predicted result can have at most {MaxResult} numbers.");

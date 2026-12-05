@@ -36,7 +36,8 @@ public sealed class TrainingService(IRuntimeStore store, ISessionReader sessions
             var payload = request.Prediction is null ? null : Lab.LabExercises.Grade(exercise, request.Prediction);
             var labText = payload?.Prediction ?? "";
             return new(request, question, labText, LabFingerprint(SubmitFingerprint(request.SessionId, question.Id, question.Version, request.Mode, labText,
-                request.Skipped, request.DrillId, request.StepIndex, request.Confidence), request.Prediction is not null), payload, true);
+                request.Skipped, request.DrillId, request.StepIndex, request.Confidence), request.Prediction is null ? null : Lab.LabExercises.Normalized(exercise, request.Prediction)),
+                payload, true);
         }
         Guard.Require(request.Prediction is null, 400, "Only a lab exercise takes a prediction.");
         var text = request.Skipped ? "" : Guard.Text(request.Text, "Answer", 20000);
@@ -57,8 +58,9 @@ public sealed class TrainingService(IRuntimeStore store, ISessionReader sessions
         return confidence is null ? shape : Hash(new { Shape = shape, Confidence = confidence });
     }
 
-    // A lab prediction wraps the unchanged shape (whose text is the prediction's canonical text), so other receipts keep their fingerprint.
-    private static string LabFingerprint(string shape, bool predicted) => predicted ? Hash(new { Shape = shape, Lab = "lab-prediction-v1" }) : shape;
+    // A lab prediction wraps the unchanged shape, so other receipts keep their fingerprint. E224-2: it binds the normalized structured
+    // prediction (Normalized), not its display text, so two predictions that render alike but grade differently never share a request.
+    private static string LabFingerprint(string shape, object? normalized) => normalized is null ? shape : Hash(new { Shape = shape, Lab = "lab-prediction-v2", Prediction = normalized });
 
     public async Task<TrainingAttempt> SubmitAsync(SubmitTrainingAnswerRequest request, CancellationToken ct)
     {
