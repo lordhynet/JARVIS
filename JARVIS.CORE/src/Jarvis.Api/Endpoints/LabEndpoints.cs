@@ -2,6 +2,7 @@ using Jarvis.Api.Security;
 using Jarvis.Contracts;
 using Jarvis.Orchestrator.Lab;
 using Jarvis.Orchestrator.Runtime;
+using Jarvis.Orchestrator.Training;
 
 namespace Jarvis.Api.Endpoints;
 
@@ -31,12 +32,25 @@ public static class LabEndpoints
             new LabAccessView(true, context.User.HasClaim("jarvis_actor", "owner") ? "owner" : "device"));
         // ADR 0055 §3a and §4: free calculators and the exercise catalogue, for the owner and a granted Lab device. Calculators return
         // the full result and store nothing; exercises show the task and fixed inputs, never a solution. No AI call.
-        group.MapPost("/labs/capacity", (CapacityInput input) => CapacityLab.Estimate(input));
-        group.MapPost("/labs/algorithm", (LabAlgorithmRequest request) => LabCalculators.Algorithm(request));
-        group.MapPost("/labs/data-model", (DataModel model) => DataModelLab.Check(model));
-        group.MapGet("/labs/exercises", () => LabExercises.All.Select(LabCalculators.View).ToArray());
-        group.MapGet("/labs/exercises/{key}", (string key) =>
-            LabExercises.All.SingleOrDefault(x => x.Key == key) is { } e ? LabCalculators.View(e) : throw new DomainException(404, "There's no exercise with that key."));
+        // ADR 0055 §3: the result is computed only after the open-task check, so an open exam task's exact inputs are never answered.
+        group.MapPost("/labs/capacity", async (CapacityInput input, IRuntimeReader reader, CancellationToken ct) =>
+        { await reader.ReadAsync(s => { LabCalculators.RequireNotOpenTask(s, input); return 0; }, ct); return CapacityLab.Estimate(input); });
+        group.MapPost("/labs/algorithm", async (LabAlgorithmRequest request, IRuntimeReader reader, CancellationToken ct) =>
+        {
+            var trace = LabCalculators.Algorithm(request);                                         // validates the shape; stores nothing
+            await reader.ReadAsync(s => { LabCalculators.RequireNotOpenTask(s, request); return 0; }, ct);
+            return trace;
+        });
+        group.MapPost("/labs/data-model", async (DataModel model, IRuntimeReader reader, CancellationToken ct) =>
+        {
+            var report = DataModelLab.Check(model);                                                // validates the shape; stores nothing
+            await reader.ReadAsync(s => { LabCalculators.RequireNotOpenTask(s, model); return 0; }, ct);
+            return report;
+        });
+        group.MapGet("/labs/exercises", (IRuntimeReader reader, CancellationToken ct) => reader.ReadAsync(s =>
+        { var withheld = ExamPolicy.Withheld(s); return LabExercises.All.Select(e => LabCalculators.View(e, withheld)).ToArray(); }, ct));
+        group.MapGet("/labs/exercises/{key}", (string key, IRuntimeReader reader, CancellationToken ct) => reader.ReadAsync(s =>
+            LabExercises.All.SingleOrDefault(x => x.Key == key) is { } e ? LabCalculators.View(e, ExamPolicy.Withheld(s)) : throw new DomainException(404, "There's no exercise with that key."), ct));
         group.MapGet("/notebooks", (HttpContext context, LabNotebookService notebooks, CancellationToken ct) =>
             notebooks.ListAsync(Actor(context), ct));
         group.MapGet("/notebooks/{id:guid}", (Guid id, HttpContext context, LabNotebookService notebooks, CancellationToken ct) =>
