@@ -9,6 +9,7 @@ import { initTravel } from './travel.js';
 import { initRecordings } from './recordings.js';
 import { initSources } from './sources.js';
 import { initRecall } from './recall.js';
+import { initLabs } from './labs.js';
 import { qrSvg } from './qr.js';
 let liveVoice;
 let connectionGeneration = 0;
@@ -131,6 +132,7 @@ const planning = initPlanning({ api, node, button, notice });
 const travel = initTravel({ api, node, button, notice });
 const sources = initSources({ api, node, button, notice });
 const recall = initRecall({ api, node, button, notice });
+const labs = initLabs({ api, node, button, notice });
 const recordings = initRecordings({ api, node, button, notice, openPractice: async id => {
   await openSession(id); document.querySelector('[data-tab="sessions"]').click();
   notice('Private interview activity selected. Start Everyday voice with cloud consent, then ask JARVIS to resume coaching.');
@@ -138,7 +140,7 @@ const recordings = initRecordings({ api, node, button, notice, openPractice: asy
 const privacy = initPrivacy({ api, node, button, notice, onErased: () => {
   connectionGeneration++;
   clearBrowserAccess(true);
-  stopAudio(); liveVoice.clear(); intelligence.clear(); extraModules.clear(); planning.clear(); travel.clear(); sources.clear(); recall.clear(); recordings.clear(); imports.clear(); notifications.clear(); state.session = null; state.devices = []; state.registered = false;
+  stopAudio(); liveVoice.clear(); intelligence.clear(); extraModules.clear(); planning.clear(); travel.clear(); sources.clear(); recall.clear(); labs.clear(); recordings.clear(); imports.clear(); notifications.clear(); state.session = null; state.devices = []; state.registered = false;
   for (const id of ['session-list', 'device-list', 'learning-list', 'tool-list', 'device-command-list', 'messages', 'checkpoints', 'briefing-content', 'integration-list']) $(id)?.replaceChildren();
   for (const field of document.querySelectorAll('[data-panel] input,[data-panel] textarea')) { if (field.type === 'checkbox' || field.type === 'radio') field.checked = false; else field.value = ''; }
   for (const id of ['selected-title', 'owner', 'handoff-state']) $(id).textContent = '';
@@ -151,7 +153,7 @@ document.querySelectorAll('[data-tab]').forEach(tab => tab.addEventListener('cli
   document.querySelectorAll('[data-panel]').forEach(p => p.hidden = p.dataset.panel !== tab.dataset.tab);
   $('page-title').textContent = tab.textContent;
   if (!state.key) return;
-  try { if (tab.dataset.tab === 'sessions') { await loadSessions(); await loadDevices(); } if (tab.dataset.tab === 'devices') await loadDevices(); if (tab.dataset.tab === 'learning') await loadLearning(); if (tab.dataset.tab === 'tools') await loadTools(); if (tab.dataset.tab === 'agents') await intelligence.load(); if (tab.dataset.tab === 'privacy') await privacy.load(); if (tab.dataset.tab === 'planning') await planning.load(); if (tab.dataset.tab === 'imports') await imports.load(); if (tab.dataset.tab === 'briefing') await travel.load(); if (tab.dataset.tab === 'recordings') await recordings.load(); if (tab.dataset.tab === 'sources') await sources.load(); if (tab.dataset.tab === 'recall') await recall.load(); await extraModules.load(tab.dataset.tab); } catch (e) { notice(e.message, true); }
+  try { if (tab.dataset.tab === 'sessions') { await loadSessions(); await loadDevices(); } if (tab.dataset.tab === 'devices') await loadDevices(); if (tab.dataset.tab === 'learning') await loadLearning(); if (tab.dataset.tab === 'tools') await loadTools(); if (tab.dataset.tab === 'agents') await intelligence.load(); if (tab.dataset.tab === 'privacy') await privacy.load(); if (tab.dataset.tab === 'planning') await planning.load(); if (tab.dataset.tab === 'imports') await imports.load(); if (tab.dataset.tab === 'briefing') await travel.load(); if (tab.dataset.tab === 'recordings') await recordings.load(); if (tab.dataset.tab === 'sources') await sources.load(); if (tab.dataset.tab === 'recall') await recall.load(); if (tab.dataset.tab === 'labs') await labs.load(); await extraModules.load(tab.dataset.tab); } catch (e) { notice(e.message, true); }
 }));
 on('connect-form', 'submit', async () => {
   connectionGeneration++;
@@ -169,7 +171,7 @@ on('connect-form', 'submit', async () => {
   $('api-key').value = ''; $('login').hidden = true; $('workspace').hidden = false; $('connection').textContent = 'Connected'; notice('Connected. Your saved sessions are ready.');
   await liveVoice.refresh();
 });
-on('disconnect', 'click', () => { connectionGeneration++; stopAudio(); clearBrowserAccess(true); document.getElementById('verify-device')?.remove(); liveVoice.clear(); intelligence.clear(); extraModules.clear(); planning.clear(); travel.clear(); sources.clear(); recall.clear(); recordings.clear(); imports.clear(); notifications.clear(); privacy.clear(); state.key = ''; $('owner-key').value = ''; state.session = null; state.registered = false; $('workspace').hidden = true; $('login').hidden = false; $('connection').textContent = 'Disconnected'; $('notice').hidden = true; });
+on('disconnect', 'click', () => { connectionGeneration++; stopAudio(); clearBrowserAccess(true); document.getElementById('verify-device')?.remove(); liveVoice.clear(); intelligence.clear(); extraModules.clear(); planning.clear(); travel.clear(); sources.clear(); recall.clear(); labs.clear(); recordings.clear(); imports.clear(); notifications.clear(); privacy.clear(); state.key = ''; $('owner-key').value = ''; state.session = null; state.registered = false; $('workspace').hidden = true; $('login').hidden = false; $('connection').textContent = 'Disconnected'; $('notice').hidden = true; });
 function renderBrowserAccess() {
   if (!$('browser-access-status')) return;
   $('browser-access-status').textContent = browserAccess?.enrolled
@@ -305,9 +307,18 @@ on('test-device', 'click', async () => {
 on('handoff', 'click', async () => { const target = $('target-device').value; if (!target) throw new Error('Choose an online, verified target device.'); const summary = $('checkpoint-summary').value || selected().currentTask || 'Continue the current conversation and saved transcript.'; state.session = await api(`/sessions/${selected().id}/handoff`, { fromDeviceId: deviceId, toDeviceId: target, summary }); renderSession(); });
 for (const [id, action] of [['handoff-ready', 'ready'], ['handoff-complete', 'complete'], ['handoff-cancel', 'cancel']]) on(id, 'click', async () => { state.session = await api(`/sessions/${selected().id}/handoff/${action}`, { handoffId: selected().handoff.id, deviceId }); renderSession(); });
 async function loadLearning() {
-  const cards = await api('/learning?due=true'); $('learning-list').replaceChildren();
+  // E223-1: the whole load belongs to the connection it started on. The optional assistance read may fail on this connection (then the
+  // cards show without the label), but after erase or disconnect nothing from it is drawn, so cleared cards never come back.
+  const generation = connectionGeneration;
+  const cards = await api('/learning?due=true');
+  // ADR 0052 §5: a card says how many of its attempts were assisted and so not counted.
+  const assistance = await api('/training/learning/assistance').catch(() => []);
+  if (generation !== connectionGeneration) return;
+  const assisted = new Map(assistance.map(x => [x.questionId, x.assistedNotCounted]));
+  $('learning-list').replaceChildren();
   if (!cards.length) $('learning-list').append(node('p', 'All caught up. Add a card or come back when one is due.', 'muted'));
   for (const card of cards) { const div = node('div', '', 'list-item'); const started = Date.now(); div.append(node('small', card.domain), node('p', card.prompt));
+    if (assisted.get(card.id)) { const note = node('small', `${assisted.get(card.id)} assisted attempt${assisted.get(card.id) === 1 ? '' : 's'} not counted`); note.dataset.assisted = card.id; div.append(note); }
     if (card.sourceRecordingId) div.append(button('Open private interview practice', () => recordings.open(card.sourceRecordingId)));
     // ADR 0049 §7: a Lab card says where it came from and who checked it, never just "verified".
     if (card.labProvenance) { const from = card.labProvenance; const label = node('p', `AI-written from ${from.sourceName}; checked by Core's rules; accepted by you.`, 'muted'); label.dataset.lab = card.id;
