@@ -37,3 +37,58 @@ test('the owner sizes a service on the capacity page', async ({ page }) => {
   await expect(panel.locator('[data-figure]')).toHaveCount(0);
   expect(bodies.every(body => Object.keys(body).length === 7)).toBe(true);
 });
+
+// E227-1: a blank assumption is missing, not zero. Each of headroom, write fraction and retention, blanked, shows which assumption is
+// missing and sends nothing; an explicit 0 is a real value (0% headroom: ceil(1200/200) = 6 workers). An older answer released after a
+// field went blank never replaces the notice. After the shell's erase wipe blanks every field, opening the page again restores the
+// public defaults instead of sending zeros.
+test('a blank capacity assumption is missing, never zero', async ({ page }) => {
+  const bodies = []; let hold = false, release, held = false;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route(url => url.pathname === '/api/lab/v1/labs/capacity', async route => {
+    bodies.push(route.request().postDataJSON());
+    if (hold) { hold = false; const response = await route.fetch(); held = true; await gate; return route.fulfill({ response }); }
+    return route.continue();
+  });
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill('browser-test-only-key');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  const tab = page.getByRole('button', { name: 'Lab calculators', exact: true });
+  await tab.click();
+  const panel = page.locator('[data-panel=labs]');
+  const workers = panel.locator('[data-figure="Workers"]');
+  await expect(workers.getByText('Workers: 8 workers')).toBeVisible();
+
+  for (const [label, key] of [['Headroom percent', 'headroomPercent'], ['Write fraction', 'writeFraction'], ['Retention days', 'retentionDays']]) {
+    const before = bodies.length;
+    await panel.getByLabel(label, { exact: true }).fill('');
+    await expect(panel.locator('[data-capacity-missing]')).toContainText(label.toLowerCase());
+    await expect(panel.locator('[data-figure]')).toHaveCount(0);
+    await page.waitForTimeout(400);                                                              // past the debounce
+    expect(bodies.length).toBe(before);                                                          // nothing sent
+    await panel.getByLabel(label, { exact: true }).fill('0');                                    // an explicit zero is sent as 0
+    await expect.poll(() => bodies.at(-1)?.[key]).toBe(0);
+    await expect(panel.locator('[data-figure]').first()).toBeVisible();
+    await panel.getByLabel(label, { exact: true }).fill(key === 'headroomPercent' ? '25' : key === 'writeFraction' ? '0.5' : '7');
+  }
+  await panel.getByLabel('Headroom percent', { exact: true }).fill('0');
+  await expect(workers.getByText('Workers: 6 workers')).toBeVisible();
+  await panel.getByLabel('Headroom percent', { exact: true }).fill('25');
+  await expect(workers.getByText('Workers: 8 workers')).toBeVisible();
+
+  // An older answer released after a field went blank: the notice stays.
+  hold = true;
+  await panel.getByLabel('Peak requests per second', { exact: true }).fill('2400');
+  await expect.poll(() => held).toBe(true);
+  await panel.getByLabel('Peak requests per second', { exact: true }).fill('');
+  await expect(panel.locator('[data-capacity-missing]')).toBeVisible();
+  release(); await page.waitForTimeout(500);
+  await expect(panel.locator('[data-capacity-missing]')).toBeVisible();
+  await expect(panel.locator('[data-figure]')).toHaveCount(0);
+
+  // The shell's erase wipe blanks every panel field after the page's own clear; opening the page again restores the defaults.
+  await page.evaluate(() => { for (const field of document.querySelectorAll('[data-panel] input,[data-panel] textarea')) { if (field.type === 'checkbox' || field.type === 'radio') field.checked = false; else field.value = ''; } });
+  await page.getByRole('button', { name: 'Conversations', exact: true }).click();
+  await tab.click();
+  await expect(workers.getByText('Workers: 8 workers')).toBeVisible();
+  expect(bodies.at(-1)).toEqual({ peakRequestsPerSecond: 1200, meanPayloadBytes: 2000, writeFraction: 0.5, retentionDays: 7, perWorkerRequestsPerSecond: 200, headroomPercent: 25, replicationFactor: 2 });
+});

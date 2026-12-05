@@ -44,3 +44,16 @@ test('the owner checks a data model and fixes it', async ({ page }) => {
   await expect(findings.locator('[data-finding]')).toHaveCount(0);
   expect(bodies.length).toBe(before);
 });
+
+// E227-1 carried here: after the shell's erase wipe blanks the model text, reopening the page restores the sample model.
+test('the sample model comes back after the erase wipe', async ({ page }) => {
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill('browser-test-only-key');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  const tab = page.getByRole('button', { name: 'Lab calculators', exact: true }); await tab.click();
+  const panel = page.locator('[data-panel=labs]');
+  await page.evaluate(() => { for (const field of document.querySelectorAll('[data-panel] input,[data-panel] textarea')) { if (field.type === 'checkbox' || field.type === 'radio') field.checked = false; else field.value = ''; } });
+  await page.getByRole('button', { name: 'Conversations', exact: true }).click(); await tab.click();
+  await expect(panel.getByLabel('Model', { exact: true })).toHaveValue(/^OrderLine: order_id pk/);
+  await panel.getByRole('button', { name: 'Check model', exact: true }).click();
+  await expect(panel.locator('[data-model-findings] [data-finding="2nf-partial-dependency"]')).toBeVisible();
+});
