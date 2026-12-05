@@ -99,6 +99,17 @@ public interface ICoreTransactionWrites
     Task<IReadOnlyList<LabPlanRevisionRecord>> ListLabPlanRevisionsAsync(string ownerScope, int limit) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     // Adds the next revision (exactly latest + 1, request id unused) and drops the oldest beyond LabPlanLimits.Revisions.
     Task AddLabPlanRevisionAsync(LabPlanRevisionRecord revision) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    // ADR 0056 §1: remembered interview records and their questions. Lists include soft-deleted rows (callers filter); counts are
+    // of live records. A record's request id belongs to one record only.
+    Task<InterviewRecord?> ReadInterviewRecordAsync(string ownerScope, Guid id) => throw new DomainException(503, "Interview storage is unavailable in this transaction.");
+    Task<InterviewRecord?> ReadInterviewRecordByRequestAsync(string ownerScope, Guid requestId) => throw new DomainException(503, "Interview storage is unavailable in this transaction.");
+    Task<IReadOnlyList<InterviewRecord>> ListInterviewRecordsAsync(string ownerScope) => throw new DomainException(503, "Interview storage is unavailable in this transaction.");
+    Task SaveInterviewRecordAsync(InterviewRecord record) => throw new DomainException(503, "Interview storage is unavailable in this transaction.");
+    Task<IReadOnlyList<InterviewQuestion>> ListInterviewQuestionsAsync(string ownerScope, Guid recordId) => throw new DomainException(503, "Interview storage is unavailable in this transaction.");
+    Task SaveInterviewQuestionAsync(InterviewQuestion question) => throw new DomainException(503, "Interview storage is unavailable in this transaction.");
+    // ADR 0053 §3: diagnostic receipts, one per owner and request; adding prunes the oldest beyond LabDiagnosticLimits.Kept.
+    Task<LabDiagnosticRecord?> ReadLabDiagnosticAsync(string ownerScope, Guid requestId) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
+    Task AddLabDiagnosticAsync(LabDiagnosticRecord diagnostic) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     // ADR 0049: published items. Counted across sources; listed per source (optionally one version) for quarantine; found by publish request or prompt hash.
     Task<int> CountPublishedLabItemsAsync(string ownerScope) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task<IReadOnlyList<LabDerivedItemRecord>> ListPublishedLabItemsAsync(string ownerScope, string sourceKey, int? versionSequence = null) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
@@ -318,6 +329,9 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
         private readonly Dictionary<(string Owner, Guid Id), LabOverlayDecisionRecord> stagedDecisions = [];
         private readonly Dictionary<(string Owner, int Revision), LabPlanRevisionRecord?> stagedPlans = [];
         private readonly Dictionary<(string Owner, Guid Id), LabSourceNoteRecord> stagedNotes = [];
+        private readonly Dictionary<(string Owner, Guid Request), LabDiagnosticRecord?> stagedDiagnostics = [];
+        private readonly Dictionary<(string Owner, Guid Id), InterviewRecord> stagedInterviews = [];
+        private readonly Dictionary<(string Owner, Guid Id), InterviewQuestion> stagedInterviewQuestions = [];
         private IEnumerable<LabOverlayRecord> Overlays() =>
             boundary.LabNotebookOverlays.Where(p => !stagedOverlays.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedOverlays.Values.OfType<LabOverlayRecord>());
         public Task<LabAskRequestRecord?> ReadLabAskRequestAsync(string ownerScope, Guid requestId) =>
@@ -381,6 +395,50 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             // E207-1: one note per owner and request id, as PostgreSQL's unique index; an accepted request is never rebound.
             Guard.Require(!Notes(note.OwnerScope).Any(x => x.RequestId == note.RequestId && x.Id != note.Id), 409, "That request id already belongs to another note.");
             stagedNotes[(note.OwnerScope, note.Id)] = note; return Task.CompletedTask;
+        }
+        private IEnumerable<InterviewRecord> Interviews(string ownerScope) =>
+            boundary.InterviewRecords.Where(p => !stagedInterviews.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedInterviews.Values).Where(x => x.OwnerScope == ownerScope);
+        public Task<InterviewRecord?> ReadInterviewRecordAsync(string ownerScope, Guid id) => Task.FromResult(Interviews(ownerScope).SingleOrDefault(x => x.Id == id));
+        public Task<InterviewRecord?> ReadInterviewRecordByRequestAsync(string ownerScope, Guid requestId) =>
+            Task.FromResult(Interviews(ownerScope).SingleOrDefault(x => x.RequestId == requestId));
+        public Task<IReadOnlyList<InterviewRecord>> ListInterviewRecordsAsync(string ownerScope) =>
+            Task.FromResult<IReadOnlyList<InterviewRecord>>(Interviews(ownerScope).OrderByDescending(x => x.Date).ThenBy(x => x.Id).ToArray());
+        public Task SaveInterviewRecordAsync(InterviewRecord record)
+        {
+            var existing = Interviews(record.OwnerScope).ToArray();
+            Guard.Require(!existing.Any(x => x.RequestId == record.RequestId && x.Id != record.Id), 409, "That request id already belongs to another interview.");
+            Guard.Require(existing.Any(x => x.Id == record.Id) || existing.Count(x => x.DeletedAt is null) < InterviewLimits.Records, 409,
+                $"You have {InterviewLimits.Records} interview records. Delete one before adding another.");
+            stagedInterviews[(record.OwnerScope, record.Id)] = record; return Task.CompletedTask;
+        }
+        private IEnumerable<InterviewQuestion> InterviewQuestions(string ownerScope) =>
+            boundary.InterviewQuestions.Where(p => !stagedInterviewQuestions.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedInterviewQuestions.Values)
+                .Where(x => x.OwnerScope == ownerScope);
+        public Task<IReadOnlyList<InterviewQuestion>> ListInterviewQuestionsAsync(string ownerScope, Guid recordId) =>
+            Task.FromResult<IReadOnlyList<InterviewQuestion>>(InterviewQuestions(ownerScope).Where(x => x.RecordId == recordId).OrderBy(x => x.Position).ThenBy(x => x.Id).ToArray());
+        public Task SaveInterviewQuestionAsync(InterviewQuestion question)
+        {
+            var siblings = InterviewQuestions(question.OwnerScope).Where(x => x.RecordId == question.RecordId).ToArray();
+            var same = InterviewQuestions(question.OwnerScope).SingleOrDefault(x => x.Id == question.Id);
+            Guard.Require(same is null || same.RecordId == question.RecordId, 409, "That question id belongs to another interview.");
+            Guard.Require(siblings.Any(x => x.Id == question.Id) || siblings.Length < InterviewLimits.QuestionRows, 409, "That interview has too many questions.");
+            Guard.Require(question.DeletedAt is not null || siblings.Any(x => x.Id == question.Id && x.DeletedAt is null) ||
+                siblings.Count(x => x.DeletedAt is null) < InterviewLimits.Questions, 409, $"An interview can hold at most {InterviewLimits.Questions} questions.");
+            stagedInterviewQuestions[(question.OwnerScope, question.Id)] = question; return Task.CompletedTask;
+        }
+        private IEnumerable<LabDiagnosticRecord> Diagnostics(string ownerScope) =>
+            boundary.LabDiagnostics.Where(p => !stagedDiagnostics.ContainsKey(p.Key)).Select(p => p.Value)
+                .Concat(stagedDiagnostics.Values.OfType<LabDiagnosticRecord>()).Where(x => x.OwnerScope == ownerScope);
+        public Task<LabDiagnosticRecord?> ReadLabDiagnosticAsync(string ownerScope, Guid requestId) =>
+            Task.FromResult(Diagnostics(ownerScope).SingleOrDefault(x => x.RequestId == requestId));
+        public Task AddLabDiagnosticAsync(LabDiagnosticRecord diagnostic)
+        {
+            var kept = Diagnostics(diagnostic.OwnerScope).ToArray();
+            Guard.Require(kept.All(x => x.RequestId != diagnostic.RequestId), 409, "That diagnostic request was already recorded.");
+            stagedDiagnostics[(diagnostic.OwnerScope, diagnostic.RequestId)] = diagnostic;
+            foreach (var old in kept.OrderByDescending(x => x.At).ThenByDescending(x => x.RequestId).Skip(LabDiagnosticLimits.Kept - 1))
+                stagedDiagnostics[(old.OwnerScope, old.RequestId)] = null;
+            return Task.CompletedTask;
         }
         private IEnumerable<LabPlanRevisionRecord> Plans(string ownerScope) =>
             boundary.LabPlanRevisions.Where(p => !stagedPlans.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedPlans.Values.OfType<LabPlanRevisionRecord>())
@@ -561,6 +619,9 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             foreach (var (key, decision) in stagedDecisions) boundary.LabOverlayDecisions[key] = decision;
             foreach (var (key, plan) in stagedPlans) { if (plan is null) boundary.LabPlanRevisions.Remove(key); else boundary.LabPlanRevisions[key] = plan; }
             foreach (var (key, note) in stagedNotes) boundary.LabSourceNotes[key] = note;
+            foreach (var (key, d) in stagedDiagnostics) { if (d is null) boundary.LabDiagnostics.Remove(key); else boundary.LabDiagnostics[key] = d; }
+            foreach (var (key, r) in stagedInterviews) boundary.InterviewRecords[key] = r;
+            foreach (var (key, q) in stagedInterviewQuestions) boundary.InterviewQuestions[key] = q;
             foreach (var (owner, pin) in stagedPins) { if (pin is null) boundary.LabSourcePins.Remove(owner); else boundary.LabSourcePins[owner] = pin; }
             boundary.ForgeProtectedRecords.AddRange(stagedProtected);
             // Remove every encrypted revision and its retry material, including newly staged values.
