@@ -49,6 +49,7 @@ public static class CqrsRegistration
         services.AddSingleton<Jarvis.Orchestrator.Lab.LabPlanService>();
         services.AddSingleton<Jarvis.Orchestrator.Lab.LabSourceService>();
         services.AddSingleton<Jarvis.Orchestrator.Interviews.InterviewRecordPrivacy>();
+        services.AddSingleton<Jarvis.Orchestrator.Interviews.InterviewRecordService>();
         services.AddSingleton<Jarvis.Orchestrator.Lab.ILabSourceRootRule, Jarvis.Api.Ingestion.IngestionRootRule>();
         services.AddSingleton<Jarvis.Orchestrator.Lab.LabSourceNoteService>();
         services.AddSingleton<Jarvis.Orchestrator.Lab.LabSourcePinChallenges>();
