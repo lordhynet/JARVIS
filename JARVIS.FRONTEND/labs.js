@@ -70,7 +70,7 @@ export function initLabs({ api, node, button, notice }) {
   for (const name of ALGORITHMS) { const option = document.createElement('option'); option.value = name; option.textContent = name; algorithm.append(option); }
   const text = label => { const input = document.createElement('input'); input.type = 'text'; input.setAttribute('aria-label', label); return input; };
   const values = text('Values'), target = text('Target'), nodes = text('Nodes'), edges = text('Edges'), start = text('Start node');
-  values.value = '3, 1, 2'; target.value = '9'; nodes.value = '4'; edges.value = '0-1, 1-2, 2-3'; start.value = '0';
+  restoreAlgorithmDefaults();
   const player = node('div', '', 'stack'); player.dataset.algorithmPlayer = '';
   const showFields = () => {
     const graph = algorithm.value === 'bfs' || algorithm.value === 'dfs';
@@ -131,6 +131,13 @@ export function initLabs({ api, node, button, notice }) {
   async function estimate() {
     clearTimeout(timer);
     const token = generation, mine = ++sequence;
+    // E227-1: a blank box is a missing assumption, never a zero (an explicit 0 is a real value). Nothing is sent until all seven are
+    // given, and any older answer still on its way is dropped by the sequence above.
+    const missing = CAPACITY.filter(spec => fields[spec.key].value.trim() === '');
+    if (missing.length) {
+      const hint = node('p', `Fill in ${missing.map(spec => spec.label.toLowerCase()).join(', ')} to see the estimate.`); hint.dataset.capacityMissing = '';
+      result.replaceChildren(hint); return;
+    }
     const body = Object.fromEntries(CAPACITY.map(spec => [spec.key, Number(fields[spec.key].value)]));
     try {
       const view = await api('/lab/v1/labs/capacity', body, 'POST');
@@ -177,10 +184,24 @@ export function initLabs({ api, node, button, notice }) {
   const format = value => Number.isInteger(value) ? value.toLocaleString('en-GB') : value.toLocaleString('en-GB', { maximumFractionDigits: 2 });
 
   return {
-    async load() { await estimate(); },
+    async load() {
+      // After an erase the shell blanks every panel field (after clear() ran), so a fully blank form means "start again": the public
+      // defaults come back rather than missing values.
+      if (CAPACITY.every(spec => fields[spec.key].value === '')) restoreDefaults();
+      if ([values, target, nodes, edges, start].every(field => field.value === '')) restoreAlgorithmDefaults();
+      if (source.value === '') source.value = SAMPLE_MODEL;                                   // the model text too
+      await estimate();
+    },
     clear() {
-      generation++; clearTimeout(timer); result.replaceChildren(); findings.replaceChildren(); source.value = SAMPLE_MODEL; stop(); traced = null; steps = []; position = 0; player.replaceChildren();
-      for (const spec of CAPACITY) { fields[spec.key].value = String(spec.value); sliders[spec.key].value = String(spec.value); }
+      generation++; clearTimeout(timer); result.replaceChildren(); findings.replaceChildren(); stop(); traced = null; steps = []; position = 0; player.replaceChildren();
+      restoreDefaults(); restoreAlgorithmDefaults(); source.value = SAMPLE_MODEL;
     },
   };
+
+  function restoreDefaults() {
+    for (const spec of CAPACITY) { fields[spec.key].value = String(spec.value); sliders[spec.key].value = String(spec.value); }
+  }
+  function restoreAlgorithmDefaults() {
+    values.value = '3, 1, 2'; target.value = '9'; nodes.value = '4'; edges.value = '0-1, 1-2, 2-3'; start.value = '0';
+  }
 }

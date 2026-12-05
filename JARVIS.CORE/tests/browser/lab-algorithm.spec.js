@@ -51,3 +51,18 @@ test('the owner steps through a sort and a graph walk', async ({ page }) => {
   await expect(player.locator('[data-step]')).toHaveCount(0);
   expect(bodies.length).toBe(before);
 });
+
+// E227-1 carried here: the shell's erase wipe blanks every panel field after the page's own clear; reopening the page restores the
+// algorithm defaults, so a trace runs on [3, 1, 2] rather than refusing blank input.
+test('the algorithm defaults come back after the erase wipe', async ({ page }) => {
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill('browser-test-only-key');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  const tab = page.getByRole('button', { name: 'Lab calculators', exact: true }); await tab.click();
+  const panel = page.locator('[data-panel=labs]');
+  await page.evaluate(() => { for (const field of document.querySelectorAll('[data-panel] input,[data-panel] textarea')) { if (field.type === 'checkbox' || field.type === 'radio') field.checked = false; else field.value = ''; } });
+  await page.getByRole('button', { name: 'Conversations', exact: true }).click(); await tab.click();
+  await expect(panel.getByLabel('Values', { exact: true })).toHaveValue('3, 1, 2');
+  await panel.getByLabel('Algorithm', { exact: true }).selectOption('insertion-sort');
+  await panel.getByRole('button', { name: 'Trace', exact: true }).click();
+  await expect(panel.locator('[data-algorithm-player]').getByText('Result [1, 2, 3] · 3 comparisons · 2 swaps · algorithms-v1')).toBeVisible();
+});
