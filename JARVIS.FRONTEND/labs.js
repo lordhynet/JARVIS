@@ -1,6 +1,7 @@
 // Engineering Lab calculators (ADR 0055 §5). The capacity page: sliders for the owner's assumptions, each with an exact number beside
 // it, and Core's full estimate with every formula written out. Core computes, validates and stores nothing; this panel only sends the
 // inputs and shows what Core returns, through textContent only. The newest request wins, so a slow older answer never replaces it.
+const ALGORITHMS = ['insertion-sort', 'merge-sort', 'quick-sort', 'binary-search', 'bfs', 'dfs'];
 const CAPACITY = [
   { key: 'peakRequestsPerSecond', label: 'Peak requests per second', min: 1, max: 100000, step: 1, value: 1200 },
   { key: 'meanPayloadBytes', label: 'Mean payload bytes', min: 1, max: 1000000, step: 1, value: 2000 },
@@ -33,6 +34,73 @@ export function initLabs({ api, node, button, notice }) {
   }
   card.append(inputs, button('Estimate', () => estimate()), result);
   let generation = 0, sequence = 0, timer = null;
+
+  // The algorithm step player (ADR 0055 §5): Core traces its own fixed implementation of the chosen algorithm on the owner's input;
+  // the player steps through that trace (step, back, play, reset) with the running counts. Nothing the owner types is executed here.
+  const algo = node('div', '', 'card'); panel.append(algo);
+  algo.append(node('h2', 'Algorithms'), node('p', 'Trace a sort, a binary search or a graph walk, then step through it. Nothing is saved.'));
+  const algorithm = document.createElement('select'); algorithm.setAttribute('aria-label', 'Algorithm');
+  for (const name of ALGORITHMS) { const option = document.createElement('option'); option.value = name; option.textContent = name; algorithm.append(option); }
+  const text = label => { const input = document.createElement('input'); input.type = 'text'; input.setAttribute('aria-label', label); return input; };
+  const values = text('Values'), target = text('Target'), nodes = text('Nodes'), edges = text('Edges'), start = text('Start node');
+  restoreAlgorithmDefaults();
+  const player = node('div', '', 'stack'); player.dataset.algorithmPlayer = '';
+  const showFields = () => {
+    const graph = algorithm.value === 'bfs' || algorithm.value === 'dfs';
+    values.hidden = graph; target.hidden = algorithm.value !== 'binary-search'; nodes.hidden = edges.hidden = start.hidden = !graph;
+  };
+  algorithm.addEventListener('change', showFields); showFields();
+  algo.append(algorithm, values, target, nodes, edges, start, button('Trace', () => trace()), player);
+  let steps = [], position = 0, playing = null, traced = null;
+
+  function numbers(input, label) {
+    const parts = input.value.split(',').map(x => x.trim()).filter(x => x !== '');
+    if (!parts.every(x => /^-?\d+$/.test(x))) throw Error(`${label}: use whole numbers separated by commas.`);
+    return parts.map(Number);
+  }
+  function whole(input, label) { if (!/^-?\d+$/.test(input.value.trim())) throw Error(`${label}: use a whole number.`); return Number(input.value.trim()); }
+
+  async function trace() {
+    // E228-1: stopping redraws the player, so no Pause stays on screen while the new trace loads.
+    const token = generation; stop(true);
+    try {
+      const graph = algorithm.value === 'bfs' || algorithm.value === 'dfs';
+      const body = graph
+        ? { algorithm: algorithm.value, nodes: whole(nodes, 'Nodes'), start: whole(start, 'Start node'), edges: edges.value.split(',').map(x => x.trim()).filter(x => x !== '').map(pair => {
+            const m = /^(\d+)\s*-\s*(\d+)$/.exec(pair); if (!m) throw Error('Edges: write each as from-to, for example 0-1.'); return { from: Number(m[1]), to: Number(m[2]) }; }) }
+        : { algorithm: algorithm.value, values: numbers(values, 'Values'), ...(algorithm.value === 'binary-search' ? { target: whole(target, 'Target') } : {}) };
+      const view = await api('/lab/v1/labs/algorithm', body, 'POST');
+      if (token !== generation) return;
+      stop(); traced = view; steps = view.steps; position = 0; render();                        // a new trace always starts paused
+    } catch (error) { if (token === generation) { traced = null; steps = []; player.replaceChildren(); notice(error.message, true); } }
+  }
+
+  function render() {
+    if (!traced) { player.replaceChildren(); return; }
+    const step = steps[position];
+    const list = items => `[${items.join(', ')}]`;
+    const current = node('div', '', 'list-item'); current.dataset.step = String(position);
+    current.append(node('strong', `Step ${position + 1} of ${steps.length}: ${step.operation}`),
+      node('p', `Involved: ${list(step.involved)}`), node('p', `State: ${list(step.state)}`),
+      node('p', `Comparisons ${step.comparisons} · swaps ${step.swaps}`));
+    if (step.note) current.append(node('p', step.note));
+    const controls = node('div', '', 'actions');
+    const back = button('Back', () => { stop(); if (position > 0) { position--; render(); } });
+    const forward = button('Step', () => { stop(); if (position < steps.length - 1) { position++; render(); } });
+    // The action matches the label it was drawn with: Pause only ever stops, Play only ever starts.
+    const play = playing ? button('Pause', () => stop(true)) : button('Play', () => run());
+    const reset = button('Reset', () => { stop(); position = 0; render(); });
+    back.disabled = position === 0; forward.disabled = position === steps.length - 1;
+    controls.append(back, forward, play, reset);
+    player.replaceChildren(node('h3', `${traced.algorithm} on ${list(traced.input)}`), current, controls,
+      node('p', `Result ${list(traced.result)} · ${traced.comparisons} comparisons · ${traced.swaps} swaps · ${traced.version}`));
+  }
+  function run() {
+    if (playing || !traced) return;                                                        // never two timers
+    if (position >= steps.length - 1) position = 0;
+    playing = setInterval(() => { if (position < steps.length - 1) { position++; render(); } else stop(true); }, 600); render();
+  }
+  function stop(redraw = false) { if (playing) { clearInterval(playing); playing = null; if (redraw) render(); } }
 
   function schedule() { clearTimeout(timer); timer = setTimeout(() => estimate(), 250); }
 
@@ -68,14 +136,21 @@ export function initLabs({ api, node, button, notice }) {
   return {
     async load() {
       // After an erase the shell blanks every panel field (after clear() ran), so a fully blank form means "start again": the public
-      // defaults come back rather than seven missing values.
+      // defaults come back rather than missing values.
       if (CAPACITY.every(spec => fields[spec.key].value === '')) restoreDefaults();
+      if ([values, target, nodes, edges, start].every(field => field.value === '')) restoreAlgorithmDefaults();
       await estimate();
     },
-    clear() { generation++; clearTimeout(timer); result.replaceChildren(); restoreDefaults(); },
+    clear() {
+      generation++; clearTimeout(timer); result.replaceChildren(); stop(); traced = null; steps = []; position = 0; player.replaceChildren();
+      restoreDefaults(); restoreAlgorithmDefaults();
+    },
   };
 
   function restoreDefaults() {
     for (const spec of CAPACITY) { fields[spec.key].value = String(spec.value); sliders[spec.key].value = String(spec.value); }
+  }
+  function restoreAlgorithmDefaults() {
+    values.value = '3, 1, 2'; target.value = '9'; nodes.value = '4'; edges.value = '0-1, 1-2, 2-3'; start.value = '0';
   }
 }
