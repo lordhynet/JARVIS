@@ -31,7 +31,7 @@ public static partial class CvClaims
         {
             var status = state.CvClaimStatuses.GetValueOrDefault(Key(storyId, x.Hash));
             var card = state.Learning.Values.FirstOrDefault(c => c.CvClaimStoryId == storyId && c.CvClaimHash == x.Hash);
-            return new CvClaimView(x.Hash, x.Text, status?.Mark, status?.MarkedAt, card?.Id);
+            return new CvClaimView(x.Hash, x.Text, status?.Mark, status?.MarkedAt, card?.Id, status?.Revision ?? 0);
         }).ToArray();
     }
 

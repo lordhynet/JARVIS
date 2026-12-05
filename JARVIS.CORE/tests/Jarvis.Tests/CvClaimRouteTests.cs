@@ -33,7 +33,10 @@ public sealed class CvClaimRouteTests
         await Send<CvClaimStatus>(owner, HttpMethod.Post, $"/api/stories/{story.Id}/claims/{kafka}/status", new MarkCvClaimRequest(Guid.NewGuid(), 1, CvClaims.NeedsWork));
         var card = await Send<LearningItem>(owner, HttpMethod.Post, $"/api/stories/{story.Id}/claims/{kafka}/card", new CvClaimCardRequest(Guid.NewGuid(), 1));
         var marked = (await owner.GetFromJsonAsync<CvClaimView[]>($"/api/stories/{story.Id}/claims", LifeScenarioTests.Json))!.Single(c => c.Hash == kafka);
-        Assert.Equal((CvClaims.NeedsWork, card.Id), (marked.Mark, marked.CardId));
+        Assert.Equal((CvClaims.NeedsWork, card.Id, 1), (marked.Mark, marked.CardId, marked.MarkRevision));
+        using (var stale = await owner.PostAsJsonAsync($"/api/stories/{story.Id}/claims/{kafka}/status", new MarkCvClaimRequest(Guid.NewGuid(), 1, CvClaims.Defended), LifeScenarioTests.Json))
+            Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);                                            // must send the shown revision
+        await Send<CvClaimStatus>(owner, HttpMethod.Post, $"/api/stories/{story.Id}/claims/{kafka}/status", new MarkCvClaimRequest(Guid.NewGuid(), 1, CvClaims.NeedsWork, marked.MarkRevision));
 
         await Send<Story>(owner, HttpMethod.Put, $"/api/stories/{story.Id}", new UpdateStoryRequest(1, content with { CvClaims = [Kafka + " (about)", Pg] }));
         var after = (await owner.GetFromJsonAsync<CvClaimView[]>($"/api/stories/{story.Id}/claims", LifeScenarioTests.Json))!;

@@ -23,4 +23,5 @@ public sealed record CvClaimStatus(Guid StoryId, string ClaimHash, string Mark, 
 public sealed record MarkCvClaimRequest(Guid RequestId, int ExpectedStoryVersion, string Mark, int ExpectedMarkRevision = 0);
 public sealed record CvClaimCardRequest(Guid RequestId, int ExpectedStoryVersion);
 // A saved claim as the owner sees it: its identity, its text, its current mark and its practice card, if any.
-public sealed record CvClaimView(string Hash, string Text, string? Mark, DateTimeOffset? MarkedAt, Guid? CardId);
+// MarkRevision is the revision a client sends back as ExpectedMarkRevision to change the mark (0 when the claim has none).
+public sealed record CvClaimView(string Hash, string Text, string? Mark, DateTimeOffset? MarkedAt, Guid? CardId, int MarkRevision = 0);
