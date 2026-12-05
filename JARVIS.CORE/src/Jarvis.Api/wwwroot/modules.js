@@ -28,6 +28,46 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
   const saveAnswer = el('button', 'Save & review text', answerForm, 'primary');
   const feedback = el('div', '', coaching, 'list'); const history = el('div', '', coaching, 'list');
   const reportBox = el('div', '', coaching, 'list');
+  // ADR 0057 §1: CV Attack. Core picks up to five saved claims (unmarked first, then needs work, then defended) with a fixed ladder of
+  // challenges each; the owner steps through them, answers in the existing cv-defence exercise, and marks each claim. No model.
+  const attack = el('div', '', coaching, 'list'); attack.dataset.cvAttack = '';
+  action(coaching, 'Start CV Attack', () => loadAttack());
+  let attackPlan = null, attackIndex = 0, attackRung = 0;
+  async function loadAttack() {
+    const epoch = guideEpoch; const plan = await api('/stories/cv-attack'); if (epoch !== guideEpoch) return;
+    attackPlan = plan; attackIndex = 0; attackRung = 0; renderAttack();
+  }
+  function renderAttack() {
+    attack.replaceChildren(); if (!attackPlan) return;
+    if (!attackPlan.claims.length) { el('p', 'No saved CV claims yet. Add claims to a story in the Story Bank first.', attack); return; }
+    const item = attackPlan.claims[attackIndex]; const challenge = item.ladder[attackRung];
+    el('h4', `Claim ${attackIndex + 1} of ${attackPlan.claims.length}: ${item.claim}`, attack);
+    const status = el('small', `From ${item.storyTitle} · ${item.mark === 'defended' ? 'Defended' : item.mark === 'needs-work' ? 'Needs work' : 'Not marked yet'}`, attack);
+    status.dataset.attackMark = item.mark || '';
+    const question = el('p', `Challenge ${attackRung + 1} of ${item.ladder.length} (${challenge.rung}): ${challenge.question}`, attack); question.dataset.challenge = challenge.rung;
+    const step = (rung, index) => { attackRung = rung; attackIndex = index; renderAttack(); };
+    action(attack, 'Previous challenge', () => step(attackRung - 1, attackIndex)).disabled = attackRung === 0;
+    action(attack, 'Next challenge', () => step(attackRung + 1, attackIndex)).disabled = attackRung === item.ladder.length - 1;
+    action(attack, 'Answer in coaching', () => {
+      const story = stories.find(x => x.id === item.storyId); const index = story?.content.cvClaims?.indexOf(item.claim) ?? -1;
+      if (!exercises.some(x => x.id === attackPlan.exercise) || index < 0) throw Error('Reload Coaching: that claim or exercise is no longer available.');
+      exerciseInput.value = attackPlan.exercise; sourceSelection(); storyInput.value = item.storyId; claims(); claimInput.value = String(index);
+      coachingForm.scrollIntoView({ block: 'start' });
+    });
+    const markAs = value => action(attack, value === 'defended' ? 'Mark defended' : 'Mark needs work', async () => {
+      const epoch = guideEpoch;
+      const saved = await mutate(`attack-mark-${item.storyId}-${item.claimHash}-${item.markRevision}`, `/stories/${item.storyId}/claims/${item.claimHash}/status`,
+        { expectedStoryVersion: item.storyVersion, mark: value, expectedMarkRevision: item.markRevision });
+      if (epoch !== guideEpoch) return;
+      attackPlan.claims[attackIndex] = { ...item, mark: saved.mark, markRevision: saved.revision };
+      if (attackIndex < attackPlan.claims.length - 1) { attackIndex++; attackRung = 0; }                       // on to the next claim
+      renderAttack();
+    });
+    if (item.mark !== 'defended') markAs('defended');
+    if (item.mark !== 'needs-work') markAs('needs-work');
+    action(attack, 'Previous claim', () => step(0, attackIndex - 1)).disabled = attackIndex === 0;
+    action(attack, 'Next claim', () => step(0, attackIndex + 1)).disabled = attackIndex === attackPlan.claims.length - 1;
+  }
   const deliveryBox = el('div', '', coaching, 'card');
   const scenarioBox = el('div', '', coaching, 'card');
   async function loadScenarios() {
@@ -444,6 +484,6 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
       if (tab === 'training') { questions = await api('/training/questions'); const old = questionInput.value; questionInput.replaceChildren(); questions.forEach(x => option(questionInput, `${x.domain} · ${x.title}`, x.id)); if (questions.some(x => x.id === old)) questionInput.value = old; questionBox.textContent = questions.find(x => x.id === questionInput.value)?.prompt || ''; modeCatalog = await api('/training/modes'); const selectedMode = guideMode.value; guideMode.replaceChildren(); modeCatalog.forEach(x => option(guideMode, x.title, x.mode)); if (modeCatalog.some(x => x.mode === selectedMode)) guideMode.value = selectedMode; guideDescription.textContent = modeCatalog.find(x => x.mode === guideMode.value)?.description || ''; await loadGuidedHistory(); }
       if (tab === 'programme') await loadProgramme(); if (tab === 'workflows') await loadWorkflows(); if (tab === 'modules') await loadModules();
     },
-    clear() { guideEpoch++; guided = null; guideDrafts.clear(); guideBody.replaceChildren(); guideHistory.replaceChildren(); guideMode.replaceChildren(); modeCatalog = []; guideDescription.textContent = ""; pending.clear(); drafts.clear(); contextId = null; exercises = []; stories = []; questions = []; prompt = coach = drill = report = programme = editStory = null; coachingForm.reset(); answerForm.reset(); storyForm.reset(); drillForm.reset(); [exerciseInput, storyInput, claimInput, questionInput, promptBox, feedback, history, reportBox, deliveryBox, scenarioBox, storyList, questionBox, drillResult, programmeBody, workBody, moduleList].forEach(x => x.replaceChildren()); promptBox.hidden = answerForm.hidden = true; }
+    clear() { guideEpoch++; attackPlan = null; attack.replaceChildren(); guided = null; guideDrafts.clear(); guideBody.replaceChildren(); guideHistory.replaceChildren(); guideMode.replaceChildren(); modeCatalog = []; guideDescription.textContent = ""; pending.clear(); drafts.clear(); contextId = null; exercises = []; stories = []; questions = []; prompt = coach = drill = report = programme = editStory = null; coachingForm.reset(); answerForm.reset(); storyForm.reset(); drillForm.reset(); [exerciseInput, storyInput, claimInput, questionInput, promptBox, feedback, history, reportBox, deliveryBox, scenarioBox, storyList, questionBox, drillResult, programmeBody, workBody, moduleList].forEach(x => x.replaceChildren()); promptBox.hidden = answerForm.hidden = true; }
   };
 }
