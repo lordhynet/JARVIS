@@ -1,0 +1,28 @@
+namespace Jarvis.Contracts;
+
+// ADR 0057 §2: a job application under a career goal (an existing PersonalGoal with workflow "career"). Owner data. The link is stored,
+// never fetched; no email or phone is stored. Each status move is recorded with its date. Revision advances on each change; DeletedAt
+// marks a soft delete. Nothing exposes these until the routes slice lands.
+public sealed record JobApplication(string OwnerScope, Guid Id, Guid RequestId, Guid GoalId, string Company, string Role,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Link,
+    string Status, IReadOnlyList<JobApplicationStatusChange> History,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateOnly? AppliedOn,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateOnly? NextFollowUp,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Contact,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Notes,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<Guid>? InterviewRecordIds,
+    DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, int Revision,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? DeletedAt = null);
+
+/// <summary>One recorded status: the status the application moved to and when.</summary>
+public sealed record JobApplicationStatusChange(string Status, DateTimeOffset At);
+
+public static class JobApplicationLimits
+{
+    public const int Applications = 1_000, Company = 120, Role = 120, Link = 500, Contact = 120, Notes = 2_000, Interviews = 20, History = 40;
+    public const string Interested = "interested", Applied = "applied", Screening = "screening", Interviewing = "interviewing", Offer = "offer",
+        Rejected = "rejected", Withdrawn = "withdrawn";
+    /// <summary>The pipeline, in order. An application moves forward along it, or to rejected or withdrawn.</summary>
+    public static readonly IReadOnlyList<string> Pipeline = [Interested, Applied, Screening, Interviewing, Offer];
+    public static readonly IReadOnlyList<string> Statuses = [Interested, Applied, Screening, Interviewing, Offer, Rejected, Withdrawn];
+}
