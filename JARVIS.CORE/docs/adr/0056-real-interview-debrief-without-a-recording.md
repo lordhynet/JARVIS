@@ -1,6 +1,6 @@
 # ADR 0056: Real-interview debrief without a recording
 
-Status: **proposed, revision 3** (master requirements §9.4). Not built. Each implementation slice needs its own exact-source review. R2 answers design review E56-1 (one private interview source identity, mapped into every existing guard) and E56-2 (stable question identity and versions, and deletion that covers the canonical copies). R3 closes the rest of E56-2: deleting one question removes that question's copies inside the shared capture session too.
+Status: **built** (6 December 2026 status update). The design was approved and merged in #193; the implementation was merged in reviewed slices: #200, #213, #214, #220, #233, #234, #236, #242–#244, #246–#252. Not deployed. Design history: **proposed, revision 3** (master requirements §9.4). R2 answers design review E56-1 (one private interview source identity, mapped into every existing guard) and E56-2 (stable question identity and versions, and deletion that covers the canonical copies). R3 closes the rest of E56-2: deleting one question removes that question's copies inside the shared capture session too.
 
 ## Context
 - **The owner asked on 4 December 2026 to build every remaining area,** including interview debriefs.

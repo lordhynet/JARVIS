@@ -1,6 +1,6 @@
 # ADR 0055: Deterministic capacity, algorithm and data-model labs
 
-Status: **proposed, revision 2** (Engineering Lab Phase 3, V12-11). R2 answers design review E55-1 (one canonical path) and E55-2 (a bound lifecycle), and folds in the review's calculator rules. Not built. Each implementation slice needs its own exact-source review.
+Status: **built** (6 December 2026 status update). The design was approved and merged in #192; the implementation was merged in reviewed slices: #195–#197, #209, #210, #217, #221, #222, #224–#230. Not deployed. Design history: **proposed, revision 2** (Engineering Lab Phase 3, V12-11). R2 answers design review E55-1 (one canonical path) and E55-2 (a bound lifecycle), and folds in the review's calculator rules.
 
 ## Context
 - **The owner asked on 4 December 2026 to build every remaining area.**

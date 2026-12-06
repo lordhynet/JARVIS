@@ -1,6 +1,6 @@
 # ADR 0058 — Lab explanations share one storyboard for animation and video
 
-Status: proposed; implementation submitted for independent review. Owner requested both formats on 30 November 2026.
+Status: **built** (6 December 2026 status update). Core storyboards merged in #261 and the phone in #263, both after independent review; not deployed or tried on a device. Originally: proposed; implementation submitted for independent review. Owner requested both formats on 30 November 2026.
 
 ## Decision
 

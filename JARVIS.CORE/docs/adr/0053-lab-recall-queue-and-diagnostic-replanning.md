@@ -1,6 +1,6 @@
 # ADR 0053: Lab recall queue, topic evidence and diagnostic replanning
 
-Status: **proposed** (Engineering Lab Phase 2, V12-09). Not built. Each implementation slice needs its own exact-source review.
+Status: **built** (6 December 2026 status update). The design was approved and merged in #189; the implementation was merged in reviewed slices: #198, #203, #204, #205, #212, #218. Not deployed. Design history: **proposed** (Engineering Lab Phase 2, V12-09).
 
 ## Context
 - **The owner asked on 4 December 2026 to build every remaining area.**
