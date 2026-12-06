@@ -210,7 +210,7 @@ public sealed class InterviewRecordService(ICoreTransaction transaction, TimePro
         }, ct);
 
     // Removes the drill cards of earlier versions of a question, through the shared card removal (reviews, recalls, receipts and attempts).
-    private static void RetireDrills(RuntimeState state, Guid questionId, int currentVersion, DateTimeOffset at)
+    internal static void RetireDrills(RuntimeState state, Guid questionId, int currentVersion, DateTimeOffset at)
     {
         var cards = state.Learning.Values.Where(c => c.InterviewQuestionId == questionId && c.InterviewQuestionVersion != currentVersion).Select(c => c.Id).ToHashSet();
         if (cards.Count > 0) LearningCardRemoval.Remove(state, cards, at);
