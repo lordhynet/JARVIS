@@ -6,7 +6,7 @@ const STAGES = ['screen', 'technical', 'system-design', 'behavioural', 'final', 
 const linkKey = l => `${l.kind}|${l.storyId}|${l.claimHash ?? ''}`;
 const choiceOf = l => ({ kind: l.kind, storyId: l.storyId, ...(l.claimHash ? { claimHash: l.claimHash } : {}) });
 
-export function initInterviews({ api, node, button, notice }) {
+export function initInterviews({ api, node, button, notice, openPractice }) {
   const tab = node('button', 'Interviews'); tab.dataset.tab = 'interviews'; document.querySelector('nav').append(tab);
   const panel = document.createElement('section'); panel.dataset.panel = 'interviews'; panel.hidden = true; document.getElementById('workspace').append(panel);
   const card = node('div', '', 'card'); panel.append(card);
@@ -18,7 +18,7 @@ export function initInterviews({ api, node, button, notice }) {
   const detail = node('div', '', 'stack'); detail.dataset.interview = '';
   card.append(node('h3', 'Add an interview'), company, role, date, stage, button('Add interview', () => create()), list, detail);
   // generation: the connection's view (bumped by clear and load); openSeq: the newest open, so an older open never overwrites a newer one (INTP-2).
-  let generation = 0, openSeq = 0, epoch = null, pendingCreate = null, pendingQuestion = null, current = null;
+  let generation = 0, openSeq = 0, epoch = null, pendingCreate = null, pendingQuestion = null, pendingDebrief = null, current = null;
   const write = (path, body, method) => api(path, body, method, false, { 'X-Jarvis-Data-Epoch': String(epoch) });
 
   async function load() {
@@ -61,6 +61,23 @@ export function initInterviews({ api, node, button, notice }) {
   function render(view, comparison) {
     const record = view.record; const revision = record.revision;
     detail.replaceChildren(node('h3', `${record.company} · ${record.role}`), node('small', `${record.date} · ${record.stage} · revision ${revision}`));
+    // ADR 0056 §2: debrief this interview by voice, in its own private conversation. The request id is kept until Core answers, so a retry
+    // returns the same debrief; the voice then joins that conversation, as recorded practice does.
+    const consentBox = document.createElement('input'); consentBox.type = 'checkbox';
+    consentBox.setAttribute('aria-label', 'I consent to normal cloud voice processing for this private interview debrief.');
+    const consent = node('label', ' I consent to normal cloud voice processing for this private interview debrief.'); consent.prepend(consentBox);
+    detail.append(consent, button('Debrief by voice', async () => {
+      const token = generation;
+      try {
+        if (!consentBox.checked) throw Error('Confirm normal cloud voice consent first.');
+        const key = `${record.id}:${revision}`; if (pendingDebrief?.key !== key) pendingDebrief = { key, id: crypto.randomUUID() };
+        const sent = pendingDebrief;
+        const started = await write(`/interviews/${record.id}/debrief`, { requestId: sent.id, expectedRecordRevision: revision, confirmCloudVoice: true }, 'POST');
+        if (token !== generation) return;
+        if (pendingDebrief === sent) pendingDebrief = null;
+        await openPractice(started.sessionId);
+      } catch (error) { if (token === generation) notice(error.message, true); }
+    }), node('p', 'Starting prepares a private conversation only: JARVIS asks for each question you remember, then your answer, until you say "That’s all". Normal voice still needs its usual budget and cloud consent. Nothing is read back to you.', 'muted'));
     for (const question of view.questions) {
       const compared = comparison.questions.find(q => q.questionId === question.id);
       const box = node('div', '', 'list-item'); box.dataset.question = question.id;
@@ -119,7 +136,7 @@ export function initInterviews({ api, node, button, notice }) {
   return {
     load,
     clear() {
-      generation++; openSeq++; epoch = null; pendingCreate = null; pendingQuestion = null; current = null;
+      generation++; openSeq++; epoch = null; pendingCreate = null; pendingQuestion = null; pendingDebrief = null; current = null;
       list.replaceChildren(); detail.replaceChildren(); company.value = ''; role.value = ''; date.value = ''; stage.value = STAGES[0];   // INTP-3
     },
   };

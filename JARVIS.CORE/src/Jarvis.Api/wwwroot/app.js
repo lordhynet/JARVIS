@@ -136,11 +136,13 @@ const sources = initSources({ api, node, button, notice });
 const recall = initRecall({ api, node, button, notice });
 const labs = initLabs({ api, node, button, notice });
 const careers = initCareers({ api, node, button, notice });
-const interviews = initInterviews({ api, node, button, notice });
-const recordings = initRecordings({ api, node, button, notice, openPractice: async id => {
+// Recorded practice and the interview debrief both hand the voice to their private conversation the same way.
+const openPractice = async id => {
   await openSession(id); document.querySelector('[data-tab="sessions"]').click();
   notice('Private interview activity selected. Start Everyday voice with cloud consent, then ask JARVIS to resume coaching.');
-} });
+};
+const interviews = initInterviews({ api, node, button, notice, openPractice });
+const recordings = initRecordings({ api, node, button, notice, openPractice });
 const privacy = initPrivacy({ api, node, button, notice, onErased: () => {
   connectionGeneration++;
   clearBrowserAccess(true);

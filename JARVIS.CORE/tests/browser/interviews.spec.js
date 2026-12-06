@@ -144,3 +144,33 @@ test('a weak question becomes a private drill card', async ({ page }) => {
   await question.getByRole('button', { name: 'Make drill card', exact: true }).click();
   await expect(question.locator('[data-drill]')).toHaveAttribute('data-drill', '2');
 });
+
+// ADR 0056 §2: "Debrief by voice" needs the consent box; it sends the revision shown with consent, keeps its request id across a lost
+// answer, and then hands the voice to the debrief's private conversation (the Sessions tab, as recorded practice does).
+test('the owner starts a voice debrief from the interview page', async ({ page }) => {
+  const tag = randomUUID().slice(0, 8); const starts = []; let failFirst = true;
+  await page.route(url => /^\/api\/interviews\/[0-9a-f-]{36}\/debrief$/.test(url.pathname), route => {
+    starts.push(route.request().postDataJSON());
+    if (failFirst) { failFirst = false; return route.abort('failed'); }
+    return route.continue();
+  });
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill('browser-test-only-key');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Interviews', exact: true }).click();
+  const panel = page.locator('[data-panel=interviews]'); const detail = panel.locator('[data-interview]');
+  await panel.getByLabel('Company', { exact: true }).fill(`Debrief ${tag}`); await panel.getByLabel('Role', { exact: true }).fill('Engineer');
+  await panel.getByLabel('Interview date', { exact: true }).fill('2026-12-05');
+  await panel.getByRole('button', { name: 'Add interview', exact: true }).click();
+  await expect(detail.locator('h3')).toHaveText(`Debrief ${tag} · Engineer`);
+
+  await detail.getByRole('button', { name: 'Debrief by voice', exact: true }).click();
+  await expect(page.locator('#notice')).toContainText('Confirm normal cloud voice consent first'); expect(starts).toHaveLength(0);
+  await detail.getByLabel('I consent to normal cloud voice processing for this private interview debrief.', { exact: true }).check();
+  await detail.getByRole('button', { name: 'Debrief by voice', exact: true }).click();                       // lost on the way
+  await expect.poll(() => starts.length).toBe(1);
+  await detail.getByRole('button', { name: 'Debrief by voice', exact: true }).click();
+  await expect(page.locator('#notice')).toContainText('Private interview activity selected');
+  await expect(page.locator('[data-panel=sessions]')).toBeVisible();
+  expect(starts).toHaveLength(2); expect(starts[1].requestId).toBe(starts[0].requestId);
+  expect(starts[0]).toMatchObject({ expectedRecordRevision: 1, confirmCloudVoice: true });
+});
