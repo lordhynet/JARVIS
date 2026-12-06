@@ -26,7 +26,10 @@ public sealed record SaveCoachingAnswerRequest(Guid RequestId, Guid SessionId, s
 public sealed record CorrectCoachingAnswerRequest(Guid RequestId, int ExpectedRevision, string Text, double? ReportedDurationSeconds = null);
 public sealed record CoachingAnswerVersion(int Version, string Text, double? ReportedDurationSeconds, DateTimeOffset At);
 public sealed record CoachingAttempt(Guid Id, Guid SessionId, string ExerciseId, int ExerciseVersion, Guid? StoryId,
-    int? StoryVersion, int? ClaimIndex, int Revision, DateTimeOffset CreatedAt, IReadOnlyList<CoachingAnswerVersion> Answers, DateTimeOffset? DeletedAt = null, Guid? AiAssessmentId = null);
+    int? StoryVersion, int? ClaimIndex, int Revision, DateTimeOffset CreatedAt, IReadOnlyList<CoachingAnswerVersion> Answers, DateTimeOffset? DeletedAt = null, Guid? AiAssessmentId = null,
+    // ADR 0057 §1a: a cv-defence answer about one saved claim carries that claim's key (with StoryId), so the claim's edit or removal retires
+    // it. Additive: omitted when null, so every other attempt serialises exactly as before.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? CvClaimHash = null);
 public sealed record TextObservation(string Code, string Detail, IReadOnlyList<string> Evidence);
 public sealed record CoachingAnalysis(int WordCount, int SentenceCount, int FillerCandidates, int FirstPersonSingularCount,
     int FirstPersonPluralCount, double? ReportedDurationSeconds, double? ApproximateWordsPerMinute,

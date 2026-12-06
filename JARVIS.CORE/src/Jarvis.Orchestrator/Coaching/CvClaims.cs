@@ -116,5 +116,8 @@ public static partial class CvClaims
             state.CvClaimStatuses.Remove(key);
         var cards = state.Learning.Values.Where(c => c.CvClaimStoryId == storyId && !kept.Contains(c.CvClaimHash!)).Select(c => c.Id).ToHashSet();
         if (cards.Count > 0) LearningCardRemoval.Remove(state, cards, at);
+        // Its CV Attack answers too: the coaching purge (answers, assessments and reasoning). Other claims' answers stay.
+        foreach (var attempt in state.CoachingAttempts.Values.Where(a => a.DeletedAt is null && a.StoryId == storyId && a.CvClaimHash is { } hash && !kept.Contains(hash)).ToArray())
+            CoachingService.Purge(state, attempt, at);
     }
 }
