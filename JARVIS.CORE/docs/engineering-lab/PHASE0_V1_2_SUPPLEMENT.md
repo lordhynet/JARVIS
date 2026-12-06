@@ -184,14 +184,14 @@ The terms were read on 30 November 2026 and are recorded here as the first regis
 | V12-01 | 1 | Android CI (same application ID and signing, audio-only regression); owner phone, then tablet | Partly in place: #86 mode switch with regression suite. The device check is the owner's. |
 | V12-02 | 2 | Core overlay fences and stale-revision tests; Android layer UI | Built and merged (ADR 0050): Core #173, #175; phone model #180, screen #181. Not tried on a device; off until the owner sets `Lab:Ask:Enabled` and a route's `ImageInputTokensMax` |
 | V12-03 | 2 | Select-and-ask bound to revision; a test that **no AI call happens per stroke** | Built and merged (ADR 0050, ADR 0051): #176, #177, #178; asks only on an explicit Ask, bound to the notebook revision |
-| V12-04 | 2 | Exam payload tests (answer absent server-side); assisted flag never clears | Not started |
-| V12-05 | 3 | Pure simulator event-log and invariant tests | Blocked on #43 review |
-| V12-06 | 2 | Fixture pipeline in CI, plus one owner-approved real fetch | Not started; gated by §4 review |
-| V12-07 | 2 | SSRF, rebinding, redirect, MIME, size, licence-denial and quarantine tests | Not started |
+| V12-04 | 2 | Exam payload tests (answer absent server-side); assisted flag never clears | Built and merged (ADR 0052): #188, #201, #202, #206, #211, #223 |
+| V12-05 | 3 | Pure simulator event-log and invariant tests | Built and merged: #254 (bounded deterministic payment-queue simulator) |
+| V12-06 | 2 | Fixture pipeline in CI, plus one owner-approved real fetch | Fixture pipeline merged (#92–#95, #101, #112–#115, #191). The one owner-approved real fetch is not done: it needs a deploy and owner steps |
+| V12-07 | 2 | SSRF, rebinding, redirect, MIME, size, licence-denial and quarantine tests | Covered: tests merged in #191, beside the earlier fetch and ingestion tests; fixtures only |
 | V12-08 | 2 | Validation lifecycle, version pinning, retirement, deduplication | Lesson questions into practice built and merged (ADR 0049): #168, #169, #170, #172 |
-| V12-09 | 2 | Fake-clock recall (extending `LearningItem`), diagnostic replanning | Not started |
-| V12-10 | 3 | Timestamp notes; "transcript unavailable" fallback | Not started |
-| V12-11 | 3 | Capacity, algorithm and ERD labs. **SQL and code execution blocked by §5.** | Not started |
+| V12-09 | 2 | Fake-clock recall (extending `LearningItem`), diagnostic replanning | Built and merged (ADR 0053): #189, #198, #203, #204, #205, #212, #218 |
+| V12-10 | 3 | Timestamp notes; "transcript unavailable" fallback | Built and merged (ADR 0054): #190, #207, #208, #216, #253 |
+| V12-11 | 3 | Capacity, algorithm and ERD labs. **SQL and code execution blocked by §5.** | Capacity, algorithm and data-model labs built and merged (ADR 0055): #192, #195–#197, #209, #210, #217, #221, #222, #224–#230. **SQL and code execution still blocked by §5.** |
 | V12-12 | 2 | Concurrent reservation tests; exhausted budget leaves cached practice usable | Lab budget tests merged: #182 (interactive lane, spent budget leaves Lab use free); budget concurrency stays covered by `PaidAiTests` and the PostgreSQL budget tests |
 | V12-13 | 3 | Owner-scope, revision and handoff tests | AI notes across two phones merged: #183. Knowledge graph, mistake library and replay are not covered |
 | V12-14 | all | Architecture test: no family, student or pilot routes, tables or migrations | Required in every Lab PR |
