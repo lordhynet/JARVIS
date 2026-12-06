@@ -5,7 +5,9 @@ import kotlin.math.ceil
 /** Bounded plain-text storyboards from Core. Worked examples, never executable graphics or mastery evidence. */
 data class LabExplanation(
     val id: String, val version: Int, val title: String, val concept: String, val analogyLimit: String,
-    val scenes: List<LabExplanationScene>, val kind: String = "authored-public"
+    val scenes: List<LabExplanationScene>, val kind: String = "authored-public",
+    // ADR 0060: hand-chosen practice links. Nullable because Gson leaves an absent field null (older Core, older saved copy).
+    val practice: List<LabExplanationPractice>? = null
 ) {
     fun validate() {
         require(kind == "authored-public") { "Private generated lessons cannot use the public lesson cache." }
@@ -19,6 +21,38 @@ data class LabExplanation(
             require(scene.predict == null || scene.predict.length in 1..300)
         }
         require(scenes.sumOf { it.seconds } <= 180)
+        practice?.let { links ->
+            require(links.size <= 3 && links.map { it.questionId }.distinct().size == links.size)
+            links.forEach { it.validate() }
+        }
+    }
+}
+
+/** ADR 0060: one existing training question to practise after a lesson. Public title and domain only, never an answer. */
+data class LabExplanationPractice(val questionId: String, val questionVersion: Int, val title: String, val domain: String) {
+    fun validate() {
+        require(questionId.matches(Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")) && questionVersion > 0)
+        require(title.length in 1..120 && domain.matches(Regex("[A-Za-z]{1,40}")))
+    }
+}
+
+/**
+ * ADR 0060: what the "Practise next" list shows after the last scene. It only says how to start practice with the existing
+ * surfaces; nothing here starts an attempt or calls Core.
+ */
+internal object LabPracticeNext {
+    const val HOW = "Start one from Training in the browser, or ask JARVIS to practise the topic in Audio-only where voice practice covers it."
+
+    fun items(lesson: LabExplanation, finished: Boolean): List<String> =
+        if (!finished) emptyList() else lesson.practice.orEmpty().map { "${it.title} · ${domainLabel(it.domain)}" }
+
+    /** "DistributedSystems" → "Distributed systems"; known short names keep their capitals. */
+    fun domainLabel(domain: String): String = when (domain) {
+        "ApiSecurity" -> "API security"
+        "CSharpDotNet" -> "C# and .NET"
+        "ProductionDevOps" -> "Production and DevOps"
+        "PaymentsFintech" -> "Payments and fintech"
+        else -> domain.replace(Regex("(?<=[a-z])(?=[A-Z])"), " ").lowercase().replaceFirstChar { it.uppercase() }
     }
 }
 
