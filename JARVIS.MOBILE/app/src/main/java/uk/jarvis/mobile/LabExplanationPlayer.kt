@@ -116,5 +116,12 @@ private fun LabExplanationPlayer(lesson: LabExplanation, audioBusy: Boolean, vid
     }
     if (message.isNotEmpty()) Text(message, color = JarvisColors.Amber)
     if (video.message.isNotEmpty()) Text(video.message, color = JarvisColors.Amber)
+    // ADR 0060: after the last scene, the hand-chosen practice links and how to start one. Plain text: nothing here calls Core.
+    val practiseNext = LabPracticeNext.items(lesson, finished = index == lesson.scenes.lastIndex && progress >= 1f)
+    if (practiseNext.isNotEmpty()) {
+        Text("Practise next", color = JarvisColors.Mint)
+        practiseNext.forEach { Text(it, color = JarvisColors.Text) }
+        Text(LabPracticeNext.HOW, color = JarvisColors.Muted)
+    }
     Text("Worked example · assisted · illustration, not a measured simulation or mastery assessment · version ${lesson.version}", color = JarvisColors.Muted)
 }
