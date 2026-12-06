@@ -30,9 +30,11 @@ public sealed class InterviewRecordService(ICoreTransaction transaction, TimePro
             .OrderByDescending(r => r.Date).ThenByDescending(r => r.CreatedAt).ThenBy(r => r.Id).ToArray();
         var state = w.Runtime;
         var latest = state.Reviews.Values.GroupBy(r => r.Event.LearningItemId)
-            .ToDictionary(g => g.Key, g => g.MaxBy(r => r.Event.ReviewedAt)!.Event.Rating);
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(r => r.Event.ReviewedAt).ThenByDescending(r => r.Event.Id).First().Event.Rating);   // IHIST-L1
         var items = new List<InterviewHistoryItem>();
-        foreach (var record in records.Skip((number - 1) * size).Take(size))
+        // IHIST-1: the offset in long, so a large page can never wrap round to an earlier slice; a page past the end is empty.
+        var offset = (long)(number - 1) * size;
+        foreach (var record in offset < records.Length ? records.Skip((int)offset).Take(size) : [])
         {
             var questions = (await w.ListInterviewQuestionsAsync(Owner, record.Id)).Where(q => q.DeletedAt is null).ToArray();
             var cards = state.Learning.Values.Where(c => c.InterviewRecordId == record.Id).Select(c => c.Id).ToArray();

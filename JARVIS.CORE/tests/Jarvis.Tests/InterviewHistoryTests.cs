@@ -63,6 +63,12 @@ public sealed class InterviewHistoryTests
         Assert.Equal((1, 1, 1, all.Total), (first!.Items.Count, first.Page, first.PageSize, first.Total));
         var beyond = await client.GetFromJsonAsync<InterviewHistoryPage>($"{Interviews}/history?page={all.Total + 1}&pageSize=1", LifeScenarioTests.Json);
         Assert.Empty(beyond!.Items);
+        // IHIST-1: a page far past the end is empty, never a wrapped-round earlier slice.
+        foreach (var far in new[] { "page=2147483647&pageSize=50", "page=42949674&pageSize=50" })
+        {
+            var huge = await client.GetFromJsonAsync<InterviewHistoryPage>($"{Interviews}/history?{far}", LifeScenarioTests.Json);
+            Assert.Empty(huge!.Items); Assert.Equal(all.Total, huge.Total);
+        }
         using (var big = await client.GetAsync($"{Interviews}/history?pageSize=51")) Assert.Equal(HttpStatusCode.BadRequest, big.StatusCode);
         using (var zero = await client.GetAsync($"{Interviews}/history?page=0")) Assert.Equal(HttpStatusCode.BadRequest, zero.StatusCode);
     }
