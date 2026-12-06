@@ -36,6 +36,10 @@ public sealed class JobApplicationRouteTests
         var created = await LifeScenarioTests.Post<JobApplication>(owner, Apps, request);
         Assert.Equal(("Acme", "interested", 1, 1), (created.Company, created.Status, created.Revision, created.History.Count));
         Assert.Equal(created.Id, (await LifeScenarioTests.Post<JobApplication>(owner, Apps, request)).Id);                       // replay
+        // JAPP-1: the same request id with any other input is refused, under the same goal and starting status too.
+        Assert.Equal(HttpStatusCode.Conflict, await Status(owner.PostAsJsonAsync(Apps, request with { Company = "Globex" }, LifeScenarioTests.Json)));
+        Assert.Equal(HttpStatusCode.Conflict, await Status(owner.PostAsJsonAsync(Apps, request with { Role = "Staff engineer" }, LifeScenarioTests.Json)));
+        Assert.Equal(HttpStatusCode.Conflict, await Status(owner.PostAsJsonAsync(Apps, request with { Contact = null }, LifeScenarioTests.Json)));
         Assert.Equal(HttpStatusCode.Conflict, await Status(owner.PostAsJsonAsync(Apps, request with { GoalId = other }, LifeScenarioTests.Json)));
         Assert.Equal(HttpStatusCode.BadRequest, await Status(owner.PostAsJsonAsync(Apps, request with { RequestId = Guid.NewGuid(), GoalId = other }, LifeScenarioTests.Json)));   // not a career goal
         Assert.Equal(HttpStatusCode.BadRequest, await Status(owner.PostAsJsonAsync(Apps, request with { RequestId = Guid.NewGuid(), Status = "offer" }, LifeScenarioTests.Json)));
@@ -44,6 +48,7 @@ public sealed class JobApplicationRouteTests
         // Moves: recorded with their times; a stale revision, a backwards move and an unknown status are refused.
         var applied = await LifeScenarioTests.Post<JobApplication>(owner, $"{Apps}/{created.Id}/status", new MoveJobApplicationRequest(1, "applied"));
         Assert.Equal(("applied", 2), (applied.Status, applied.Revision)); Assert.NotNull(applied.AppliedOn);
+        Assert.Equal(HttpStatusCode.Conflict, await Status(owner.PostAsJsonAsync(Apps, request, LifeScenarioTests.Json)));          // changed since: no replay
         Assert.Equal(HttpStatusCode.Conflict, await Status(owner.PostAsJsonAsync($"{Apps}/{created.Id}/status", new MoveJobApplicationRequest(1, "screening"), LifeScenarioTests.Json)));
         Assert.Equal(HttpStatusCode.Conflict, await Status(owner.PostAsJsonAsync($"{Apps}/{created.Id}/status", new MoveJobApplicationRequest(2, "interested"), LifeScenarioTests.Json)));
         Assert.Equal(HttpStatusCode.BadRequest, await Status(owner.PostAsJsonAsync($"{Apps}/{created.Id}/status", new MoveJobApplicationRequest(2, "hired"), LifeScenarioTests.Json)));
