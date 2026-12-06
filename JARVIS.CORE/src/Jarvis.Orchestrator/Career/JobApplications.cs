@@ -52,6 +52,7 @@ public static partial class JobApplications
     public static JobApplication Move(JobApplication current, string status, DateTimeOffset at)
     {
         Guard.Require(current.DeletedAt is null, 404, "That application was deleted.");
+        Guard.Require(Statuses.Contains(status), 400, "That isn't a known application status.");
         Guard.Require(CanMove(current.Status, status), 409, $"An application can't move from {current.Status} to {status}.");
         Guard.Require(current.History.Count < History, 409, "That application's status history is full.");
         return Valid(current with
