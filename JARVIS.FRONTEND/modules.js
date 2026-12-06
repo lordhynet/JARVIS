@@ -187,11 +187,40 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
       editStory = saved; storySave.textContent = `Save changes · v${saved.version}`; await loadStories(); notice('Real story saved.');
     } catch (error) { notice(error.message, true); } finally { storySave.disabled = false; }
   });
+  // CVBR-1: a read draws only if it is still the newest read for this box and the connection hasn't been cleared since it started.
+  async function showClaims(story, box) {
+    const epoch = guideEpoch; const read = (box.claimReads = (box.claimReads || 0) + 1);
+    const views = await api(`/stories/${story.id}/claims`); if (epoch !== guideEpoch || read !== box.claimReads || !box.isConnected) return;
+    box.replaceChildren(el('h4', 'CV claims'));
+    for (const claim of views) {
+      const row = el('div', '', box, 'list-item'); row.dataset.claim = claim.hash;
+      el('p', claim.text, row);
+      const mark = el('small', claim.mark === 'defended' ? 'Defended' : claim.mark === 'needs-work' ? 'Needs work' : 'Not marked yet', row); mark.dataset.mark = claim.mark || '';
+      const markAs = value => action(row, value === 'defended' ? 'Mark defended' : 'Mark needs work', async () => {
+        const epoch = guideEpoch;
+        await mutate(`claim-mark-${story.id}-${claim.hash}-${claim.markRevision}`, `/stories/${story.id}/claims/${claim.hash}/status`,
+          { expectedStoryVersion: story.version, mark: value, expectedMarkRevision: claim.markRevision });
+        if (epoch === guideEpoch) await showClaims(story, box);                                 // never refresh after a clear
+      });
+      if (claim.mark !== 'defended') markAs('defended');
+      if (claim.mark !== 'needs-work') markAs('needs-work');
+      if (claim.cardId) { const has = el('small', 'Practice card made', row); has.dataset.card = claim.cardId; }
+      else if (claim.mark === 'needs-work') action(row, 'Make practice card', async () => {
+        const epoch = guideEpoch;
+        await mutate(`claim-card-${story.id}-${claim.hash}`, `/stories/${story.id}/claims/${claim.hash}/card`, { expectedStoryVersion: story.version });
+        if (epoch === guideEpoch) await showClaims(story, box);
+      });
+    }
+  }
   async function loadStories() {
     stories = await api('/stories'); storyList.replaceChildren();
     stories.forEach(story => {
       const card = el('div', '', storyList, 'list-item'); el('h3', story.content.title, card); el('small', `${story.content.companyProject} · version ${story.version}`, card);
       action(card, 'Edit story', () => { editStory = story; for (const [key, input] of storyFields) input.value = Array.isArray(story.content[key]) ? story.content[key].join('\n') : story.content[key] || ''; storySave.textContent = `Save changes · v${story.version}`; storyForm.scrollIntoView({ block: 'start', behavior: 'smooth' }); });
+      // ADR 0057 §1a: the story's saved CV claims, the owner's mark on each (defended or needs work) and a practice card for a claim that
+      // needs work. Core keeps the marks and cards; each request names the story version and mark revision it was looking at.
+      const claimBox = el('div', '', card, 'list'); claimBox.dataset.claims = story.id;
+      if (story.content.cvClaims?.length) action(card, 'CV claims', () => showClaims(story, claimBox));
       action(card, 'Delete story', async () => {
         if (!confirm('Delete this story and its linked coaching answers?')) return;
         await api(`/stories/${story.id}?expectedVersion=${story.version}`, undefined, 'DELETE');
