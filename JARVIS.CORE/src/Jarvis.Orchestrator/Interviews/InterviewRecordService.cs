@@ -170,7 +170,9 @@ public sealed class InterviewRecordService(ICoreTransaction transaction, TimePro
             Guard.Require(question.Weak is not null, 409, "Mark the question weak or generic before making a drill from it.");
             Guard.Require(state.Learning.Count < 10000, 409, "Learning capacity reached.");
             var now = clock.GetUtcNow();
-            var linked = question.Links is { Count: > 0 } || question.StoryIds is { Count: > 0 };
+            // IDRILL-L1: only a current link counts (a story edited or deleted since doesn't); a legacy story id counts while the story exists.
+            var linked = (question.Links ?? []).Any(l => InterviewComparison.IsCurrent(l, state.Stories.GetValueOrDefault(l.StoryId))) ||
+                (question.StoryIds ?? []).Any(state.Stories.ContainsKey);
             state.Learning.Add(cardId, new LearningItem(cardId, LearningDomain.InterviewStory, DrillPrompt, linked ? DrillAnswer : DrillAnswerNoStory, 1, 5, now, now,
                 InterviewRecordId: recordId, InterviewQuestionId: questionId, InterviewQuestionVersion: question.Version));
             await w.SaveInterviewQuestionAsync(InterviewRecords.Revise(question, question with { Drill = true }, now));

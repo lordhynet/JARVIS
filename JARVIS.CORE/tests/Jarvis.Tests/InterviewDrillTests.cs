@@ -109,6 +109,15 @@ public sealed class InterviewDrillTests
         view = await Send<InterviewRecordView>(client, HttpMethod.Put, $"{Interviews}/{record.Id}/questions/{q}/mark", new MarkInterviewQuestionRequest(view.Record.Revision, "generic"));
         var approved = await Send<InterviewDrillResult>(client, HttpMethod.Post, $"{Interviews}/{record.Id}/questions/{q}/drill", new ApproveInterviewDrillRequest(view.Record.Revision, 1));
         Assert.Equal(InterviewRecordService.DrillAnswer, (await host.Services.GetRequiredService<IRuntimeStore>().ReadAsync(s => s.Learning[approved.CardId])).Answer);
+
+        // IDRILL-L1: a link whose story has changed since isn't current, so it doesn't count as linked.
+        var q2 = Guid.NewGuid(); var revision = approved.Interview.Record.Revision;
+        view = await Send<InterviewRecordView>(client, HttpMethod.Put, $"{Interviews}/{record.Id}/questions/{q2}", new SaveInterviewQuestionRequest(revision, "Caching?", "A cache."));
+        view = await Send<InterviewRecordView>(client, HttpMethod.Put, $"{Interviews}/{record.Id}/questions/{q2}/links", new LinkInterviewQuestionRequest(view.Record.Revision, [new(InterviewRecords.LinkStory, story.Id)]));
+        await Send<Story>(client, HttpMethod.Put, $"/api/stories/{story.Id}", new UpdateStoryRequest(story.Version, story.Content with { Result = "Fewer timeouts" }));
+        view = await Send<InterviewRecordView>(client, HttpMethod.Put, $"{Interviews}/{record.Id}/questions/{q2}/mark", new MarkInterviewQuestionRequest(view.Record.Revision, "weak"));
+        var stale = await Send<InterviewDrillResult>(client, HttpMethod.Post, $"{Interviews}/{record.Id}/questions/{q2}/drill", new ApproveInterviewDrillRequest(view.Record.Revision, 1));
+        Assert.Equal(InterviewRecordService.DrillAnswerNoStory, (await host.Services.GetRequiredService<IRuntimeStore>().ReadAsync(s => s.Learning[stale.CardId])).Answer);
     }
 }
 
