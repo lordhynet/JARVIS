@@ -32,3 +32,11 @@ public sealed record CvAttackPlan(string Version, string Exercise, IReadOnlyList
 public sealed record CvAttackItem(Guid StoryId, int StoryVersion, string StoryTitle, string ClaimHash, string Claim, string? Mark, int MarkRevision,
     IReadOnlyList<CvAttackChallenge> Ladder);
 public sealed record CvAttackChallenge(string Rung, string Question);
+/// <summary>One deterministic interview-readiness check. Status is "ready", "weak" or "missing".</summary>
+public sealed record StoryReadinessCheck(string Key, string Label, string Status, string Advice);
+/// <summary>
+/// How interview-ready a Story Bank story is, from its own fields and attached source quotes. A text checklist, not a
+/// judgement of whether the story is true; it never suggests inventing facts or measurements.
+/// </summary>
+public sealed record StoryReadiness(Guid StoryId, int Version, string Title, int Score, string Level,
+    IReadOnlyList<StoryReadinessCheck> Checks, IReadOnlyList<string> FollowUps, int SourceQuotes);
