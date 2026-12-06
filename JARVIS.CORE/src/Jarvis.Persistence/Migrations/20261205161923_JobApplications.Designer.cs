@@ -12,8 +12,8 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace Jarvis.Persistence.Migrations
 {
     [DbContext(typeof(SessionDbContext))]
-    [Migration("20261205183718_InterviewQuestionLinks")]
-    partial class InterviewQuestionLinks
+    [Migration("20261205161923_JobApplications")]
+    partial class JobApplications
     {
         /// <inheritdoc />
         protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -729,10 +729,6 @@ namespace Jarvis.Persistence.Migrations
                     b.Property<bool>("Drill")
                         .HasColumnType("boolean");
 
-                    b.Property<string>("LinksJson")
-                        .HasMaxLength(2002)
-                        .HasColumnType("character varying(2002)");
-
                     b.Property<int>("Position")
                         .HasColumnType("integer");
 
@@ -836,6 +832,85 @@ namespace Jarvis.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("InterviewRecordings", (string)null);
+                });
+
+            modelBuilder.Entity("Jarvis.Persistence.JobApplicationRow", b =>
+                {
+                    b.Property<string>("OwnerScope")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly?>("AppliedOn")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Company")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("Contact")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("GoalId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("HistoryJson")
+                        .IsRequired()
+                        .HasMaxLength(4802)
+                        .HasColumnType("character varying(4802)");
+
+                    b.Property<string>("InterviewRecordIdsJson")
+                        .HasMaxLength(802)
+                        .HasColumnType("character varying(802)");
+
+                    b.Property<string>("Link")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateOnly?>("NextFollowUp")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("OwnerScope", "Id");
+
+                    b.HasIndex("OwnerScope", "NextFollowUp");
+
+                    b.HasIndex("OwnerScope", "RequestId")
+                        .IsUnique();
+
+                    b.ToTable("JobApplications", (string)null);
                 });
 
             modelBuilder.Entity("Jarvis.Persistence.LabAskRequestRow", b =>

@@ -36,6 +36,7 @@ public sealed class MemoryPrivacyBoundary
     internal Dictionary<(string Owner, Guid Request), LabDiagnosticRecord> LabDiagnostics { get; } = [];
     internal Dictionary<(string Owner, Guid Id), InterviewRecord> InterviewRecords { get; } = [];
     internal Dictionary<(string Owner, Guid Id), InterviewQuestion> InterviewQuestions { get; } = [];
+    internal Dictionary<(string Owner, Guid Id), JobApplication> JobApplications { get; } = [];
     internal Dictionary<string, LabSourcePinRecord> LabSourcePins { get; } = [];
     internal List<Jarvis.Orchestrator.Forge.ForgeProtectedRecord> ForgeProtectedRecords { get; } = [];
     public Jarvis.Orchestrator.Travel.TravelState Travel { get; internal set; } = new();
@@ -182,6 +183,7 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
                 LabDiagnostics = boundary.LabDiagnostics.Count == 0 ? null : boundary.LabDiagnostics.Values.OrderBy(x => x.At).ThenBy(x => x.RequestId).ToArray(),
                 InterviewRecords = boundary.InterviewRecords.Count == 0 ? null : boundary.InterviewRecords.Values.OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToArray(),
                 InterviewQuestions = boundary.InterviewQuestions.Count == 0 ? null : boundary.InterviewQuestions.Values.OrderBy(x => x.RecordId).ThenBy(x => x.Position).ThenBy(x => x.Id).ToArray(),
+                JobApplications = boundary.JobApplications.Count == 0 ? null : boundary.JobApplications.Values.OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToArray(),
                 ForgeProtectedRecords = protectedExport,
                 ExportSensitivity = protectedExport is null ? null : ForgeProtectedRevisionExport.Sensitivity,
                 ExportStorageAdvice = protectedExport is null ? null : ForgeProtectedRevisionExport.StorageAdvice });
@@ -256,6 +258,7 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
             boundary.LabDiagnostics.Clear();
             boundary.InterviewRecords.Clear();
             boundary.InterviewQuestions.Clear();
+            boundary.JobApplications.Clear();   // ADR 0057: applications are owner data
             boundary.LabSourcePins.Clear();   // ADR 0046: erasure removes the PIN; phone approvals stay off until it is set again
             pinChallenges?.ClearAll();        // and any challenge, with its issue history, held in memory
             boundary.ForgeProtectedRecords.Clear();
