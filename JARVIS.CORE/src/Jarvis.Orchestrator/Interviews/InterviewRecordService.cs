@@ -16,6 +16,34 @@ public sealed class InterviewRecordService(ICoreTransaction transaction, TimePro
     public Task<IReadOnlyList<InterviewRecord>> ListAsync(CancellationToken ct) => transaction.ExecuteAsync<IReadOnlyList<InterviewRecord>>(async w =>
         (await w.ListInterviewRecordsAsync(Owner)).Where(r => r.DeletedAt is null).ToArray(), ct);
 
+    public const int HistoryPageMax = 50, HistoryPageDefault = 20;
+
+    /// <summary>
+    /// ADR 0056 §5: the performance history, newest interview first (by date, then creation), paged. Counts come from the live questions and
+    /// the record's live drill cards; a card counts as recalled when its latest review was Good or Easy. The outcome is only ever the owner's.
+    /// </summary>
+    public Task<InterviewHistoryPage> HistoryAsync(int? page, int? pageSize, CancellationToken ct) => transaction.ExecuteAsync(async w =>
+    {
+        var number = page ?? 1; var size = pageSize ?? HistoryPageDefault;
+        Guard.Require(number >= 1 && size is >= 1 and <= HistoryPageMax, 400, $"Choose a page from 1 and a page size from 1 to {HistoryPageMax}.");
+        var records = (await w.ListInterviewRecordsAsync(Owner)).Where(r => r.DeletedAt is null)
+            .OrderByDescending(r => r.Date).ThenByDescending(r => r.CreatedAt).ThenBy(r => r.Id).ToArray();
+        var state = w.Runtime;
+        var latest = state.Reviews.Values.GroupBy(r => r.Event.LearningItemId)
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(r => r.Event.ReviewedAt).ThenByDescending(r => r.Event.Id).First().Event.Rating);   // IHIST-L1
+        var items = new List<InterviewHistoryItem>();
+        // IHIST-1: the offset in long, so a large page can never wrap round to an earlier slice; a page past the end is empty.
+        var offset = (long)(number - 1) * size;
+        foreach (var record in offset < records.Length ? records.Skip((int)offset).Take(size) : [])
+        {
+            var questions = (await w.ListInterviewQuestionsAsync(Owner, record.Id)).Where(q => q.DeletedAt is null).ToArray();
+            var cards = state.Learning.Values.Where(c => c.InterviewRecordId == record.Id).Select(c => c.Id).ToArray();
+            items.Add(new InterviewHistoryItem(record, questions.Length, questions.Count(q => q.AnswerTurnId is not null || q.AnswerText is not null),
+                questions.Count(q => q.Weak is not null), cards.Length, cards.Count(c => latest.TryGetValue(c, out var rating) && rating >= ReviewRating.Good)));
+        }
+        return new InterviewHistoryPage(items, number, size, records.Length);
+    }, ct);
+
     public Task<InterviewRecordView> GetAsync(Guid id, CancellationToken ct) => transaction.ExecuteAsync(async w =>
     {
         var record = Live(await w.ReadInterviewRecordAsync(Owner, id));

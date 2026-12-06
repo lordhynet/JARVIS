@@ -59,6 +59,13 @@ public sealed record InterviewLinkChoice(string Kind, Guid StoryId, string? Clai
 public sealed record ApproveInterviewDrillRequest(int ExpectedRecordRevision, int ExpectedQuestionVersion);
 /// <summary>The record after approval, and the private card made for that question version.</summary>
 public sealed record InterviewDrillResult(InterviewRecordView Interview, Guid CardId);
+/// <summary>
+/// ADR 0056 §5: one interview in the performance history: its live question count, how many have an answer, how many the owner marked
+/// weak or generic, its live drill cards, and how many of those were last reviewed Good or Easy ("n of m recalled", never a percentage).
+/// </summary>
+public sealed record InterviewHistoryItem(InterviewRecord Record, int Questions, int Answered, int Weak, int Drills, int Recalled);
+/// <summary>A page of the history, newest interview first; at most 50 per page.</summary>
+public sealed record InterviewHistoryPage(IReadOnlyList<InterviewHistoryItem> Items, int Page, int PageSize, int Total);
 /// <summary>ADR 0056 §2: start a voice debrief of a record at the revision shown, with consent to normal cloud voice processing.</summary>
 public sealed record StartInterviewDebriefRequest(Guid RequestId, int ExpectedRecordRevision, bool ConfirmCloudVoice);
 /// <summary>The debrief and its private session, which the voice joins.</summary>
