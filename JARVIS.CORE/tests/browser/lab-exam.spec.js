@@ -54,3 +54,57 @@ test('the owner takes lab exercises as exams', async ({ page }) => {
   await expect(examView.getByText('Skipped.', { exact: true })).toBeVisible();
   expect(attempts.at(-1).skipped).toBe(true);
 });
+
+// LEXAM-1, LEXAM-2: a Start exam still in flight when the owner disconnects sends nothing more; Reveal is offered only while the solution is
+// hidden; when the read after an answer fails, the retry replays the same request id and then shows the result; and once the exam has
+// ended the catalogue no longer says it is open. Desktop and mobile use different exercises so the runs never share an open exam.
+test('exam actions respect disconnects, reveal once and retry by replay', async ({ page }, info) => {
+  const key = info.project.name === 'mobile' ? 'binary-search-nine' : 'capacity-events';
+  const attempts = [], drills = []; let holdSession = true, sessionHeld = false, releaseSession, failRead = false;
+  const gate = new Promise(r => { releaseSession = r; });
+  page.on('request', r => {
+    if (r.method() === 'POST' && r.url().endsWith('/api/training/attempts')) attempts.push(r.postDataJSON());
+    if (r.method() === 'POST' && r.url().endsWith('/api/training/drills')) drills.push(r.url());
+  });
+  page.on('dialog', dialog => dialog.accept());
+  await page.route(url => url.pathname === '/api/sessions', async route => {
+    if (holdSession && route.request().method() === 'POST') { holdSession = false; const response = await route.fetch(); sessionHeld = true; await gate; return route.fulfill({ response }); }
+    return route.continue();
+  });
+  await page.route(url => /^\/api\/training\/drills\/[0-9a-f-]{36}$/.test(url.pathname), route => {
+    if (failRead && route.request().method() === 'GET') { failRead = false; return route.fulfill({ status: 503, json: { error: 'Try again.' } }); }
+    return route.continue();
+  });
+
+  const connect = async () => { await page.getByLabel('API key', { exact: true }).fill('browser-test-only-key'); await page.getByRole('button', { name: 'Connect', exact: true }).click(); };
+  await page.goto('/'); await connect();
+  await page.getByRole('button', { name: 'Lab calculators', exact: true }).click();
+  const panel = page.locator('[data-panel=labs]'); const examView = panel.locator('[data-lab-exam]');
+  const row = panel.locator(`[data-exercise="${key}"]`);
+  await panel.getByRole('button', { name: 'Load exercises', exact: true }).click();
+
+  // Disconnect while the exam's session is being created: no drill is opened afterwards.
+  await row.getByRole('button', { name: 'Start exam', exact: true }).click();
+  await expect.poll(() => sessionHeld).toBe(true);
+  await page.evaluate(() => document.getElementById('disconnect').click());
+  releaseSession(); await page.waitForTimeout(800);
+  expect(drills).toEqual([]);
+
+  // Reconnect and start it: Reveal shows the solution and is then gone.
+  await connect(); await page.getByRole('button', { name: 'Lab calculators', exact: true }).click();
+  await panel.getByRole('button', { name: 'Load exercises', exact: true }).click();
+  await row.getByRole('button', { name: 'Start exam', exact: true }).click();
+  await expect(row).toContainText('This exercise is an open exam.');
+  await examView.getByRole('button', { name: 'Reveal (marks this attempt assisted)', exact: true }).click();
+  await expect(examView.locator('[data-lab-solution]')).toHaveCount(1);
+  await expect(examView.getByRole('button', { name: 'Reveal (marks this attempt assisted)', exact: true })).toHaveCount(0);
+
+  // Skip, with the read after it failing once: the retry sends the same request id, then the result shows and the exam is no longer open.
+  failRead = true;
+  await examView.getByRole('button', { name: 'Skip', exact: true }).click();
+  await expect(page.getByText('Try again.')).toBeVisible();
+  await examView.getByRole('button', { name: 'Skip', exact: true }).click();
+  await expect(examView.getByText('Skipped.', { exact: true })).toBeVisible();
+  expect(attempts.length).toBe(2); expect(attempts[1].requestId).toBe(attempts[0].requestId);
+  await expect(row).not.toContainText('This exercise is an open exam.');
+});

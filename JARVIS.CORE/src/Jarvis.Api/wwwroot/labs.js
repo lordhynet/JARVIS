@@ -192,7 +192,10 @@ export function initLabs({ api, node, button, notice }) {
   const catalogue = node('div', '', 'stack'); catalogue.dataset.labCatalogue = '';
   const examView = node('div', '', 'stack'); examView.dataset.labExam = '';
   exams.append(button('Load exercises', () => loadExercises()), catalogue, examView);
-  let examSession = null, exam = null, pendingSubmit = null;
+  // LEXAM-1: every exam action records the connection (generation) and the exam it acts on, and after each answer from Core does nothing
+  // more if either has changed; examSeq makes the newest Start exam win. LEXAM-2: an answer's or a reveal's request id is kept until the
+  // drill has been read back and shown, so a retry after a lost read replays instead of sending a new request.
+  let examSession = null, exam = null, pendingSubmit = null, pendingReveal = null, examSeq = 0;
 
   async function loadExercises() {
     const token = generation;
@@ -211,13 +214,19 @@ export function initLabs({ api, node, button, notice }) {
   }
 
   async function startExam(exercise) {
-    const token = generation;
+    const token = generation, mine = ++examSeq; const stale = () => token !== generation || mine !== examSeq;
     try {
-      if (!examSession) examSession = (await api('/sessions', { activity: 'General', title: 'Lab exam', deviceId: null }, 'POST')).id;
-      const view = await api('/training/drills', { requestId: crypto.randomUUID(), sessionId: examSession, mode: 'RapidDrill', questionId: exercise.id, exam: true }, 'POST');
-      if (token !== generation) return;
-      exam = { exercise, view }; pendingSubmit = null; renderExam(null); await loadExercises();
-    } catch (error) { if (token === generation) notice(error.message, true); }
+      let session = examSession;
+      if (!session) {
+        session = (await api('/sessions', { activity: 'General', title: 'Lab exam', deviceId: null }, 'POST')).id;
+        if (token !== generation) return;                                                  // a clear since: never keep the old session
+        examSession = session;
+        if (stale()) return;
+      }
+      const view = await api('/training/drills', { requestId: crypto.randomUUID(), sessionId: session, mode: 'RapidDrill', questionId: exercise.id, exam: true }, 'POST');
+      if (stale()) return;
+      exam = { exercise, view }; pendingSubmit = null; pendingReveal = null; renderExam(null); await loadExercises();
+    } catch (error) { if (!stale()) notice(error.message, true); }
   }
 
   function predictionFields(exercise) {
@@ -225,7 +234,11 @@ export function initLabs({ api, node, button, notice }) {
     const input = (label, type = 'text') => { const field = document.createElement(type === 'textarea' ? 'textarea' : 'input'); if (type !== 'textarea') field.type = type; field.setAttribute('aria-label', label); box.append(node('strong', label), field); return field; };
     if (exercise.kind === 'capacity') {
       const figures = exercise.criteria.map(c => [c, input(c, 'number')]);
-      read.push(p => { const values = {}; for (const [c, f] of figures) if (f.value !== '') values[c] = Number(f.value); p.figures = values; });
+      read.push(p => {
+        const values = {};
+        for (const [c, f] of figures) if (f.value !== '') { const n = Number(f.value); if (!Number.isFinite(n)) throw Error(`${c}: use a finite number.`); values[c] = n; }   // LEXAM-L1
+        p.figures = values;
+      });
     } else if (exercise.kind === 'algorithm') {
       for (const c of exercise.criteria) {
         const f = input(c);
@@ -256,37 +269,42 @@ export function initLabs({ api, node, button, notice }) {
     else if (step.reference) { const solution = node('p', step.reference); solution.dataset.labSolution = ''; examView.append(solution); }
     if (view.drill.status !== 'Active') return;
     const form = predictionFields(exercise);
-    examView.append(form.box,
-      button('Submit prediction', () => submit(form.read)),
-      button('Reveal (marks this attempt assisted)', () => reveal()),
-      button('Skip', () => submit(null)));
+    examView.append(form.box, button('Submit prediction', () => submit(form.read)));
+    if (step.withheld) examView.append(button('Reveal (marks this attempt assisted)', () => reveal()));          // LEXAM-2: once only
+    examView.append(button('Skip', () => submit(null)));
   }
 
   async function submit(read) {
-    const token = generation; const { exercise, view } = exam;
+    const token = generation, shown = exam; const { exercise, view } = shown; const stale = () => token !== generation || exam !== shown;
     try {
       const prediction = read ? read() : null;
       const body = { sessionId: examSession, questionId: exercise.id, questionVersion: exercise.version, mode: 'RapidDrill', text: null,
         skipped: prediction === null, drillId: view.drill.id, stepIndex: 0, ...(prediction ? { prediction } : {}) };
-      // The request id is kept until Core answers, so a retry after a lost answer replays instead of grading twice.
+      // The request id is kept until the graded drill is shown, so a retry after a lost answer or a failed read replays instead of grading twice.
       const key = JSON.stringify(body); if (pendingSubmit?.key !== key) pendingSubmit = { key, id: crypto.randomUUID() };
-      const attempt = await api('/training/attempts', { requestId: pendingSubmit.id, ...body }, 'POST');
-      pendingSubmit = null;
+      const sent = pendingSubmit;
+      const attempt = await api('/training/attempts', { requestId: sent.id, ...body }, 'POST');
+      if (stale()) return;
       const current = await api(`/training/drills/${view.drill.id}`);
-      if (token !== generation) return;
-      exam = { exercise, view: current }; renderExam(attempt);
-    } catch (error) { if (token === generation) notice(error.message, true); }
+      if (stale()) return;
+      if (pendingSubmit === sent) pendingSubmit = null;
+      exam = { exercise, view: current }; renderExam(attempt); await loadExercises();                         // the catalogue notice clears
+    } catch (error) { if (!stale()) notice(error.message, true); }
   }
 
   async function reveal() {
     if (!confirm('Reveal the worked solution? Your answer will be marked assisted.')) return;
-    const token = generation; const { exercise, view } = exam;
+    const token = generation, shown = exam; const { exercise, view } = shown; const stale = () => token !== generation || exam !== shown;
     try {
-      await api(`/training/drills/${view.drill.id}/steps/0/reveal`, { requestId: crypto.randomUUID(), expectedRevision: view.drill.revision }, 'POST');
+      const key = `${view.drill.id}:${view.drill.revision}`; if (pendingReveal?.key !== key) pendingReveal = { key, id: crypto.randomUUID() };
+      const sent = pendingReveal;
+      await api(`/training/drills/${view.drill.id}/steps/0/reveal`, { requestId: sent.id, expectedRevision: view.drill.revision }, 'POST');
+      if (stale()) return;
       const current = await api(`/training/drills/${view.drill.id}`);
-      if (token !== generation) return;
-      exam = { exercise, view: current }; renderExam(null);
-    } catch (error) { if (token === generation) notice(error.message, true); }
+      if (stale()) return;
+      if (pendingReveal === sent) pendingReveal = null;
+      exam = { exercise, view: current }; renderExam(null); await loadExercises();
+    } catch (error) { if (!stale()) notice(error.message, true); }
   }
 
   const format = value => Number.isInteger(value) ? value.toLocaleString('en-GB') : value.toLocaleString('en-GB', { maximumFractionDigits: 2 });
@@ -302,7 +320,7 @@ export function initLabs({ api, node, button, notice }) {
     },
     clear() {
       generation++; clearTimeout(timer); result.replaceChildren(); findings.replaceChildren(); stop(); traced = null; steps = []; position = 0; player.replaceChildren();
-      examSession = null; exam = null; pendingSubmit = null; catalogue.replaceChildren(); examView.replaceChildren();
+      examSession = null; exam = null; pendingSubmit = null; pendingReveal = null; examSeq++; catalogue.replaceChildren(); examView.replaceChildren();
       restoreDefaults(); restoreAlgorithmDefaults(); source.value = SAMPLE_MODEL;
     },
   };
