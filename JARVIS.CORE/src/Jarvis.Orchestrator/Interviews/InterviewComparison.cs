@@ -28,22 +28,27 @@ public static partial class InterviewComparison
     public static IReadOnlySet<string> Terms(string? text) =>
         Words().Matches(text ?? "").Select(m => m.Value.ToLowerInvariant()).Where(w => w.Length >= 4 && !Stop.Contains(w)).ToHashSet(StringComparer.Ordinal);
 
-    public static InterviewComparisonView For(InterviewRecord record, IReadOnlyList<InterviewQuestion> questions, IEnumerable<Story> stories)
+    /// <summary>
+    /// Compares the record's live questions. <paramref name="voiceAnswer"/> resolves a voice answer's captured turn to its text (null when the
+    /// turn is gone or isn't the owner's unrestricted speech); such an answer is then compared exactly like a typed one (IDEB-L2).
+    /// </summary>
+    public static InterviewComparisonView For(InterviewRecord record, IReadOnlyList<InterviewQuestion> questions, IEnumerable<Story> stories,
+        Func<Guid, string?>? voiceAnswer = null)
     {
         var storyList = stories.ToArray();
         return new(record.Id, record.Revision, questions.Where(q => q.DeletedAt is null).OrderBy(q => q.Position).ThenBy(q => q.Id)
-            .Select(q => Question(q, storyList) with { Links = LinkViews(q, storyList) }).ToArray());
+            .Select(q => Question(q, storyList, voiceAnswer) with { Links = LinkViews(q, storyList) }).ToArray());
     }
 
-    private static InterviewQuestionComparison Question(InterviewQuestion question, IReadOnlyList<Story> stories)
+    private static InterviewQuestionComparison Question(InterviewQuestion question, IReadOnlyList<Story> stories, Func<Guid, string?>? voiceAnswer)
     {
-        if (question.AnswerTurnId is not null)                                // the captured turn's text arrives with the voice capture slice
-            return new(question.Id, question.Version, Voice, question.Weak, null, null, [], Label);
-        if (question.AnswerText is null) return new(question.Id, question.Version, None, question.Weak, null, null, [], Label);
+        var source = question.AnswerTurnId is not null ? Voice : question.AnswerText is not null ? Typed : None;
+        var answer = question.AnswerTurnId is { } turn ? voiceAnswer?.Invoke(turn) : question.AnswerText;
+        if (answer is null) return new(question.Id, question.Version, source, question.Weak, null, null, [], Label);
         // Confirmed story links (or their claims) count as linked stories; legacy bare story ids still count too.
-        var premark = DebriefPremarks.For(question.AnswerText, (question.Links?.Select(l => l.StoryId).Distinct().Count() ?? 0) + (question.StoryIds?.Count ?? 0));
-        var terms = Terms(question.Text + " " + question.AnswerText);
-        return new(question.Id, question.Version, Typed, question.Weak, premark.Analysis,
+        var premark = DebriefPremarks.For(answer, (question.Links?.Select(l => l.StoryId).Distinct().Count() ?? 0) + (question.StoryIds?.Count ?? 0));
+        var terms = Terms(question.Text + " " + answer);
+        return new(question.Id, question.Version, source, question.Weak, premark.Analysis,
             new InterviewPreMark(premark.SuggestWeak, premark.Reasons, DebriefPremarks.Version), Suggest(terms, stories), Label);
     }
 

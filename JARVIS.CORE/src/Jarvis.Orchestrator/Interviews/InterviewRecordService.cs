@@ -127,7 +127,11 @@ public sealed class InterviewRecordService(ICoreTransaction transaction, TimePro
     public Task<InterviewComparisonView> CompareAsync(Guid id, CancellationToken ct) => transaction.ExecuteAsync(async w =>
     {
         var record = Live(await w.ReadInterviewRecordAsync(Owner, id));
-        return InterviewComparison.For(record, await w.ListInterviewQuestionsAsync(Owner, id), w.Runtime.Stories.Values);
+        var state = w.Runtime;
+        // IDEB-L2: a voice answer is compared by its canonical captured turn: the owner's unrestricted speech in one of this record's debriefs.
+        var sessions = state.VoiceCoachings.Values.Where(p => p.InterviewRecordId == id).Select(p => p.SessionId).ToHashSet();
+        string? Spoken(Guid turn) => state.VoiceTurns.TryGetValue(turn, out var v) && v.Role == ChatRoles.User && !v.Restricted && sessions.Contains(v.SessionId) ? v.Text : null;
+        return InterviewComparison.For(record, await w.ListInterviewQuestionsAsync(Owner, id), state.Stories.Values, Spoken);
     }, ct);
 
     /// <summary>The owner confirms a weak or generic mark, or clears it (null), at the expected record revision. A mark isn't content.</summary>
