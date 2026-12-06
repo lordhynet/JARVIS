@@ -20,13 +20,15 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
     // The generated-practice tool is registered only when it is enabled, matching what realtime windows advertise.
     public static IReadOnlyList<Jarvis.Orchestrator.Domains.CapabilityDescriptor> CapabilitiesFor(bool generation) => DefinitionsFor(false, generation).Select(tool => {
         var json = JsonSerializer.SerializeToElement(tool); var name = json.GetProperty("name").GetString()!;
-        var readOnly = name is TravelName or BriefingName or "core_context" or "core_story_search" or "core_coaching_catalog" or "core_coaching_prompt" or "core_practice_current";
+        var readOnly = name is TravelName or BriefingName or "core_context" or "core_story_search" or "core_coaching_catalog" or "core_coaching_prompt" or "core_practice_current" or DebriefName;
         return new Jarvis.Orchestrator.Domains.CapabilityDescriptor(name, json.GetProperty("description").GetString()!,
             name is CoreHomeVoiceTool.Name or CoreWindowsVoiceTool.Name ? Jarvis.Orchestrator.Domains.CapabilityRisk.ExternalAction : readOnly ? Jarvis.Orchestrator.Domains.CapabilityRisk.ReadOnly : Jarvis.Orchestrator.Domains.CapabilityRisk.CoreWrite,
             InputSchemaJson: json.GetProperty("parameters").GetRawText(), DataClasses: [name == TravelName ? ReasoningDataClass.Public : ReasoningDataClass.Personal], RequiresOwnerApproval: name is CoreHomeVoiceTool.Name or CoreWindowsVoiceTool.Name);
     }).ToArray();
     public const int MaxCalls = 4, MaxOutputBytes = 6000;
     public const string TravelName = "core_travel";
+    public const string DebriefName = "core_interview_debrief";
+    public const string DebriefGuidance = "To debrief an interview privately, open the Interviews tab in the browser, choose the interview (or add it), tick the cloud voice consent and press Debrief by voice. JARVIS then asks for each question you remember and your answer in its own private conversation. Nothing is recorded in this conversation.";
     public Task<string> TravelContextAsync(CancellationToken ct) => travel?.PublicContextAsync(ct) ?? Task.FromResult("");
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static object Schema(Dictionary<string, object> properties) => new {
@@ -77,6 +79,9 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
             ["story_version"] = new { type = new[] { "integer", "null" } },
             ["claim_index"] = new { type = new[] { "integer", "null" } }
         }),
+        // ADR 0056 §2 slice 5c: in an ordinary conversation, a debrief is started from the interview page in its own private conversation;
+        // this tool only says how, and writes nothing, so no interview content ever enters the ordinary conversation.
+        Tool(DebriefName, "Use only when the user says an interview just finished and wants to debrief it. Returns how to start the private debrief on the interview page. It records nothing; do not ask for or repeat interview details here.", new()),
         Tool("core_coaching_catalog", "List installed communication and interview exercises. This does not start an exercise or save an answer.", new()),
         Tool("core_coaching_prompt", "Prepare an authored coaching prompt. Use a saved story ID and its current version only when selected by the user. Use null for unused story/version/claim fields. This does not save an answer or assign scores.", new() {
             ["exercise_id"] = new { type = "string" },
@@ -185,7 +190,7 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
     // neutral; story search records the exact story versions it returns; every other tool may expose personal context whose
     // freshness cannot be re-checked, so the conversation is marked unverifiable before it runs and generation will refuse.
     private static readonly HashSet<string> LineageNeutralTools = new(StringComparer.Ordinal)
-        { "core_practice_start", "core_practice_current", "core_practice_answer", "core_practice_stop", "core_coaching_catalog", "core_story_search", GenerateName };
+        { "core_practice_start", "core_practice_current", "core_practice_answer", "core_practice_stop", "core_coaching_catalog", "core_story_search", GenerateName, DebriefName };
     private bool LineageEnabled => generation?.Enabled == true && lineageStore is not null;
 
     private Task RecordToolExposureAsync(string name, Guid sessionId, CancellationToken ct) =>
@@ -225,7 +230,7 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
                 "core_domain_propose" => ["utterance_id"],
                 "core_coaching_correction" => ["action", "utterance_id", "attempt_id", "expected_revision"],
                 "core_coaching" => ["action", "utterance_id", "exercise_id", "story_id", "story_version", "claim_index"],
-                "core_coaching_catalog" => [],
+                "core_coaching_catalog" or DebriefName => [],
                 "core_coaching_prompt" => ["exercise_id", "story_id", "story_version", "claim_index"],
                 "core_context" => ["section"], "core_story_search" => ["query"], "core_practice_current" => [], BriefingName => [],
                 // The language argument is optional to Core: a call without it means no language.
@@ -294,6 +299,7 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
                         Observations = coachingView.TextAnalysis?.Observations.Take(2).Select(o => new { o.Code, Detail = Clip(o.Detail, 350) }).ToArray(),
                         NextDrills = coachingView.TextAnalysis?.NextDrills.Take(2).Select(d => Clip(d, 200)).ToArray(),
                         assessment = "Text-only observations. No calibrated AI score or acoustic measurement." }; break;
+                case DebriefName: result = new { guidance = DebriefGuidance }; break;
                 case "core_coaching_catalog":
                     result = CoachingCatalog.Exercises.Select(e => new { e.Id, e.Version, e.Title, e.Area, e.RequiresStory, e.RequiresClaim, e.TargetSeconds }).ToArray(); break;
                 case "core_coaching_prompt":
