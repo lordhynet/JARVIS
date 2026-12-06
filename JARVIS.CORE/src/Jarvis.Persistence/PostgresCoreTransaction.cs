@@ -430,6 +430,28 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
                 $"An interview can hold at most {InterviewLimits.Questions} questions.");
             if (row is null) { row = new InterviewQuestionRow(); row.Apply(question); db.InterviewQuestions.Add(row); } else row.Apply(question);
         }
+        // ADR 0057: job applications as this transaction sees them: the owner's committed rows (at most 1,000 live) loaded into the change
+        // tracker, whose Local view includes this transaction's staged changes, as in memory.
+        private async Task<IReadOnlyList<JobApplicationRow>> OwnerApplicationsAsync(string ownerScope)
+        {
+            await db.JobApplications.Where(x => x.OwnerScope == ownerScope).LoadAsync(ct);
+            return db.JobApplications.Local.Where(x => x.OwnerScope == ownerScope).ToArray();
+        }
+        public async Task<JobApplication?> ReadJobApplicationAsync(string ownerScope, Guid id) =>
+            (await OwnerApplicationsAsync(ownerScope)).SingleOrDefault(x => x.Id == id)?.Contract();
+        public async Task<JobApplication?> ReadJobApplicationByRequestAsync(string ownerScope, Guid requestId) =>
+            (await OwnerApplicationsAsync(ownerScope)).SingleOrDefault(x => x.RequestId == requestId)?.Contract();
+        public async Task<IReadOnlyList<JobApplication>> ListJobApplicationsAsync(string ownerScope) =>
+            (await OwnerApplicationsAsync(ownerScope)).OrderByDescending(x => x.UpdatedAt).ThenBy(x => x.Id).Select(x => x.Contract()).ToArray();
+        public async Task SaveJobApplicationAsync(JobApplication application)
+        {
+            var existing = await OwnerApplicationsAsync(application.OwnerScope);
+            Guard.Require(!existing.Any(x => x.RequestId == application.RequestId && x.Id != application.Id), 409, "That request id already belongs to another application.");
+            var row = existing.SingleOrDefault(x => x.Id == application.Id);
+            Guard.Require(row is not null || existing.Count(x => x.DeletedAt is null) < JobApplicationLimits.Applications, 409,
+                $"You have {JobApplicationLimits.Applications:N0} job applications. Delete one before adding another.");
+            if (row is null) { row = new JobApplicationRow(); row.Apply(application); db.JobApplications.Add(row); } else row.Apply(application);
+        }
         // Diagnostic receipts as this transaction sees them (committed rows merged with staged ones through the change tracker), so
         // reads, the duplicate check and pruning agree with the memory store inside one transaction. At most the 500 kept are loaded.
         private async Task<IReadOnlyList<LabDiagnosticRow>> OwnerDiagnosticsAsync(string ownerScope)

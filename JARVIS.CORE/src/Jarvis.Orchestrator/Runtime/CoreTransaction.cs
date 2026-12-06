@@ -107,6 +107,12 @@ public interface ICoreTransactionWrites
     Task SaveInterviewRecordAsync(InterviewRecord record) => throw new DomainException(503, "Interview storage is unavailable in this transaction.");
     Task<IReadOnlyList<InterviewQuestion>> ListInterviewQuestionsAsync(string ownerScope, Guid recordId) => throw new DomainException(503, "Interview storage is unavailable in this transaction.");
     Task SaveInterviewQuestionAsync(InterviewQuestion question) => throw new DomainException(503, "Interview storage is unavailable in this transaction.");
+    // ADR 0057 §2: job applications. Lists include soft-deleted rows (callers filter); the cap counts live applications. A request id
+    // belongs to one application only.
+    Task<JobApplication?> ReadJobApplicationAsync(string ownerScope, Guid id) => throw new DomainException(503, "Application storage is unavailable in this transaction.");
+    Task<JobApplication?> ReadJobApplicationByRequestAsync(string ownerScope, Guid requestId) => throw new DomainException(503, "Application storage is unavailable in this transaction.");
+    Task<IReadOnlyList<JobApplication>> ListJobApplicationsAsync(string ownerScope) => throw new DomainException(503, "Application storage is unavailable in this transaction.");
+    Task SaveJobApplicationAsync(JobApplication application) => throw new DomainException(503, "Application storage is unavailable in this transaction.");
     // ADR 0053 §3: diagnostic receipts, one per owner and request; adding prunes the oldest beyond LabDiagnosticLimits.Kept.
     Task<LabDiagnosticRecord?> ReadLabDiagnosticAsync(string ownerScope, Guid requestId) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task AddLabDiagnosticAsync(LabDiagnosticRecord diagnostic) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
@@ -332,6 +338,7 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
         private readonly Dictionary<(string Owner, Guid Request), LabDiagnosticRecord?> stagedDiagnostics = [];
         private readonly Dictionary<(string Owner, Guid Id), InterviewRecord> stagedInterviews = [];
         private readonly Dictionary<(string Owner, Guid Id), InterviewQuestion> stagedInterviewQuestions = [];
+        private readonly Dictionary<(string Owner, Guid Id), JobApplication> stagedApplications = [];
         private IEnumerable<LabOverlayRecord> Overlays() =>
             boundary.LabNotebookOverlays.Where(p => !stagedOverlays.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedOverlays.Values.OfType<LabOverlayRecord>());
         public Task<LabAskRequestRecord?> ReadLabAskRequestAsync(string ownerScope, Guid requestId) =>
@@ -425,6 +432,21 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             Guard.Require(question.DeletedAt is not null || siblings.Any(x => x.Id == question.Id && x.DeletedAt is null) ||
                 siblings.Count(x => x.DeletedAt is null) < InterviewLimits.Questions, 409, $"An interview can hold at most {InterviewLimits.Questions} questions.");
             stagedInterviewQuestions[(question.OwnerScope, question.Id)] = question; return Task.CompletedTask;
+        }
+        private IEnumerable<JobApplication> Applications(string ownerScope) =>
+            boundary.JobApplications.Where(p => !stagedApplications.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedApplications.Values).Where(x => x.OwnerScope == ownerScope);
+        public Task<JobApplication?> ReadJobApplicationAsync(string ownerScope, Guid id) => Task.FromResult(Applications(ownerScope).SingleOrDefault(x => x.Id == id));
+        public Task<JobApplication?> ReadJobApplicationByRequestAsync(string ownerScope, Guid requestId) =>
+            Task.FromResult(Applications(ownerScope).SingleOrDefault(x => x.RequestId == requestId));
+        public Task<IReadOnlyList<JobApplication>> ListJobApplicationsAsync(string ownerScope) =>
+            Task.FromResult<IReadOnlyList<JobApplication>>(Applications(ownerScope).OrderByDescending(x => x.UpdatedAt).ThenBy(x => x.Id).ToArray());
+        public Task SaveJobApplicationAsync(JobApplication application)
+        {
+            var existing = Applications(application.OwnerScope).ToArray();
+            Guard.Require(!existing.Any(x => x.RequestId == application.RequestId && x.Id != application.Id), 409, "That request id already belongs to another application.");
+            Guard.Require(existing.Any(x => x.Id == application.Id) || existing.Count(x => x.DeletedAt is null) < JobApplicationLimits.Applications, 409,
+                $"You have {JobApplicationLimits.Applications:N0} job applications. Delete one before adding another.");
+            stagedApplications[(application.OwnerScope, application.Id)] = application; return Task.CompletedTask;
         }
         private IEnumerable<LabDiagnosticRecord> Diagnostics(string ownerScope) =>
             boundary.LabDiagnostics.Where(p => !stagedDiagnostics.ContainsKey(p.Key)).Select(p => p.Value)
@@ -622,6 +644,7 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             foreach (var (key, d) in stagedDiagnostics) { if (d is null) boundary.LabDiagnostics.Remove(key); else boundary.LabDiagnostics[key] = d; }
             foreach (var (key, r) in stagedInterviews) boundary.InterviewRecords[key] = r;
             foreach (var (key, q) in stagedInterviewQuestions) boundary.InterviewQuestions[key] = q;
+            foreach (var (key, a) in stagedApplications) boundary.JobApplications[key] = a;
             foreach (var (owner, pin) in stagedPins) { if (pin is null) boundary.LabSourcePins.Remove(owner); else boundary.LabSourcePins[owner] = pin; }
             boundary.ForgeProtectedRecords.AddRange(stagedProtected);
             // Remove every encrypted revision and its retry material, including newly staged values.
