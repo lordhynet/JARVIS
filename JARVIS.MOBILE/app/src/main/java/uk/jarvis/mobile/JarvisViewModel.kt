@@ -48,6 +48,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     /** Switch the shown experience. Voice and audio ownership are untouched; Lab access is decided by Core, not by this switch. */
     fun setMode(mode: AppMode) {
         uiPrefs.edit().putString("mode", mode.name).apply()
+        endVideoExport()   // LEP-H1/M3: a mode switch ends any export
         mutable.update { it.copy(mode = mode, lab = null) }
         if (mode == AppMode.Lab) checkLab()
     }
@@ -76,6 +77,17 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val notesFence = LabNotesFence { syncedNotebook()?.let { (id, sync, _) -> id to sync.revision } }
     val sources = sourcesState.asStateFlow()
     private var sourcesGeneration = 0   // guarded by inkLock
+    // ADR 0058: Core's public, authored explanations, shown below the Lab's own sections. Cleared whenever the Lab closes; the saved
+    // copy holds public authored examples only, and is deleted whenever Lab data is wiped or the connection changes.
+    private val explanationsState = MutableStateFlow(LabExplanationsView())
+    val labExplanations = explanationsState.asStateFlow()
+    private var explanationsGeneration = 0   // guarded by inkLock
+    private val publicLessons = LabExplanationCache(application)
+    // LEP-H1: the local MP4 export lives here, not in the player, so the "save as" screen (which stops the activity) can't lose it.
+    private val videoState = MutableStateFlow(LabVideoExportView())
+    val labVideo = videoState.asStateFlow()
+    @Volatile private var videoPending: LabPendingVideoExport? = null
+    @Volatile private var videoJob: Job? = null               // cancelled from any thread on a Lab data wipe
 
     /** Under inkLock: the open editor, only while Lab access is granted under the same verified Core scope it was opened for. */
     private fun currentEditor(generation: Int): InkEditor? {
@@ -344,6 +356,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private fun closeInkLocked() {
         inkGeneration++; inkEditor = null; inkScope = null; inkState.value = InkView()
         sourcesGeneration++; sourcesState.value = LabSourcesView()   // the source list and any PIN prompt close with the Lab
+        explanationsGeneration++; explanationsState.value = LabExplanationsView()   // and the explanations on screen
         notesSession.retire(); notesState.value = LabNotesView()   // and the notes, with their pending request IDs
     }
 
@@ -606,6 +619,115 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * ADR 0058: loads the explanation catalogue after Lab access is confirmed (never as part of the access check). With access
+     * granted it reads Core and saves the public catalogue on this phone; offline it shows only the saved public examples. Fenced by
+     * its own generation, so an answer that arrives after the Lab closed, locked or changed Core is dropped.
+     */
+    fun loadExplanations() {
+        val client = api ?: return
+        val status = state.value.lab
+        if (state.value.mode != AppMode.Lab || !LabModePolicy.usable(status) || locked()) return
+        val generation = synchronized(inkLock) { explanationsGeneration }
+        val cacheGeneration = publicLessons.generation()
+        viewModelScope.launch(Dispatchers.IO) {
+            val view = if (status == LabStatus.Offline) LabExplanationsView(publicLessons.read(), LabExplanationsView.OFFLINE)
+            else try {
+                val lessons = client.labExplanations(locked())
+                runCatching { publicLessons.save(lessons, cacheGeneration) }   // a wipe since then wins: nothing is saved
+                LabExplanationsView(lessons)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                // LEP-M1: only a loss of authority (revoked, the Lab grant gone, or Core's explicit "locked") closes the Lab; anything else,
+                // including a 403 without Core's Lab reason, keeps the Lab open and shows the saved public examples.
+                if (LabExplanationsView.authorityLoss(error, revoked(error))) { labRefused(client, error); return@launch }
+                LabExplanationsView(publicLessons.read(), LabExplanationsView.NOT_REFRESHED)
+            }
+            // LEP-M2: the currentness check and the publication happen under the same lock that closes the Lab.
+            synchronized(inkLock) { if (api === client && generation == explanationsGeneration && !locked()) explanationsState.value = view }
+        }
+    }
+
+    /** LEP-H1: records what to export before the "save as" screen opens. False when an export is already pending or running. */
+    fun requestVideoExport(lesson: LabExplanation, narrated: Boolean, reducedMotion: Boolean): Boolean {
+        if (videoPending != null || videoState.value.exporting || locked() || state.value.mode != AppMode.Lab) return false
+        videoPending = LabPendingVideoExport(lesson, narrated, reducedMotion)
+        videoState.value = LabVideoExportView(pending = true)
+        return true
+    }
+
+    /**
+     * LEP-H1: the "save as" screen returned. With a document, wait (bounded) for the access check that runs on returning to the app,
+     * then start only if the phone is unlocked, in Lab mode and the Lab is usable; otherwise delete the empty document it created.
+     */
+    fun onVideoDocument(uri: Uri?) {
+        val pending = videoPending; videoPending = null
+        if (uri == null) { videoState.value = LabVideoExportView(); return }
+        // LEP-M3: the wait is tracked in videoJob, and a cancelled wait still discards the document (see LabVideoExportPolicy.settle).
+        videoJob = viewModelScope.launch {
+            LabVideoExportPolicy.settle(
+                awaitGate = {
+                    withTimeoutOrNull(LabVideoExportPolicy.SETTLE_MILLIS) {
+                        state.first { LabVideoExportPolicy.gate(pending != null, locked(), it.mode, it.lab) != LabExportGate.Wait }
+                    }
+                    LabVideoExportPolicy.gate(pending != null, locked(), state.value.mode, state.value.lab)
+                },
+                discard = { discardVideoDocument(uri) },
+                run = { runVideoExport(checkNotNull(pending), uri) },
+                publish = { videoState.value = it })
+        }
+    }
+
+    fun cancelVideoExport() { videoJob?.cancel() }
+
+    /** LEP-M3: ends any export. A running or waiting one is cancelled (its finally cleans up); a request on the picker is dropped. */
+    private fun endVideoExport() {
+        videoPending = null
+        val job = videoJob
+        if (job != null && job.isActive) job.cancel() else if (videoState.value.pending) videoState.value = LabVideoExportView()
+    }
+
+    private suspend fun discardVideoDocument(uri: Uri): Boolean = withContext(NonCancellable + Dispatchers.IO) {
+        runCatching { android.provider.DocumentsContract.deleteDocument(getApplication<Application>().contentResolver, uri) }.getOrDefault(false)
+    }
+
+    private suspend fun runVideoExport(request: LabPendingVideoExport, uri: Uri) {
+        val context = getApplication<Application>()
+        videoState.value = LabVideoExportView(exporting = true)
+        val directory = java.io.File(context.cacheDir, "lab-video-${UUID.randomUUID()}")
+        var published = false; var message = ""
+        try {
+            check(directory.mkdir())
+            val file = LabVideoExport.render(context, request.lesson, request.narrated, request.reducedMotion, directory) { text ->
+                videoState.update { it.copy(progress = text) }
+            }
+            withContext(Dispatchers.IO) {
+                check(!locked()) { "Unlock and export again." }
+                context.contentResolver.openOutputStream(uri, "wt")?.use { output ->
+                    file.inputStream().use { input ->
+                        val bytes = ByteArray(32_768)
+                        while (true) {
+                            currentCoroutineContext().ensureActive(); check(!locked()) { "Export stopped because this device locked." }
+                            val count = input.read(bytes); if (count < 0) break
+                            output.write(bytes, 0, count)
+                        }
+                    }
+                } ?: error("The chosen file could not be opened.")
+            }
+            published = true
+            message = "${if (request.narrated) "Narrated" else "Caption-only"} video saved. It can be played offline."
+        } catch (error: CancellationException) { message = LabVideoExportPolicy.CANCELLED; throw error }
+        catch (error: Exception) { message = error.message ?: "Video export failed. No paid fallback was used." }
+        finally {
+            withContext(NonCancellable + Dispatchers.IO) {
+                directory.deleteRecursively()
+                // Never keep a partial file as a completed lesson; a provider that refuses the delete is reported.
+                if (!published && !discardVideoDocument(uri)) message = LabVideoExportPolicy.REMOVE_INCOMPLETE
+            }
+            videoState.value = LabVideoExportView(message = message)
+        }
+    }
+
     /** Opens the PIN prompt for one action. Nothing is sent until the PIN is entered. */
     fun askSourceAction(source: LabSourceDto, action: LabSourceAction) {
         if (state.value.lab != LabStatus.Granted || sourcesState.value.busy) return
@@ -646,7 +768,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     /** Deletes the local notebook, its identity and key (known grant loss, revocation, Core erasure, disconnect). */
     private fun wipeInk(): Boolean = synchronized(inkLock) {
         closeInkLocked()
+        endVideoExport()   // LEP-H1/M3: revocation, grant loss or disconnect ends an export; its finally deletes the partial file
         labConfirmed = null
+        publicLessons.clear()   // ADR 0058: the saved public examples go with the rest of this phone's Lab data
         InkStore.wipe(getApplication()).also { done ->
             inkCleanupPending = !done
             if (!done) inkState.value = InkView(notice = CLEANUP_FAILED)
@@ -655,6 +779,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     /** INK5: leaving the app (including locking the phone) closes the Lab and voids any pending or cached access answer. */
     fun onBackground() {
+        // LEP-H1: a rendering export stops when the app leaves the foreground; a request waiting on the "save as" screen is kept.
+        if (LabVideoExportPolicy.cancelOnBackground(videoState.value.exporting)) videoJob?.cancel()
         synchronized(inkLock) { labCheck++; closeInkLocked() }
         if (state.value.mode == AppMode.Lab) mutable.update { it.copy(lab = null) }
     }
@@ -764,7 +890,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
     fun connect(url: String, token: String, pin: String? = null) {
-        if (vault.read() != SavedConnection(url.trim().trimEnd('/'), token.trim(), pin)) stopAudio()
+        if (vault.read() != SavedConnection(url.trim().trimEnd('/'), token.trim(), pin)) { stopAudio(); publicLessons.clear() }
         api?.invalidate(); viewModelScope.coroutineContext.cancelChildren(); api = null; connection = null; preparationId = null; acceptedSession = null; handoffOperation = null
         viewModelScope.launch {
             val offeredTrust = offer?.let { CertificatePin.trustLabel(it.certificateSha256, connected = false) }

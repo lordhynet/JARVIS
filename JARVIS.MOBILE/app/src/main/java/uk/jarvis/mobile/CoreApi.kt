@@ -107,6 +107,13 @@ class CoreApi(rawUrl: String, private val token: String, certificateSha256: Stri
             TypeToken.getParameterized(List::class.java, LabSourceDto::class.java).type)
     suspend fun labSourceVersions(keyguardLocked: Boolean, key: String): LabSourceVersionsDto =
         gson.fromJson(exchange(LabRoutes.sourceVersions(key), null, "GET", LabRoutes.lockReport(keyguardLocked)), LabSourceVersionsDto::class.java)
+    // ADR 0058: Core's public, authored explanation catalogue. Validated here before anything is shown or saved.
+    suspend fun labExplanations(keyguardLocked: Boolean): List<LabExplanation> =
+        gson.fromJson<List<LabExplanation>>(exchange(uk.jarvis.mobile.contracts.CoreLabProtocol.EXPLANATIONS, null, "GET", LabRoutes.lockReport(keyguardLocked)),
+            TypeToken.getParameterized(List::class.java, LabExplanation::class.java).type).also { lessons ->
+            require(lessons.size in 1..12 && lessons.map { it.id }.distinct().size == lessons.size)
+            lessons.forEach(LabExplanation::validate)
+        }
     // ADR 0054: a source's notes (read) and a new video note (create). The phone never edits or deletes a note.
     suspend fun labSourceNotes(keyguardLocked: Boolean, key: String): LabSourceNotesDto =
         gson.fromJson(exchange(LabRoutes.sourceNotes(key), null, "GET", LabRoutes.lockReport(keyguardLocked)), LabSourceNotesDto::class.java)

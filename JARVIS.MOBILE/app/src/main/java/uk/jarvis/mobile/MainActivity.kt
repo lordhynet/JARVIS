@@ -37,6 +37,14 @@ class MainActivity : ComponentActivity() {
     private var tone: ToneGenerator? = null
     private val permission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { resolvePermissions() }
     private val export = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri -> uri?.let(model::exportLegacy) }
+    // LEP-H1: the Lab video "save as" launcher belongs to the activity, so it survives the Lab panel being closed while the picker is open.
+    private val saveVideo = registerForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri -> model.onVideoDocument(uri) }
+    private fun requestVideoExport(lesson: LabExplanation, narrated: Boolean, reducedMotion: Boolean) {
+        if (!model.requestVideoExport(lesson, narrated, reducedMotion)) return
+        // LEP-M3: no document picker on this profile must not leave the export stuck as pending.
+        try { saveVideo.launch(LabPendingVideoExport(lesson, narrated, reducedMotion).fileName) }
+        catch (error: android.content.ActivityNotFoundException) { model.onVideoDocument(null) }
+    }
     private var permissionPurposeWake = false
     private var startEveryday = false
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -50,7 +58,7 @@ class MainActivity : ComponentActivity() {
                 VoiceCompanion(model, ::requestVoice, ::requestLocalWake, ::stopVoice, ::openPermissions, ::testAudio,
                     { sendVoiceControl(LiveVoiceService.VOICE_MODE, "mode", it) },
                     { sendVoiceControl(LiveVoiceService.CONFIRM_VOICE_MODE, "offerId", it) },
-                    { export.launch("jarvis-legacy-local-drafts.json") })
+                    { export.launch("jarvis-legacy-local-drafts.json") }, ::requestVideoExport)
             }
         }
     }
@@ -143,12 +151,15 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun VoiceCompanion(model: JarvisViewModel, start: (Boolean) -> Unit, enableWake: () -> Unit, stop: () -> Unit,
-    appPermissions: () -> Unit, test: () -> Unit, requestMode: (String) -> Unit, confirmMode: (String) -> Unit, export: () -> Unit) {
+    appPermissions: () -> Unit, test: () -> Unit, requestMode: (String) -> Unit, confirmMode: (String) -> Unit, export: () -> Unit,
+    saveVideo: (LabExplanation, Boolean, Boolean) -> Unit = { _, _, _ -> }) {
     val state by model.state.collectAsStateWithLifecycle()
     val voice by LiveVoiceService.state.collectAsStateWithLifecycle()
     val recording by InterviewRecordingService.state.collectAsStateWithLifecycle()
     val ink by model.ink.collectAsStateWithLifecycle()
     val labSources by model.sources.collectAsStateWithLifecycle()
+    val labExplanations by model.labExplanations.collectAsStateWithLifecycle()
+    val labVideo by model.labVideo.collectAsStateWithLifecycle()
     val labNotes by model.labNotes.collectAsStateWithLifecycle()
     val recordingActive = recording.starting || recording.recording
     var settings by remember { mutableStateOf(false) }
@@ -178,7 +189,11 @@ private fun VoiceCompanion(model: JarvisViewModel, start: (Boolean) -> Unit, ena
             if (state.connected && !state.pairingOffered) ModeSwitch(state.mode, model::setMode)
             if (LabModePolicy.showLab(state.connected, state.mode, state.pairingOffered, recordingActive)) { LabPanel(state.lab, voice.active, model::checkLab, ink, model::openInk, model::startNewNotebook, model::addStroke, model::undoInk, model::clearInk, model::resolveInkConflict, model::eraseInk,
                 labSources, model::loadSources, model::askSourceAction, model::cancelSourceAction, model::confirmSourceAction, model::loadSourceVersions, model::loadSourceNotes, model::addVideoNote,
-                labNotes, model::loadNotes, model::startSelecting, model::cancelSelecting, model::selectBox, model::askNotes, model::decideNote); return@Column }
+                labNotes, model::loadNotes, model::startSelecting, model::cancelSelecting, model::selectBox, model::askNotes, model::decideNote,
+                labExplanations, model::loadExplanations,
+                // ADR 0058: narration only when no voice session, wake listening or recording owns audio.
+                audioBusy = !LabExplanationTimeline.narrationAvailable(voice.active || state.audioStarting || voice.wakeArbitrating, voice.wakeListening, recordingActive),
+                video = labVideo, startExport = saveVideo, cancelExport = model::cancelVideoExport); return@Column }
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = JarvisColors.Mint, trackColor = JarvisColors.Line)
             if (state.notice.isNotBlank()) Text(state.notice, color = JarvisColors.Amber, fontSize = 14.sp)
             if (state.connected && !recordingActive) {
