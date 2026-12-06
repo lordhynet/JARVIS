@@ -17,9 +17,9 @@ public sealed class LabNotesHandoffTests
     private const string Notebooks = LabEndpoints.Prefix + "/notebooks";
     private const string Canvas = "{\"v\":1,\"strokes\":[{\"id\":\"a\",\"layer\":0,\"w\":3,\"c\":1,\"p\":[[1,2,0.5,8]]}],\"removed\":[]}";
 
-    private sealed record Phone(HttpClient Client, string DeviceId) : IDisposable { public void Dispose() => Client.Dispose(); }
+    internal sealed record Phone(HttpClient Client, string DeviceId) : IDisposable { public void Dispose() => Client.Dispose(); }
 
-    private static async Task<Phone> Granted(JarvisApiFactory host, HttpClient owner, string deviceId)
+    internal static async Task<Phone> Granted(JarvisApiFactory host, HttpClient owner, string deviceId)
     {
         var devices = host.Services.GetRequiredService<DeviceService>();
         await devices.RegisterAsync(new(deviceId, "Lab notes fixture", DeviceKind.AndroidCompanion, new(true, true, false, false, [])));
