@@ -76,7 +76,7 @@ Required by addendum v1.2 §24. Each stage is tracked separately: implemented, t
 | Worked explanations: Core storyboards (ADR 0058) | `docs/adr/0058-lab-storyboards-and-local-video-export.md`, Core catalogue and route | yes | Core unit and HTTP tests | approved | #261 | no | Three authored public lessons; replaces the Core part of old draft #89. |
 | Worked explanations on the phone (ADR 0058) | `JARVIS.MOBILE/.../LabExplanation*.kt`, `LabVideoExport*.kt`, `LabNarration.kt` | yes | Android unit tests (JVM) and Android CI; **no device test** | approved | #263 | no | Below the existing Lab; offline narration only; local MP4 export. The save-screen round trip, voice and codec need the owner's device check. |
 
-Brought up to date on 6 December 2026, through #263. Owner device checks are listed in `DEVICE_ACCEPTANCE_CHECKLIST.md`.
+Brought up to date on 6 December 2026, through #263. **Deployment note:** the live server runs development `96986d1` (deployed 3 December 2026, through #155), so the rows merged up to #155 are in the live build, though every Lab switch (`Lab:Ask`, `Lab:Derivation`, `Lab:Ingestion`) is off by default there. The Deployed column predates that deploy and hasn't been updated row by row; nothing after #155 is deployed. Owner device checks are listed in `DEVICE_ACCEPTANCE_CHECKLIST.md`.
 
 **Blocked gates**, from supplement §5 and §9:
 - executable grading: no approved sandbox. The reviewer recommends a controlled VM or microVM worker outside Core (supplement section 5); this awaits owner confirmation, then an ADR and infrastructure decision;
