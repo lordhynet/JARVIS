@@ -1,7 +1,8 @@
 # ADR 0059: executable grading sandbox for code and SQL answers
 
-- **Status:** Proposed. Needs review, then the owner's infrastructure decision. **Nothing here is authorised to be built,
-  provisioned or paid for** until both are given.
+- **Status:** Proposed; **owner decision recorded: option A** (6 December 2026). Executable grading stays deferred.
+  **Nothing here is authorised to be built, provisioned or paid for.** Section 3 is kept as the agreed design to start from
+  if the owner later chooses option B; that would need a new owner decision and review.
 - **Date:** 6 December 2026
 - **Context documents:** Phase 0 v1.2 supplement §5 (sandbox decision, required acceptance tests), ADR 0055 (deterministic
   labs; SQL and code execution excluded), `DELIVERY_STATUS.md` (blocked gate).
@@ -57,7 +58,14 @@ Escape attempts, network and DNS exfiltration, fork bombs, disk and output exhau
 retry, cleanup and residue between runs, duplicate and late results, and the "not completed" result on every limit. CI
 keeps fixture tests for the protocol and binding; the platform tests run against the real VM before the switch is turned on.
 
-## 5. Questions for the owner
+## 5. Owner decision
+
+6 December 2026, the owner: "a" — **option A, keep executable grading deferred.** Code and SQL questions keep authored
+reference answers and rubric grading, labelled "not executed". No runner is built, provisioned or paid for, and the
+`DELIVERY_STATUS.md` gate stays blocked. Questions 2 and 3 below apply only if the owner revisits this with option B.
+
+The questions as asked:
+
 
 1. Keep executable grading deferred (A), or plan for a runner (B)?
 2. If B: which cloud provider and region, and what monthly infrastructure spend is acceptable for it?
