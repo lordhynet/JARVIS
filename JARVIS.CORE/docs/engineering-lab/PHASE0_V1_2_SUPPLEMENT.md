@@ -193,7 +193,7 @@ The terms were read on 30 November 2026 and are recorded here as the first regis
 | V12-10 | 3 | Timestamp notes; "transcript unavailable" fallback | Built and merged (ADR 0054): #190, #207, #208, #216, #253 |
 | V12-11 | 3 | Capacity, algorithm and ERD labs. **SQL and code execution blocked by §5.** | Capacity, algorithm and data-model labs built and merged (ADR 0055): #192, #195–#197, #209, #210, #217, #221, #222, #224–#230. **SQL and code execution still blocked by §5.** |
 | V12-12 | 2 | Concurrent reservation tests; exhausted budget leaves cached practice usable | Lab budget tests merged: #182 (interactive lane, spent budget leaves Lab use free); budget concurrency stays covered by `PaidAiTests` and the PostgreSQL budget tests |
-| V12-13 | 3 | Owner-scope, revision and handoff tests | AI notes across two phones merged: #183. Knowledge graph, mistake library and replay are not covered |
+| V12-13 | 3 | Owner-scope, revision and handoff tests | AI notes across two phones: #183. Lab attempt replay across two phones, lock and revocation: #266. No knowledge graph or mistake library exists yet, so neither has tests |
 | V12-14 | all | Architecture test: no family, student or pilot routes, tables or migrations | Required in every Lab PR |
 
 ## 9. Decisions
