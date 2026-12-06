@@ -76,6 +76,7 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
         var interviews = (await db.InterviewRecords.AsNoTracking().OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToListAsync(ct)).Select(x => x.Contract()).ToArray();
         var interviewQuestions = (await db.InterviewQuestions.AsNoTracking().OrderBy(x => x.RecordId).ThenBy(x => x.Position).ThenBy(x => x.Id).ToListAsync(ct))
             .Select(x => x.Contract()).ToArray();
+        var applications = (await db.JobApplications.AsNoTracking().OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToListAsync(ct)).Select(x => x.Contract()).ToArray();
         var export = PrivacyData.Export(control.Status(), state, sessions, runs, events, jobs, now, (await PostgresDomainRegistryStore.Snapshot(db, ct)).Export()) with {
             TravelRoutes = travel.Routes.Values.ToArray(), TravelLineStates = travel.Lines.Values.ToArray(), InterviewRecordings = recordings.Sessions.Values.Select(r => r.View).ToArray(),
             ForgeProgrammes = forge.Length == 0 ? null : forge, ForgeProtectedRecords = protectedExport, LabNotebooks = lab.Length == 0 ? null : lab,
@@ -91,6 +92,7 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
             LabDiagnostics = diagnostics.Length == 0 ? null : diagnostics,
             InterviewRecords = interviews.Length == 0 ? null : interviews,
             InterviewQuestions = interviewQuestions.Length == 0 ? null : interviewQuestions,
+            JobApplications = applications.Length == 0 ? null : applications,
             ExportSensitivity = protectedExport is null ? null : ForgeProtectedRevisionExport.Sensitivity,
             ExportStorageAdvice = protectedExport is null ? null : ForgeProtectedRevisionExport.StorageAdvice };
         await tx.CommitAsync(ct); return export;
@@ -169,6 +171,7 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
         await db.LabDiagnostics.ExecuteDeleteAsync(ct);     // ADR 0053: diagnostic receipts go with it
         await db.InterviewQuestions.ExecuteDeleteAsync(ct); // ADR 0056: remembered interviews are private owner content
         await db.InterviewRecords.ExecuteDeleteAsync(ct);
+        await db.JobApplications.ExecuteDeleteAsync(ct);    // ADR 0057: applications are owner data
         await db.LabSourcePins.ExecuteDeleteAsync(ct);   // ADR 0046: erasure removes the PIN; phone approvals stay off until it is set again
         await db.LabSourceChanges.ExecuteDeleteAsync(ct); await db.LabSourceTerms.ExecuteDeleteAsync(ct); await db.LabSources.ExecuteDeleteAsync(ct);
         control.Epoch = checked(control.Epoch + 1); control.Revision++; control.Erased = true; control.ErasedAt = now;
