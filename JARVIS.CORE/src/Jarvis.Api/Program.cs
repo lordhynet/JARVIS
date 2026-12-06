@@ -158,6 +158,7 @@ builder.Services.AddSingleton<Jarvis.Orchestrator.Recordings.IRecordingAudioFile
 if (!testing) builder.Services.AddHostedService<Jarvis.Api.Privacy.RecordingRetentionWorker>();
 builder.Services.AddSingleton<TravelMonitor>();
 if (!testing) builder.Services.AddHostedService<TravelMonitorWorker>();
+if (!testing) builder.Services.AddHostedService<Jarvis.Api.Notifications.CareerFollowUpWorker>();
 builder.Services.AddHttpClient(TflTravelSource.ClientName, client => { client.Timeout = TimeSpan.FromSeconds(8); client.MaxResponseContentBufferSize = 2_000_000; })
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false }).RemoveAllLoggers();
 if (testing) builder.Services.AddHttpClient(TflTravelSource.ClientName).ConfigurePrimaryHttpMessageHandler(() => new UnconfiguredTflTestHandler());
