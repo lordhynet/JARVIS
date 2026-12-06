@@ -76,6 +76,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val notesFence = LabNotesFence { syncedNotebook()?.let { (id, sync, _) -> id to sync.revision } }
     val sources = sourcesState.asStateFlow()
     private var sourcesGeneration = 0   // guarded by inkLock
+    // ADR 0058: Core's public, authored explanations, shown below the Lab's own sections. Cleared whenever the Lab closes; the saved
+    // copy holds public authored examples only, and is deleted whenever Lab data is wiped or the connection changes.
+    private val explanationsState = MutableStateFlow(LabExplanationsView())
+    val labExplanations = explanationsState.asStateFlow()
+    private var explanationsGeneration = 0   // guarded by inkLock
+    private val publicLessons = LabExplanationCache(application)
 
     /** Under inkLock: the open editor, only while Lab access is granted under the same verified Core scope it was opened for. */
     private fun currentEditor(generation: Int): InkEditor? {
@@ -344,6 +350,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private fun closeInkLocked() {
         inkGeneration++; inkEditor = null; inkScope = null; inkState.value = InkView()
         sourcesGeneration++; sourcesState.value = LabSourcesView()   // the source list and any PIN prompt close with the Lab
+        explanationsGeneration++; explanationsState.value = LabExplanationsView()   // and the explanations on screen
         notesSession.retire(); notesState.value = LabNotesView()   // and the notes, with their pending request IDs
     }
 
@@ -606,6 +613,34 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * ADR 0058: loads the explanation catalogue after Lab access is confirmed (never as part of the access check). With access
+     * granted it reads Core and saves the public catalogue on this phone; offline it shows only the saved public examples. Fenced by
+     * its own generation, so an answer that arrives after the Lab closed, locked or changed Core is dropped.
+     */
+    fun loadExplanations() {
+        val client = api ?: return
+        val status = state.value.lab
+        if (state.value.mode != AppMode.Lab || !LabModePolicy.usable(status) || locked()) return
+        val generation = synchronized(inkLock) { explanationsGeneration }
+        val cacheGeneration = publicLessons.generation()
+        viewModelScope.launch(Dispatchers.IO) {
+            val view = if (status == LabStatus.Offline) LabExplanationsView(publicLessons.read(), LabExplanationsView.OFFLINE)
+            else try {
+                val lessons = client.labExplanations(locked())
+                runCatching { publicLessons.save(lessons, cacheGeneration) }   // a wipe since then wins: nothing is saved
+                LabExplanationsView(lessons)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (revoked(error) || LabModePolicy.knownGrantLoss(error) || error is CoreHttpException && error.status == 403) { labRefused(client, error); return@launch }
+                LabExplanationsView(publicLessons.read(), LabExplanationsView.NOT_REFRESHED)
+            }
+            if (explanationsCurrent(client, generation) && !locked()) explanationsState.value = view
+        }
+    }
+
+    private fun explanationsCurrent(client: CoreApi, generation: Int) = api === client && generation == synchronized(inkLock) { explanationsGeneration }
+
     /** Opens the PIN prompt for one action. Nothing is sent until the PIN is entered. */
     fun askSourceAction(source: LabSourceDto, action: LabSourceAction) {
         if (state.value.lab != LabStatus.Granted || sourcesState.value.busy) return
@@ -647,6 +682,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private fun wipeInk(): Boolean = synchronized(inkLock) {
         closeInkLocked()
         labConfirmed = null
+        publicLessons.clear()   // ADR 0058: the saved public examples go with the rest of this phone's Lab data
         InkStore.wipe(getApplication()).also { done ->
             inkCleanupPending = !done
             if (!done) inkState.value = InkView(notice = CLEANUP_FAILED)
@@ -764,7 +800,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
     fun connect(url: String, token: String, pin: String? = null) {
-        if (vault.read() != SavedConnection(url.trim().trimEnd('/'), token.trim(), pin)) stopAudio()
+        if (vault.read() != SavedConnection(url.trim().trimEnd('/'), token.trim(), pin)) { stopAudio(); publicLessons.clear() }
         api?.invalidate(); viewModelScope.coroutineContext.cancelChildren(); api = null; connection = null; preparationId = null; acceptedSession = null; handoffOperation = null
         viewModelScope.launch {
             val offeredTrust = offer?.let { CertificatePin.trustLabel(it.certificateSha256, connected = false) }

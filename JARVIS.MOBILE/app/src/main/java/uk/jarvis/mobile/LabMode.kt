@@ -42,7 +42,8 @@ fun LabPanel(status: LabStatus?, voiceActive: Boolean, retry: () -> Unit, ink: I
              cancelSource: () -> Unit = {}, confirmSource: (String) -> Unit = {}, showSourceVersions: (LabSourceDto) -> Unit = {},
              showSourceNotes: (LabSourceDto) -> Unit = {}, addVideoNote: (LabSourceDto, String, String, String) -> Unit = { _, _, _, _ -> },
              notes: LabNotesView = LabNotesView(), loadNotes: () -> Unit = {}, startSelecting: () -> Unit = {}, cancelSelecting: () -> Unit = {},
-             selectBox: (InkBox) -> Unit = {}, askNotes: (String) -> Unit = {}, decideNote: (LabNoteDto, LabNoteDecision) -> Unit = { _, _ -> }) {
+             selectBox: (InkBox) -> Unit = {}, askNotes: (String) -> Unit = {}, decideNote: (LabNoteDto, LabNoteDecision) -> Unit = { _, _ -> },
+             explanations: LabExplanationsView = LabExplanationsView(), loadExplanations: () -> Unit = {}, audioBusy: Boolean = voiceActive) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Engineering Lab", color = JarvisColors.Text, fontSize = 22.sp)
         if (LabModePolicy.usable(status)) {
@@ -57,6 +58,10 @@ fun LabPanel(status: LabStatus?, voiceActive: Boolean, retry: () -> Unit, ink: I
                 LabNotesSection(notes, ink.strokes, loadNotes, startSelecting, cancelSelecting, selectBox, askNotes, decideNote)
             // The source registry needs Core: it isn't offered offline.
             if (status == LabStatus.Granted) LabSourcesSection(sources, loadSources, askSource, cancelSource, confirmSource, showSourceVersions, showSourceNotes, addVideoNote)
+            // ADR 0058: worked examples, below everything else. Granted: Core's catalogue; offline: the saved public examples only.
+            LaunchedEffect(status) { loadExplanations() }
+            if (explanations.notice.isNotBlank()) Text(explanations.notice, color = JarvisColors.Amber, fontSize = 13.sp)
+            if (explanations.lessons.isNotEmpty()) LabExplanations(explanations.lessons, audioBusy)
         } else {
             val (message, color) = when (status) {
                 null, LabStatus.Checking -> "Checking Lab access with Core…" to JarvisColors.Muted

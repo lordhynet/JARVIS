@@ -11,16 +11,19 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.UUID
 
-internal suspend fun playFallbackPrompt(context: Context, text: String): Boolean = withContext(Dispatchers.Main.immediate) {
+internal fun offlineEnglishVoice(speech: TextToSpeech) = speech.voices.orEmpty()
+    .filter { it.locale.language == Locale.ENGLISH.language && !it.isNetworkConnectionRequired &&
+        TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features }
+    .maxByOrNull { it.quality }
+
+internal suspend fun playFallbackPrompt(context: Context, text: String, timeoutMillis: Long = 9_000): Boolean = withContext(Dispatchers.Main.immediate) {
+    require(timeoutMillis in 1..30_000)
     val initialized = CompletableDeferred<Int>()
     val speech = TextToSpeech(context) { initialized.complete(it) }
     try {
-        withTimeoutOrNull(9000) {
+        withTimeoutOrNull(timeoutMillis) {
             if (initialized.await() != TextToSpeech.SUCCESS) return@withTimeoutOrNull false
-            val voice = speech.voices.orEmpty()
-                .filter { it.locale.language == Locale.ENGLISH.language && !it.isNetworkConnectionRequired &&
-                    TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features }
-                .maxByOrNull { it.quality } ?: return@withTimeoutOrNull false
+            val voice = offlineEnglishVoice(speech) ?: return@withTimeoutOrNull false
             if (speech.setVoice(voice) != TextToSpeech.SUCCESS) return@withTimeoutOrNull false
             speech.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())

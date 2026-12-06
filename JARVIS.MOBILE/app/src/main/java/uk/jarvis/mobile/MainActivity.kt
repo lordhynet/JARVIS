@@ -149,6 +149,7 @@ private fun VoiceCompanion(model: JarvisViewModel, start: (Boolean) -> Unit, ena
     val recording by InterviewRecordingService.state.collectAsStateWithLifecycle()
     val ink by model.ink.collectAsStateWithLifecycle()
     val labSources by model.sources.collectAsStateWithLifecycle()
+    val labExplanations by model.labExplanations.collectAsStateWithLifecycle()
     val labNotes by model.labNotes.collectAsStateWithLifecycle()
     val recordingActive = recording.starting || recording.recording
     var settings by remember { mutableStateOf(false) }
@@ -178,7 +179,10 @@ private fun VoiceCompanion(model: JarvisViewModel, start: (Boolean) -> Unit, ena
             if (state.connected && !state.pairingOffered) ModeSwitch(state.mode, model::setMode)
             if (LabModePolicy.showLab(state.connected, state.mode, state.pairingOffered, recordingActive)) { LabPanel(state.lab, voice.active, model::checkLab, ink, model::openInk, model::startNewNotebook, model::addStroke, model::undoInk, model::clearInk, model::resolveInkConflict, model::eraseInk,
                 labSources, model::loadSources, model::askSourceAction, model::cancelSourceAction, model::confirmSourceAction, model::loadSourceVersions, model::loadSourceNotes, model::addVideoNote,
-                labNotes, model::loadNotes, model::startSelecting, model::cancelSelecting, model::selectBox, model::askNotes, model::decideNote); return@Column }
+                labNotes, model::loadNotes, model::startSelecting, model::cancelSelecting, model::selectBox, model::askNotes, model::decideNote,
+                labExplanations, model::loadExplanations,
+                // ADR 0058: narration only when no voice session, wake listening or recording owns audio.
+                audioBusy = !LabExplanationTimeline.narrationAvailable(voice.active || state.audioStarting || voice.wakeArbitrating, voice.wakeListening, recordingActive)); return@Column }
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = JarvisColors.Mint, trackColor = JarvisColors.Line)
             if (state.notice.isNotBlank()) Text(state.notice, color = JarvisColors.Amber, fontSize = 14.sp)
             if (state.connected && !recordingActive) {

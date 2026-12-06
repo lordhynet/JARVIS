@@ -22,7 +22,8 @@ internal object LabRoutes {
     // ADR 0054: a source's notes, read and create only (never edit or delete).
     private val sourceNotes = Regex("^" + Regex.escape(CoreLabProtocol.PHONE_SOURCES) + "/$KEY/notes$")
     fun allowed(path: String, method: String): Boolean = when (method) {
-        "GET" -> path == CoreLabProtocol.ACCESS || notebook.matches(path) || path == CoreLabProtocol.PHONE_SOURCES || sourceVersions.matches(path) ||
+        // ADR 0058: the public, authored explanation catalogue (read only). Added to the routes above, never instead of them.
+        "GET" -> path == CoreLabProtocol.ACCESS || path == CoreLabProtocol.EXPLANATIONS || notebook.matches(path) || path == CoreLabProtocol.PHONE_SOURCES || sourceVersions.matches(path) ||
             notes.matches(path) || sourceNotes.matches(path)
         "POST" -> path == CoreLabProtocol.NOTEBOOKS || sourceStep.matches(path) || ask.matches(path) || decision.matches(path) || sourceNotes.matches(path)
         "PUT" -> canvas.matches(path)
