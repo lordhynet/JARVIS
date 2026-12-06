@@ -55,5 +55,9 @@ public sealed record MarkInterviewQuestionRequest(int ExpectedRecordRevision, st
 /// <summary>The owner's chosen links (replacing the current ones); Core binds each to the story's current version.</summary>
 public sealed record LinkInterviewQuestionRequest(int ExpectedRecordRevision, IReadOnlyList<InterviewLinkChoice> Links);
 public sealed record InterviewLinkChoice(string Kind, Guid StoryId, string? ClaimHash = null);
+/// <summary>ADR 0056 §4: the owner approves a private drill card for one question, at the record revision and question version shown.</summary>
+public sealed record ApproveInterviewDrillRequest(int ExpectedRecordRevision, int ExpectedQuestionVersion);
+/// <summary>The record after approval, and the private card made for that question version.</summary>
+public sealed record InterviewDrillResult(InterviewRecordView Interview, Guid CardId);
 /// <summary>A link as shown: current while the story is at the linked version (and still holds the claim), stale otherwise.</summary>
 public sealed record InterviewLinkView(InterviewLink Link, bool Current);
