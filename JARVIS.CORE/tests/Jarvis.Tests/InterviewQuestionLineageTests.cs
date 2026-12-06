@@ -51,14 +51,21 @@ public sealed class InterviewQuestionLineageTests
         var tool1 = Tool(q1.Id); var tool2 = Tool(q2.Id);
         var r1 = new ProviderResult(Guid.NewGuid(), session, "fp1", "{\"t\":\"" + Q1 + "\"}", now, q1.Id);
         var r2 = new ProviderResult(Guid.NewGuid(), session, "fp2", "{\"t\":\"" + Q2 + "\"}", now, q2.Id);
-        var receipt1 = Guid.NewGuid();
+        var receipt1 = Guid.NewGuid(); var receipt0 = Guid.NewGuid();
+        var Route = new ModelRoute("fixture", "fixture-model", "fixture", "fixture-policy", "fixture-rates", new DateOnly(2026, 12, 1), 0m, 0m, 100);
+        var a0 = Attempt(Q1 + " earlier", q1.Id) with { Answers = [], DeletedAt = now };                     // already purged before: its receipt still goes blank
+        Guid practiceId = Guid.NewGuid();
         await store.UpdateAsync(s =>
         {
-            var practice = new VoiceCoaching(Guid.NewGuid(), session, "interview-debrief", null, null, null, Guid.NewGuid(), now, InterviewRecordId: record.Id);
+            var practice = new VoiceCoaching(practiceId, session, "interview-debrief", null, null, null, Guid.NewGuid(), now, AnswerUtteranceId: t1.Id, AttemptId: a1.Id,
+                ScenarioAttempts: [a1.Id, a2.Id], ScenarioAnswers: [t1.Id, t2.Id], InterviewRecordId: record.Id);
             s.VoiceCoachings[practice.Id] = practice;
             foreach (var t in new[] { opening, t1, t2 }) s.VoiceTurns[t.Id] = t;
             foreach (var a in new[] { a1, a2 }) s.CoachingAttempts[a.Id] = a;
             s.CoachingOperations[receipt1] = new TrainingOperation("save", a1.Id, "fingerprint-of-q1");
+            s.CoachingAttempts[a0.Id] = a0; s.CoachingOperations[receipt0] = new TrainingOperation("save", a0.Id, "fingerprint-of-q1-earlier");
+            s.ProviderAttempts[r1.Id] = new ProviderAttempt(r1.Id, session, "provider-fp-q1", Route, Guid.NewGuid(), "Succeeded", now);
+            s.ProviderAttempts[r2.Id] = new ProviderAttempt(r2.Id, session, "provider-fp-q2", Route, Guid.NewGuid(), "Succeeded", now);
             s.Tools[tool1.Id] = new AuditedTool(tool1, Q1 + " tool result", now); s.Tools[tool2.Id] = new AuditedTool(tool2, Q2 + " tool result", now);
             foreach (var r in new[] { r1, r2 }) s.ProviderResults[r.Id] = r;
             return 0;
@@ -74,7 +81,12 @@ public sealed class InterviewQuestionLineageTests
             Assert.False(s.VoiceTurns.ContainsKey(t1.Id)); Assert.True(s.VoiceTurns.ContainsKey(t2.Id)); Assert.True(s.VoiceTurns.ContainsKey(opening.Id));
             Assert.NotNull(s.CoachingAttempts[a1.Id].DeletedAt); Assert.Empty(s.CoachingAttempts[a1.Id].Answers);
             Assert.Null(s.CoachingAttempts[a2.Id].DeletedAt);
-            Assert.Equal("", s.CoachingOperations[receipt1].Fingerprint);
+            Assert.Equal("", s.CoachingOperations[receipt1].Fingerprint); Assert.Equal("", s.CoachingOperations[receipt0].Fingerprint);
+            Assert.Equal(("", true), (s.ProviderAttempts[r1.Id].Fingerprint, s.ProviderAttempts[r1.Id].SourceDeleted));
+            Assert.Equal(("provider-fp-q2", false), (s.ProviderAttempts[r2.Id].Fingerprint, s.ProviderAttempts[r2.Id].SourceDeleted));
+            var practice = s.VoiceCoachings[practiceId];                                                    // Q1's references gone, Q2's kept
+            Assert.Equal([a2.Id], practice.ScenarioAttempts!.ToArray()); Assert.Equal([t2.Id], practice.ScenarioAnswers!.ToArray());
+            Assert.Equal(((Guid?)null, (Guid?)null), (practice.AttemptId, practice.AnswerUtteranceId));
             Assert.False(s.Tools.ContainsKey(tool1.Id)); Assert.True(s.Tools.ContainsKey(tool2.Id));
             Assert.False(s.ProviderResults.ContainsKey(r1.Id)); Assert.True(s.ProviderResults.ContainsKey(r2.Id));
             Assert.DoesNotContain(Q1, JsonSerializer.Serialize(s.VoiceTurns.Values.Concat<object>(s.CoachingAttempts.Values).Concat(s.ProviderResults.Values)));
@@ -88,6 +100,8 @@ public sealed class InterviewQuestionLineageTests
         // The fence: Q1 is refused from now on; Q2 (and a new question id) are still accepted.
         Assert.Equal(409, (await Assert.ThrowsAsync<DomainException>(() => tx.ExecuteAsync(async w => { await InterviewRecordPrivacy.RequireCaptureTarget(w, record.Id, q1.Id); return 0; }))).StatusCode);
         await tx.ExecuteAsync(async w => { await InterviewRecordPrivacy.RequireCaptureTarget(w, record.Id, q2.Id); await InterviewRecordPrivacy.RequireCaptureTarget(w, record.Id, Guid.NewGuid()); return 0; });
+
+        Assert.Equal(400, (await Assert.ThrowsAsync<DomainException>(() => tx.ExecuteAsync(async w => { await InterviewRecordPrivacy.RequireCaptureTarget(w, record.Id, Guid.Empty); return 0; }))).StatusCode);
 
         // The export no longer holds Q1's sentinel anywhere.
         var exported = JsonSerializer.Serialize(await services.GetRequiredService<IPrivacyStore>().ExportAsync(DateTimeOffset.UtcNow));

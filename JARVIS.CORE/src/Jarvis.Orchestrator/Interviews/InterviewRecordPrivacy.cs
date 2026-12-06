@@ -66,19 +66,24 @@ public sealed class InterviewRecordPrivacy(ICoreTransaction transaction, TimePro
     {
         var sessions = state.VoiceCoachings.Values.Where(p => p.InterviewRecordId == recordId).Select(p => p.SessionId).ToHashSet();
         if (sessions.Count == 0) return;
-        foreach (var turn in state.VoiceTurns.Values.Where(v => v.InterviewQuestionId == questionId && sessions.Contains(v.SessionId)).ToArray())
-        {
-            Workflows.AgentRuntime.InvalidateSource(state, "voice", turn.Id); state.VoiceTurns.Remove(turn.Id);
-        }
-        var attempts = state.CoachingAttempts.Values.Where(a => a.DeletedAt is null && a.InterviewQuestionId == questionId && sessions.Contains(a.SessionId)).ToArray();
-        foreach (var attempt in attempts) Coaching.CoachingService.Purge(state, attempt, at);
+        var turns = state.VoiceTurns.Values.Where(v => v.InterviewQuestionId == questionId && sessions.Contains(v.SessionId)).Select(v => v.Id).ToHashSet();
+        foreach (var turn in turns) { Workflows.AgentRuntime.InvalidateSource(state, "voice", turn); state.VoiceTurns.Remove(turn); }
+        // ILIN-2: every answer of the question, including one already purged earlier, loses its receipts' fingerprints; the live ones are purged.
+        var attempts = state.CoachingAttempts.Values.Where(a => a.InterviewQuestionId == questionId && sessions.Contains(a.SessionId)).ToArray();
+        foreach (var attempt in attempts.Where(a => a.DeletedAt is null)) Coaching.CoachingService.Purge(state, attempt, at);
         var purged = attempts.Select(a => a.Id).ToHashSet();
         foreach (var (key, receipt) in state.CoachingOperations.Where(p => purged.Contains(p.Value.AttemptId)).ToArray())
             state.CoachingOperations[key] = receipt with { Fingerprint = "" };
         foreach (var tool in state.Tools.Values.Where(t => t.Invocation.InterviewQuestionId == questionId && sessions.Contains(t.Invocation.SessionId)).ToArray())
             state.Tools.Remove(tool.Invocation.Id);
         foreach (var result in state.ProviderResults.Values.Where(r => r.InterviewQuestionId == questionId && sessions.Contains(r.ScopeId)).ToArray())
+        {
             state.ProviderResults.Remove(result.Id);
+            if (state.ProviderAttempts.TryGetValue(result.Id, out var attempt)) state.ProviderAttempts[result.Id] = attempt with { Fingerprint = "", SourceDeleted = true };
+        }
+        // ILIN-2: the record's practices no longer point at the removed turns and answers (Q2's references stay, in order).
+        foreach (var practice in state.VoiceCoachings.Values.Where(p => p.InterviewRecordId == recordId).ToArray())
+            state.VoiceCoachings[practice.Id] = WithoutReferences(practice, purged, turns);
         Guard.Require(update is not null, 503, "Private interview deletion requires the composite session transaction.");
         foreach (var session in sessions)
             await update!(session, s => s with
@@ -94,10 +99,34 @@ public sealed class InterviewRecordPrivacy(ICoreTransaction transaction, TimePro
     /// </summary>
     public static async Task RequireCaptureTarget(ICoreTransactionWrites w, Guid recordId, Guid questionId)
     {
+        Guard.Require(recordId != Guid.Empty && questionId != Guid.Empty, 400, "An interview and a question are required.");   // ILIN-L1
         var record = await w.ReadInterviewRecordAsync(InterviewRecords.OwnerScope, recordId);
         Guard.Require(record is { DeletedAt: null }, 409, "That interview was deleted.");
         var question = (await w.ListInterviewQuestionsAsync(InterviewRecords.OwnerScope, recordId)).SingleOrDefault(q => q.Id == questionId);
         Guard.Require(question is not { DeletedAt: not null }, 409, "That question was deleted.");
+    }
+
+    // Removes references to purged answers and turns from a practice. When both scenario lists are filled they run in parallel (one answer
+    // turn per coaching attempt), so a pair is dropped together whenever either side was removed.
+    private static VoiceCoaching WithoutReferences(VoiceCoaching practice, IReadOnlySet<Guid> attempts, IReadOnlySet<Guid> turns)
+    {
+        IReadOnlyList<Guid>? scenarioAttempts = practice.ScenarioAttempts, scenarioAnswers = practice.ScenarioAnswers;
+        if (scenarioAttempts is { } a && scenarioAnswers is { } t && a.Count == t.Count)
+        {
+            var keep = Enumerable.Range(0, a.Count).Where(i => !attempts.Contains(a[i]) && !turns.Contains(t[i])).ToArray();
+            scenarioAttempts = keep.Select(i => a[i]).ToArray(); scenarioAnswers = keep.Select(i => t[i]).ToArray();
+        }
+        else
+        {
+            scenarioAttempts = scenarioAttempts?.Where(id => !attempts.Contains(id)).ToArray();
+            scenarioAnswers = scenarioAnswers?.Where(id => !turns.Contains(id)).ToArray();
+        }
+        return practice with
+        {
+            ScenarioAttempts = scenarioAttempts, ScenarioAnswers = scenarioAnswers,
+            AttemptId = practice.AttemptId is { } attempt && attempts.Contains(attempt) ? null : practice.AttemptId,
+            AnswerUtteranceId = practice.AnswerUtteranceId is { } answer && turns.Contains(answer) ? null : practice.AnswerUtteranceId,
+        };
     }
 
     private static InterviewQuestion Redacted(InterviewQuestion q, DateTimeOffset at) =>
