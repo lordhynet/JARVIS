@@ -19,10 +19,12 @@ internal object LabRoutes {
     private const val KEY = "[a-z0-9-]{1,64}"
     private val sourceStep = Regex("^" + Regex.escape(CoreLabProtocol.PHONE_SOURCES) + "/$KEY/(challenge|actions)$")
     private val sourceVersions = Regex("^" + Regex.escape(CoreLabProtocol.PHONE_SOURCES) + "/$KEY/versions$")
+    // ADR 0054: a source's notes, read and create only (never edit or delete).
+    private val sourceNotes = Regex("^" + Regex.escape(CoreLabProtocol.PHONE_SOURCES) + "/$KEY/notes$")
     fun allowed(path: String, method: String): Boolean = when (method) {
         "GET" -> path == CoreLabProtocol.ACCESS || notebook.matches(path) || path == CoreLabProtocol.PHONE_SOURCES || sourceVersions.matches(path) ||
-            notes.matches(path)
-        "POST" -> path == CoreLabProtocol.NOTEBOOKS || sourceStep.matches(path) || ask.matches(path) || decision.matches(path)
+            notes.matches(path) || sourceNotes.matches(path)
+        "POST" -> path == CoreLabProtocol.NOTEBOOKS || sourceStep.matches(path) || ask.matches(path) || decision.matches(path) || sourceNotes.matches(path)
         "PUT" -> canvas.matches(path)
         else -> false
     }
@@ -34,6 +36,7 @@ internal object LabRoutes {
     fun sourceChallenge(key: String) = "${CoreLabProtocol.PHONE_SOURCES}/$key/challenge"
     fun sourceActions(key: String) = "${CoreLabProtocol.PHONE_SOURCES}/$key/actions"
     fun sourceVersions(key: String) = "${CoreLabProtocol.PHONE_SOURCES}/$key/versions"
+    fun sourceNotes(key: String) = "${CoreLabProtocol.PHONE_SOURCES}/$key/notes"
 
     /** The device's current lock state, reported on every Lab request. Core refuses anything but an explicit "unlocked". */
     fun lockReport(keyguardLocked: Boolean): String = if (keyguardLocked) CoreLabProtocol.LOCKED else CoreLabProtocol.UNLOCKED

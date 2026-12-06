@@ -544,7 +544,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val list = client.labSources(locked())
-                if (sourcesCurrent(client, generation)) sourcesState.update { it.copy(loading = false, sources = list) }
+                if (sourcesCurrent(client, generation)) sourcesState.update { LabSourcesReducer.refreshed(it, list) }
             } catch (error: Exception) { sourceFailed(client, generation, error) }
         }
     }
@@ -560,6 +560,49 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 val view = client.labSourceVersions(locked(), source.key)
                 if (sourcesCurrent(client, generation)) sourcesState.update { it.copy(loading = false, versions = it.versions + (source.key to view)) }
             } catch (error: Exception) { sourceFailed(client, generation, error) }
+        }
+    }
+
+    /** Reads one source's notes (ADR 0054). Core shows each excerpt and link only while the source's permission allows it. */
+    fun loadSourceNotes(source: LabSourceDto) {
+        val client = api ?: return
+        if (state.value.lab != LabStatus.Granted || locked() || sourcesState.value.loading || sourcesState.value.busy) return
+        val generation = synchronized(inkLock) { sourcesGeneration }
+        sourcesState.update { it.copy(loading = true, notice = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val page = client.labSourceNotes(locked(), source.key)
+                if (sourcesCurrent(client, generation)) sourcesState.update { it.copy(loading = false, notes = it.notes + (source.key to page)) }
+            } catch (error: Exception) { sourceFailed(client, generation, error) }
+        }
+    }
+
+    /**
+     * Adds a video note to a source: the owner's text, the video's address and a time. Checked here only for shape; Core checks the
+     * address is under the source and the time is in bounds. The request id is kept until Core answers, so a retry after a lost
+     * answer finds the same note; a refusal Core explains (400 or 409) shows its words.
+     */
+    fun addVideoNote(source: LabSourceDto, text: String, url: String, time: String) {
+        val client = api ?: return
+        if (state.value.lab != LabStatus.Granted || locked() || sourcesState.value.loading || sourcesState.value.busy) return
+        LabSourceNotesPolicy.problem(text, url, time)?.let { problem -> sourcesState.update { it.copy(notice = problem) }; return }
+        val seconds = LabSourceNotesPolicy.seconds(time)!!
+        val pending = LabSourceNotesReducer.pendingFor(sourcesState.value, source.key, text, url, seconds) { java.util.UUID.randomUUID().toString() }
+        val generation = synchronized(inkLock) { sourcesGeneration }
+        sourcesState.update { it.copy(busy = true, notice = null, pendingNote = pending) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                client.labAddVideoNote(locked(), source.key, LabSourceVideoNoteBody(pending.requestId, text.trim(), url.trim(), seconds))
+                if (!sourcesCurrent(client, generation)) return@launch
+                val page = client.labSourceNotes(locked(), source.key)
+                if (sourcesCurrent(client, generation)) sourcesState.update { LabSourceNotesReducer.added(it, source, page, pending) }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (error is CoreHttpException && LabSourceNotesReducer.explainedByCore(error.status) && !revoked(error)) {
+                    // Core refused this exact note and explained why: a changed note gets a new request id.
+                    if (sourcesCurrent(client, generation)) sourcesState.update { LabSourceNotesReducer.refusedByCore(it, error.message) }
+                } else sourceFailed(client, generation, error)
+            }
         }
     }
 

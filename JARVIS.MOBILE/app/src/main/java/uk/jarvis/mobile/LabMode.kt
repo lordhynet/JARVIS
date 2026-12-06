@@ -40,6 +40,7 @@ fun LabPanel(status: LabStatus?, voiceActive: Boolean, retry: () -> Unit, ink: I
              onStroke: (InkStroke) -> Unit = {}, onUndo: () -> Unit = {}, onClear: () -> Unit = {}, resolve: (InkConflictChoice) -> Unit = {}, onErase: (Set<String>) -> Unit = {},
              sources: LabSourcesView = LabSourcesView(), loadSources: () -> Unit = {}, askSource: (LabSourceDto, LabSourceAction) -> Unit = { _, _ -> },
              cancelSource: () -> Unit = {}, confirmSource: (String) -> Unit = {}, showSourceVersions: (LabSourceDto) -> Unit = {},
+             showSourceNotes: (LabSourceDto) -> Unit = {}, addVideoNote: (LabSourceDto, String, String, String) -> Unit = { _, _, _, _ -> },
              notes: LabNotesView = LabNotesView(), loadNotes: () -> Unit = {}, startSelecting: () -> Unit = {}, cancelSelecting: () -> Unit = {},
              selectBox: (InkBox) -> Unit = {}, askNotes: (String) -> Unit = {}, decideNote: (LabNoteDto, LabNoteDecision) -> Unit = { _, _ -> }) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -55,7 +56,7 @@ fun LabPanel(status: LabStatus?, voiceActive: Boolean, retry: () -> Unit, ink: I
             if (status == LabStatus.Granted && !ink.readOnly)
                 LabNotesSection(notes, ink.strokes, loadNotes, startSelecting, cancelSelecting, selectBox, askNotes, decideNote)
             // The source registry needs Core: it isn't offered offline.
-            if (status == LabStatus.Granted) LabSourcesSection(sources, loadSources, askSource, cancelSource, confirmSource, showSourceVersions)
+            if (status == LabStatus.Granted) LabSourcesSection(sources, loadSources, askSource, cancelSource, confirmSource, showSourceVersions, showSourceNotes, addVideoNote)
         } else {
             val (message, color) = when (status) {
                 null, LabStatus.Checking -> "Checking Lab access with Core…" to JarvisColors.Muted

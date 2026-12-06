@@ -35,7 +35,8 @@ import androidx.compose.ui.window.SecureFlagPolicy
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LabSourcesSection(view: LabSourcesView, load: () -> Unit, ask: (LabSourceDto, LabSourceAction) -> Unit, cancel: () -> Unit, confirm: (String) -> Unit,
-                      showVersions: (LabSourceDto) -> Unit = {}) {
+                      showVersions: (LabSourceDto) -> Unit = {}, showNotes: (LabSourceDto) -> Unit = {},
+                      addVideoNote: (LabSourceDto, String, String, String) -> Unit = { _, _, _, _ -> }) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Lab sources", color = JarvisColors.Text, fontSize = 18.sp)
         OutlinedButton(onClick = load, Modifier.heightIn(min = 48.dp), enabled = !view.loading && !view.busy) {
@@ -58,7 +59,11 @@ fun LabSourcesSection(view: LabSourcesView, load: () -> Unit, ask: (LabSourceDto
                     OutlinedButton(onClick = { showVersions(source) }, Modifier.heightIn(min = 48.dp), enabled = !view.busy && !view.loading) {
                         Text("Stored pages", color = JarvisColors.Text)
                     }
+                    OutlinedButton(onClick = { showNotes(source) }, Modifier.heightIn(min = 48.dp), enabled = !view.busy && !view.loading) {
+                        Text("Notes", color = JarvisColors.Text)
+                    }
                 }
+                view.notes[source.key]?.let { page -> LabSourceNotesList(source, page, view.busy || view.loading, view.notesSaved, addVideoNote) }
                 view.versions[source.key]?.let { stored ->
                     Text(LabSourcesPolicy.versionsHeading(stored), color = JarvisColors.Text, fontSize = 13.sp)
                     for (page in stored.newest) {
@@ -98,4 +103,35 @@ private fun LabSourcePinPrompt(pending: LabPendingAction, busy: Boolean, notice:
                 colors = ButtonDefaults.buttonColors(containerColor = JarvisColors.Mint, contentColor = JarvisColors.Ink)) { Text(pending.action.label) }
         },
         dismissButton = { TextButton(onClick = { pin = ""; cancel() }, enabled = !busy) { Text("Cancel") } })
+}
+
+/**
+ * One source's notes on the phone (ADR 0054 slice 3): read-only, in Core's order, each with the owner's text, where it points, and
+ * what Core allowed (an excerpt only while the source's permission allows it, otherwise Core's reason). Below, "Add a video note"
+ * takes the note, the video's address and a time. Selecting page text to note stays in the browser.
+ */
+@Composable
+private fun LabSourceNotesList(source: LabSourceDto, page: LabSourceNotesDto, busy: Boolean, saved: Int, addVideoNote: (LabSourceDto, String, String, String) -> Unit) {
+    // LSNP-L1: once Core stores a note the text and time clear, so a second tap can't add it twice; the video address stays for the next note.
+    var text by remember(source.key, saved) { mutableStateOf("") }
+    var url by remember(source.key) { mutableStateOf("") }
+    var time by remember(source.key, saved) { mutableStateOf("") }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(if (page.notes.isEmpty()) "No notes on this source yet." else "Notes (${page.notes.size}${if (page.next != null) "+" else ""})",
+            color = JarvisColors.Text, fontSize = 13.sp)
+        for (note in page.notes) {
+            Text(note.text, color = JarvisColors.Text, fontSize = 13.sp)
+            Text(LabSourceNotesPolicy.anchor(note), color = JarvisColors.Muted, fontSize = 12.sp)
+            for (line in LabSourceNotesPolicy.details(note)) Text(line, color = JarvisColors.Muted, fontSize = 12.sp)
+            note.link?.let { Text(it, color = JarvisColors.Muted, fontSize = 11.sp) }
+        }
+        Text("Add a video note", color = JarvisColors.Text, fontSize = 13.sp)
+        OutlinedTextField(text, { text = it.take(LabSourceNotesPolicy.MAX_TEXT) }, label = { Text("Note") }, enabled = !busy, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(url, { url = it.trim() }, label = { Text("Video address (https)") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false))
+        OutlinedTextField(time, { time = it.filter { c -> c in '0'..'9' || c == ':' }.take(9) }, label = { Text("Time (seconds or m:ss)") }, singleLine = true,
+            enabled = !busy, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false))
+        Button(onClick = { addVideoNote(source, text, url, time) }, Modifier.heightIn(min = 48.dp), enabled = !busy && LabSourceNotesPolicy.problem(text, url, time) == null,
+            colors = ButtonDefaults.buttonColors(containerColor = JarvisColors.Mint, contentColor = JarvisColors.Ink)) { Text("Add video note") }
+    }
 }
