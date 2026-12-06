@@ -66,5 +66,9 @@ public sealed record InterviewDrillResult(InterviewRecordView Interview, Guid Ca
 public sealed record InterviewHistoryItem(InterviewRecord Record, int Questions, int Answered, int Weak, int Drills, int Recalled);
 /// <summary>A page of the history, newest interview first; at most 50 per page.</summary>
 public sealed record InterviewHistoryPage(IReadOnlyList<InterviewHistoryItem> Items, int Page, int PageSize, int Total);
+/// <summary>ADR 0056 §2: start a voice debrief of a record at the revision shown, with consent to normal cloud voice processing.</summary>
+public sealed record StartInterviewDebriefRequest(Guid RequestId, int ExpectedRecordRevision, bool ConfirmCloudVoice);
+/// <summary>The debrief and its private session, which the voice joins.</summary>
+public sealed record InterviewDebriefStart(Guid DebriefId, Guid SessionId, string Status);
 /// <summary>A link as shown: current while the story is at the linked version (and still holds the claim), stale otherwise.</summary>
 public sealed record InterviewLinkView(InterviewLink Link, bool Current);

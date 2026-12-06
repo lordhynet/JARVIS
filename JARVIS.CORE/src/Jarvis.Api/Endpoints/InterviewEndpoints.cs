@@ -30,6 +30,8 @@ public static class InterviewEndpoints
             InterviewRecordService service, CancellationToken ct) => { RequireEpoch(context); return service.MarkQuestionAsync(id, questionId, request, ct); });
         group.MapPut("/{id:guid}/questions/{questionId:guid}/links", (Guid id, Guid questionId, LinkInterviewQuestionRequest request, HttpContext context,
             InterviewRecordService service, CancellationToken ct) => { RequireEpoch(context); return service.LinkQuestionAsync(id, questionId, request, ct); });
+        group.MapPost("/{id:guid}/debrief", (Guid id, StartInterviewDebriefRequest request, HttpContext context, Jarvis.Orchestrator.Interviews.InterviewDebrief debrief,
+            CancellationToken ct) => { RequireEpoch(context); return debrief.StartAsync(id, request, ct); });
         group.MapPost("/{id:guid}/questions/{questionId:guid}/drill", (Guid id, Guid questionId, ApproveInterviewDrillRequest request, HttpContext context,
             InterviewRecordService service, CancellationToken ct) => { RequireEpoch(context); return service.ApproveDrillAsync(id, questionId, request, ct); });
         group.MapDelete("/{id:guid}", async (Guid id, int expectedRevision, HttpContext context, InterviewRecordPrivacy privacy, CancellationToken ct) =>

@@ -17,7 +17,9 @@ public sealed record VoiceCoaching(Guid Id, Guid SessionId, string ExerciseId, G
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<Guid>? RecordedQuestions = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? RecordedCloudConsentAt = null,
     // ADR 0056 §1a: set when this practice captures a remembered (unrecorded) interview; the session is then private like a recording's.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? InterviewRecordId = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? InterviewRecordId = null,
+    // ADR 0056 §2: during a voice debrief, the question whose answer is awaited (null while the next question is awaited).
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? DebriefQuestionId = null);
 public sealed record CoachingExercise(string Id, int Version, CoachingArea Area, string Title, string Prompt,
     IReadOnlyList<string> Framework, IReadOnlyList<string> FollowUps, int? TargetSeconds = null, bool RequiresStory = false, bool RequiresClaim = false);
 public sealed record CoachingPrompt(CoachingExercise Exercise, string Question, Guid? StoryId, int? StoryVersion, int? ClaimIndex);
