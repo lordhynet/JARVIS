@@ -49,5 +49,9 @@ data class LabExplanationsView(val lessons: List<LabExplanation> = emptyList(), 
     companion object {
         const val OFFLINE = "Offline: saved public worked examples only. Private Lab content still needs current Core access."
         const val NOT_REFRESHED = "Core's examples could not be refreshed. Only previously saved public examples are shown."
+
+        /** LEP-M1: whether a failed read is a loss of authority, the same rule every other Lab section uses. */
+        fun authorityLoss(error: Exception, revoked: Boolean): Boolean = revoked || LabModePolicy.knownGrantLoss(error) ||
+            error is CoreHttpException && error.status == 403 && error.labRefusal == uk.jarvis.mobile.contracts.CoreLabProtocol.REFUSAL_LOCKED
     }
 }

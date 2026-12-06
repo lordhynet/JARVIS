@@ -1,8 +1,6 @@
 package uk.jarvis.mobile
 
 import android.app.KeyguardManager
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -17,11 +15,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.*
-import java.io.File
-import java.util.UUID
 
 @Composable
-internal fun LabExplanations(lessons: List<LabExplanation>, audioBusy: Boolean) {
+internal fun LabExplanations(lessons: List<LabExplanation>, audioBusy: Boolean, video: LabVideoExportView = LabVideoExportView(),
+                             startExport: (LabExplanation, Boolean, Boolean) -> Unit = { _, _, _ -> }, cancelExport: () -> Unit = {}) {
     var selected by remember(lessons) { mutableStateOf(lessons.first().id) }
     val lesson = lessons.first { it.id == selected }
     Text("Break it down and show me", color = JarvisColors.Text)
@@ -31,11 +28,13 @@ internal fun LabExplanations(lessons: List<LabExplanation>, audioBusy: Boolean) 
             Text(if (selected == item.id) "✓ ${item.title}" else item.title)
         }
     }
-    key(lesson.id, lesson.version) { LabExplanationPlayer(lesson, audioBusy) }
+    key(lesson.id, lesson.version) { LabExplanationPlayer(lesson, audioBusy, video, startExport, cancelExport) }
 }
 
 @Composable
-private fun LabExplanationPlayer(lesson: LabExplanation, audioBusy: Boolean) {
+// LEP-H1: the export itself lives in the view model; this player only shows its state and asks to start or cancel it.
+private fun LabExplanationPlayer(lesson: LabExplanation, audioBusy: Boolean, video: LabVideoExportView,
+                                 startExport: (LabExplanation, Boolean, Boolean) -> Unit, cancelExport: () -> Unit) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
@@ -48,64 +47,19 @@ private fun LabExplanationPlayer(lesson: LabExplanation, audioBusy: Boolean) {
     var speed by remember { mutableFloatStateOf(1f) }
     var showTranscript by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
-    var exporting by remember { mutableStateOf(false) }
-    var exportProgress by remember { mutableStateOf("") }
-    var exportJob by remember { mutableStateOf<Job?>(null) }
+    val exporting = video.exporting
     var narrationJob by remember { mutableStateOf<Job?>(null) }
-    var pendingExport by remember { mutableStateOf(false) }
+    val pendingExport = video.pending
     var exportNarrated by remember { mutableStateOf(true) }
     fun unlocked() = !context.getSystemService(KeyguardManager::class.java).isDeviceLocked
     val scene = lesson.scenes[index]
 
-    val saveVideo = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri ->
-        val expected = pendingExport; pendingExport = false
-        if (uri != null && expected && unlocked()) {
-            exportJob = scope.launch {
-                exporting = true; playing = false; message = ""
-                val directory = File(context.cacheDir, "lab-video-${UUID.randomUUID()}")
-                var published = false
-                try {
-                    check(directory.mkdir())
-                    val file = LabVideoExport.render(context, lesson, exportNarrated, reducedMotion, directory) { text ->
-                        scope.launch { exportProgress = text }
-                    }
-                    withContext(Dispatchers.IO) {
-                        check(unlocked()) { "Unlock and export again." }
-                        context.contentResolver.openOutputStream(uri, "wt")?.use { output ->
-                            file.inputStream().use { input ->
-                                val bytes = ByteArray(32_768)
-                                while (true) {
-                                    currentCoroutineContext().ensureActive(); check(unlocked()) { "Export stopped because this device locked." }
-                                    val count = input.read(bytes); if (count < 0) break
-                                    output.write(bytes, 0, count)
-                                }
-                            }
-                        } ?: error("The chosen file could not be opened.")
-                    }
-                    published = true
-                    message = "${if (exportNarrated) "Narrated" else "Caption-only"} video saved. It can be played offline."
-                } catch (error: CancellationException) { message = "Export cancelled. No completed video was saved."; throw error }
-                catch (error: Exception) { message = error.message ?: "Video export failed. No paid fallback was used." }
-                finally {
-                    withContext(NonCancellable + Dispatchers.IO) {
-                        directory.deleteRecursively()
-                        // This URI was just created by CreateDocument for this export. Never retain a partial file as a
-                        // completed lesson. Provider refusal is reported in the message instead of claiming success.
-                        if (!published) runCatching { check(android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri)) }
-                            .onFailure { message = "Export failed or was cancelled. Remove the incomplete file from the chosen location." }
-                    }
-                    exporting = false
-                }
-            }
-        }
-    }
-
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) { playing = false; narrationJob?.cancel(); exportJob?.cancel() }
+            if (event == Lifecycle.Event.ON_STOP) { playing = false; narrationJob?.cancel() }
         }
         lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer); narrationJob?.cancel(); exportJob?.cancel() }
+        onDispose { lifecycle.removeObserver(observer); narrationJob?.cancel() }
     }
     LaunchedEffect(playing, index, speed) {
         if (!playing) return@LaunchedEffect
@@ -155,13 +109,13 @@ private fun LabExplanationPlayer(lesson: LabExplanation, audioBusy: Boolean) {
     Row { Checkbox(checked = exportNarrated, onCheckedChange = { exportNarrated = it }, enabled = !exporting && !pendingExport); Text("Include offline narration in video", color = JarvisColors.Text) }
     Text("Save an MP4 with captions${if (exportNarrated) " and local narration" else ""}. The exported copy remains in the location you choose until you delete it. No microphone recording is needed.", color = JarvisColors.Muted)
     Button(onClick = {
-        playing = false; pendingExport = true
-        saveVideo.launch("jarvis-${lesson.id}-v${lesson.version}.mp4")
+        playing = false; startExport(lesson, exportNarrated, reducedMotion)
     }, enabled = !exporting && !pendingExport && unlocked()) { Text("Save video for offline playback") }
     if (exporting) {
-        Text(exportProgress, color = JarvisColors.Muted)
-        OutlinedButton(onClick = { exportJob?.cancel() }) { Text("Cancel export") }
+        Text(video.progress, color = JarvisColors.Muted)
+        OutlinedButton(onClick = cancelExport) { Text("Cancel export") }
     }
     if (message.isNotEmpty()) Text(message, color = JarvisColors.Amber)
+    if (video.message.isNotEmpty()) Text(video.message, color = JarvisColors.Amber)
     Text("Worked example · assisted · illustration, not a measured simulation or mastery assessment · version ${lesson.version}", color = JarvisColors.Muted)
 }

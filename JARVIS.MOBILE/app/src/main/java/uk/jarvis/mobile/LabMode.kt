@@ -43,7 +43,8 @@ fun LabPanel(status: LabStatus?, voiceActive: Boolean, retry: () -> Unit, ink: I
              showSourceNotes: (LabSourceDto) -> Unit = {}, addVideoNote: (LabSourceDto, String, String, String) -> Unit = { _, _, _, _ -> },
              notes: LabNotesView = LabNotesView(), loadNotes: () -> Unit = {}, startSelecting: () -> Unit = {}, cancelSelecting: () -> Unit = {},
              selectBox: (InkBox) -> Unit = {}, askNotes: (String) -> Unit = {}, decideNote: (LabNoteDto, LabNoteDecision) -> Unit = { _, _ -> },
-             explanations: LabExplanationsView = LabExplanationsView(), loadExplanations: () -> Unit = {}, audioBusy: Boolean = voiceActive) {
+             explanations: LabExplanationsView = LabExplanationsView(), loadExplanations: () -> Unit = {}, audioBusy: Boolean = voiceActive,
+             video: LabVideoExportView = LabVideoExportView(), startExport: (LabExplanation, Boolean, Boolean) -> Unit = { _, _, _ -> }, cancelExport: () -> Unit = {}) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Engineering Lab", color = JarvisColors.Text, fontSize = 22.sp)
         if (LabModePolicy.usable(status)) {
@@ -61,7 +62,9 @@ fun LabPanel(status: LabStatus?, voiceActive: Boolean, retry: () -> Unit, ink: I
             // ADR 0058: worked examples, below everything else. Granted: Core's catalogue; offline: the saved public examples only.
             LaunchedEffect(status) { loadExplanations() }
             if (explanations.notice.isNotBlank()) Text(explanations.notice, color = JarvisColors.Amber, fontSize = 13.sp)
-            if (explanations.lessons.isNotEmpty()) LabExplanations(explanations.lessons, audioBusy)
+            if (explanations.lessons.isNotEmpty()) LabExplanations(explanations.lessons, audioBusy, video, startExport, cancelExport)
+            // LEP-L1: if the section was cleared while the Lab stayed open (a notebook reopened from disk), it can be reloaded.
+            else OutlinedButton(onClick = loadExplanations, Modifier.heightIn(min = 48.dp)) { Text("Show worked examples", color = JarvisColors.Text) }
         } else {
             val (message, color) = when (status) {
                 null, LabStatus.Checking -> "Checking Lab access with Core…" to JarvisColors.Muted
