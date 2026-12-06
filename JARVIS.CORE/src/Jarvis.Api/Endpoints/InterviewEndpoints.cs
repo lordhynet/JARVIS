@@ -18,6 +18,7 @@ public static class InterviewEndpoints
         var group = app.MapGroup("/api/interviews").WithTags("Remembered interviews").RequireAuthorization(CorePolicies.Owner);
         group.MapGet("/", (InterviewRecordService service, CancellationToken ct) => service.ListAsync(ct));
         group.MapGet("/{id:guid}", (Guid id, InterviewRecordService service, CancellationToken ct) => service.GetAsync(id, ct));
+        group.MapGet("/history", (int? page, int? pageSize, InterviewRecordService service, CancellationToken ct) => service.HistoryAsync(page, pageSize, ct));
         group.MapPost("/", (CreateInterviewRecordRequest request, HttpContext context, InterviewRecordService service, CancellationToken ct) =>
         { RequireEpoch(context); return service.CreateAsync(request, ct); });
         group.MapPut("/{id:guid}", (Guid id, UpdateInterviewRecordRequest request, HttpContext context, InterviewRecordService service, CancellationToken ct) =>

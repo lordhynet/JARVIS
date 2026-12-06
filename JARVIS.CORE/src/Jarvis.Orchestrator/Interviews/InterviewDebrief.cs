@@ -71,10 +71,10 @@ public sealed class InterviewDebrief(ICoreTransaction transaction, SessionServic
     /// <summary>The prompt for the debrief's current step (fixed text, never stored private content).</summary>
     public static VoiceCoachingView View(VoiceCoaching practice)
     {
-        var captured = practice.ScenarioAnswers?.Count ?? 0;
+
         var prompt = practice.Status switch
         {
-            AwaitingQuestion => captured == 0 && practice.ScenarioStep == 0 ? FirstPrompt : NextPrompt,
+            AwaitingQuestion => practice.UpdatedAt is null ? FirstPrompt : NextPrompt,                         // the first prompt only before anything happened
             AwaitingAnswer => AnswerPrompt,
             _ => null,
         };
@@ -90,16 +90,28 @@ public sealed class InterviewDebrief(ICoreTransaction transaction, SessionServic
     public static async Task<VoiceCoaching> UpdateAsync(ICoreTransactionWrites w, VoiceCoaching practice, ChatMessage? source, string action, Guid utteranceId, DateTimeOffset now)
     {
         var state = w.Runtime; var recordId = practice.InterviewRecordId!.Value;
+        Guard.Require(!state.RetiredSessions.Contains(practice.SessionId), 409, "This debrief was removed.");
         if (action == "stop")
         {
+            if (practice.Status is Completed or Cancelled) return practice;                                     // IDEB-L1: a finished debrief stays as it ended
             var stopped = practice with { Status = Cancelled, StopUtteranceId = utteranceId, UpdatedAt = now };
             state.VoiceCoachings[practice.Id] = stopped; return stopped;
         }
-        Guard.Require(!state.RetiredSessions.Contains(practice.SessionId), 409, "This debrief was removed.");
         Guard.Require(!(state.AudioLease is { Locked: true } lease && lease.SessionId == practice.SessionId), 403, "Unlock before the interview debrief.");
         var record = await w.ReadInterviewRecordAsync(Owner, recordId);
         Guard.Require(record is { DeletedAt: null }, 409, "That interview was deleted.");
-        if (action == "current") return practice;
+        if (action == "current")
+        {
+            // IDEB-1: if the question whose answer is awaited was deleted meanwhile, move on to the next question. A late answer for it
+            // was already refused by the capture fence; this only lets the debrief continue.
+            if (practice.Status == AwaitingAnswer && practice.DebriefQuestionId is { } awaited &&
+                (await w.ListInterviewQuestionsAsync(Owner, recordId)).SingleOrDefault(q => q.Id == awaited) is null or { DeletedAt: not null })
+            {
+                var moved = practice with { Status = AwaitingQuestion, DebriefQuestionId = null, UpdatedAt = now };
+                state.VoiceCoachings[practice.Id] = moved; return moved;
+            }
+            return practice;
+        }
         Guard.Require(action == "answer", 409, "This conversation is reserved for its interview debrief. Use a separate conversation for anything else.");
         if (practice.ScenarioAnswers?.Contains(utteranceId) == true || practice.StopUtteranceId == utteranceId) return practice;   // a replay
         Guard.Require(practice.Status is AwaitingQuestion or AwaitingAnswer, 409, "This debrief has finished.");
@@ -133,6 +145,12 @@ public sealed class InterviewDebrief(ICoreTransaction transaction, SessionServic
             var question = questions.SingleOrDefault(q => q.Id == questionId);
             Guard.Require(question is { DeletedAt: null }, 409, "That question was deleted.");
             saved = InterviewRecords.Revise(question!, question! with { AnswerTurnId = utteranceId, AnswerText = null }, now);
+            // IDEB-2 (§4): a new answer is a new version, so drill cards approved for the earlier version are retired, as a typed edit does.
+            if (saved.Version != question!.Version)
+            {
+                InterviewRecordService.RetireDrills(state, questionId, saved.Version, now);
+                saved = saved with { Drill = false };
+            }
             next = practice with { Status = AwaitingQuestion, DebriefQuestionId = null, ScenarioStep = practice.ScenarioStep + 1,
                 ScenarioAnswers = [.. practice.ScenarioAnswers ?? [], utteranceId], AnswerUtteranceId = utteranceId, UpdatedAt = now };
         }

@@ -59,6 +59,7 @@ public sealed class InterviewDebriefTests
         var done = await RecordedInterviewFixture.Say(services, session, "That's all.");
         var finished = await RecordedInterviewFixture.Run(services, session, "answer", done);
         Assert.Equal(InterviewDebrief.Completed, finished!.Status); Assert.Null(finished.Prompt);
+        Assert.Equal(InterviewDebrief.Completed, (await RecordedInterviewFixture.Run(services, session, "stop", done))!.Status);   // IDEB-L1
 
         // The record holds both questions: the question text, and the answer as the captured turn's id.
         var questions = (await tx.ExecuteAsync(w => w.ListInterviewQuestionsAsync(InterviewRecords.OwnerScope, record.Id))).OrderBy(q => q.Position).ToArray();
@@ -106,10 +107,47 @@ public sealed class InterviewDebriefTests
         Assert.Equal(409, (await Assert.ThrowsAsync<DomainException>(() => RecordedInterviewFixture.Run(services, debrief.SessionId, "answer", late))).StatusCode);
         Assert.Null(await services.GetRequiredService<IRuntimeStore>().ReadAsync(s => s.VoiceTurns[late].InterviewQuestionId));
 
+        // IDEB-1: the debrief moves on to the next question, and Q2 is captured and tagged while Q1 stays deleted.
+        var moved = await RecordedInterviewFixture.Run(services, debrief.SessionId, "current");
+        Assert.Equal((InterviewDebrief.AwaitingQuestion, InterviewDebrief.NextPrompt), (moved!.Status, moved.Prompt!.Question));
+        var q2 = await RecordedInterviewFixture.Say(services, debrief.SessionId, "How does a skip list work?");
+        await RecordedInterviewFixture.Run(services, debrief.SessionId, "answer", q2);
+        var a2 = await RecordedInterviewFixture.Say(services, debrief.SessionId, "Layered linked lists with random promotion.");
+        Assert.Equal(InterviewDebrief.AwaitingQuestion, (await RecordedInterviewFixture.Run(services, debrief.SessionId, "answer", a2))!.Status);
+        var rows = await services.GetRequiredService<ICoreTransaction>().ExecuteAsync(w => w.ListInterviewQuestionsAsync(InterviewRecords.OwnerScope, record.Id));
+        var second = rows.Single(q => q.DeletedAt is null);
+        Assert.Equal(("How does a skip list work?", a2), (second.Text, second.AnswerTurnId!.Value));
+        Assert.NotNull(rows.Single(q => q.Id == awaited).DeletedAt);
+        Assert.Equal(second.Id, await services.GetRequiredService<IRuntimeStore>().ReadAsync(s => s.VoiceTurns[a2].InterviewQuestionId));
+
         // Deleting the whole interview retires the debrief session: any further capture is refused.
         Assert.True(await services.GetRequiredService<InterviewRecordPrivacy>().DeleteRecordAsync(record.Id, (await services.GetRequiredService<ICoreTransaction>()
             .ExecuteAsync(w => w.ReadInterviewRecordAsync(InterviewRecords.OwnerScope, record.Id)))!.Revision));
         await Assert.ThrowsAnyAsync<Exception>(() => RecordedInterviewFixture.Run(services, debrief.SessionId, "current"));
+    }
+
+    // IDEB-2 (§4): a voice answer is a new question version, so a drill card approved for the earlier version is retired.
+    [Fact]
+    public async Task A_voice_answer_retires_a_drill_made_from_the_earlier_version()
+    {
+        using var host = new JarvisApiFactory(); using var client = host.CreateAuthorisedClient(); var services = host.Services;
+        var status = await services.GetRequiredService<IPrivacyReader>().StatusAsync();
+        client.DefaultRequestHeaders.Add("X-Jarvis-Data-Epoch", status.Epoch.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        var record = await LifeScenarioTests.Post<InterviewRecord>(client, Interviews, new CreateInterviewRecordRequest(Guid.NewGuid(), "Acme", "Engineer", new DateOnly(2026, 12, 4), "technical"));
+        var debrief = await LifeScenarioTests.Post<InterviewDebriefStart>(client, $"{Interviews}/{record.Id}/debrief", new StartInterviewDebriefRequest(Guid.NewGuid(), 1, true));
+        var q1 = await RecordedInterviewFixture.Say(services, debrief.SessionId, "What is consistent hashing?");
+        await RecordedInterviewFixture.Run(services, debrief.SessionId, "answer", q1);
+        var view = (await client.GetFromJsonAsync<InterviewRecordView>($"{Interviews}/{record.Id}", LifeScenarioTests.Json))!;
+        var question = view.Questions.Single();
+        using (var mark = await client.PutAsJsonAsync($"{Interviews}/{record.Id}/questions/{question.Id}/mark", new MarkInterviewQuestionRequest(view.Record.Revision, "weak"), LifeScenarioTests.Json))
+            Assert.True(mark.IsSuccessStatusCode);
+        var drill = await LifeScenarioTests.Post<InterviewDrillResult>(client, $"{Interviews}/{record.Id}/questions/{question.Id}/drill", new ApproveInterviewDrillRequest(view.Record.Revision + 1, 1));
+
+        var a1 = await RecordedInterviewFixture.Say(services, debrief.SessionId, "A ring of nodes so few keys move on resize.");
+        await RecordedInterviewFixture.Run(services, debrief.SessionId, "answer", a1);
+        var answered = (await client.GetFromJsonAsync<InterviewRecordView>($"{Interviews}/{record.Id}", LifeScenarioTests.Json))!.Questions.Single();
+        Assert.Equal((2, false, a1), (answered.Version, answered.Drill, answered.AnswerTurnId!.Value));
+        Assert.False(await services.GetRequiredService<IRuntimeStore>().ReadAsync(s => s.Learning.ContainsKey(drill.CardId)));
     }
 
     [Fact]
