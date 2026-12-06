@@ -70,8 +70,11 @@ public static partial class InterviewComparison
 
     // A link is current while its story is at the confirmed version and (for a claim) still holds it; otherwise it's shown as stale.
     private static IReadOnlyList<InterviewLinkView>? LinkViews(InterviewQuestion question, IReadOnlyList<Story> stories) =>
-        question.Links?.Select(l => new InterviewLinkView(l, stories.FirstOrDefault(s => s.Id == l.StoryId) is { } story && story.Version == l.StoryVersion &&
-            (l.ClaimHash is null || CvClaims.Hashes(story).Contains(l.ClaimHash)))).ToArray();
+        question.Links?.Select(l => new InterviewLinkView(l, IsCurrent(l, stories.FirstOrDefault(s => s.Id == l.StoryId)))).ToArray();
+
+    /// <summary>The one currentness rule for a confirmed link: its story exists at the confirmed version and, for a claim, still holds it.</summary>
+    public static bool IsCurrent(InterviewLink link, Story? story) =>
+        story is not null && story.Version == link.StoryVersion && (link.ClaimHash is null || CvClaims.Hashes(story).Contains(link.ClaimHash));
 
     private static IReadOnlyList<string> Shared(IReadOnlySet<string> terms, string text) =>
         Terms(text).Where(terms.Contains).Order(StringComparer.Ordinal).ToArray();
