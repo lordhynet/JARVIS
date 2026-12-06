@@ -1,5 +1,6 @@
 using Jarvis.Contracts;
 using Jarvis.Orchestrator.Runtime;
+using Jarvis.Orchestrator.Workflows;
 
 namespace Jarvis.Orchestrator.Interviews;
 
@@ -80,6 +81,13 @@ public sealed class InterviewRecordService(ICoreTransaction transaction, TimePro
                 {
                     Text = text, AnswerText = existing.AnswerTurnId is null ? answer : null, Position = request.Position ?? existing.Position,
                 }, now);
+                // ADR 0056 §4: a text or answer change retires the drill cards approved for earlier versions (their review history goes
+                // with them) and nothing is rebound to the new text; the owner can approve the new version. A move changes nothing.
+                if (saved.Version != existing.Version)
+                {
+                    RetireDrills(w.Runtime, questionId, saved.Version, now);
+                    saved = saved with { Drill = false };
+                }
             }
             await w.SaveInterviewQuestionAsync(saved);
             var revised = record with { UpdatedAt = now, Revision = record.Revision + 1 };
@@ -132,6 +140,51 @@ public sealed class InterviewRecordService(ICoreTransaction transaction, TimePro
             await w.SaveInterviewRecordAsync(revised);
             return new InterviewRecordView(revised, (await w.ListInterviewQuestionsAsync(Owner, recordId)).Where(q => q.DeletedAt is null).ToArray());
         }, ct);
+
+    /// <summary>The fixed, neutral text of every remembered-interview card (§1a): no company, role, question or answer.</summary>
+    public const string DrillPrompt = "A question from a real interview";
+    public const string DrillAnswer = "Open it in your private interview page and answer it again, using your own evidence.";
+    public const string DrillAnswerNoStory = "Open it in your private interview page and answer it again. Your answer had no linked story: link one first.";
+
+    /// <summary>The stable card id for one approved question version, so a replayed approval finds the same card.</summary>
+    public static Guid DrillCardId(Guid questionId, int version) => AgentRuntime.StableId($"interview-drill-v1:{questionId}:{version}");
+
+    /// <summary>
+    /// ADR 0056 §4: the owner approves a private drill card for a question they marked weak or generic, at the record revision and the
+    /// question version shown. The card is ADR 0021's private card: the neutral text, the record, question and approved version, left out of
+    /// every general reader by the classifier, and due through the existing scheduler. Replaying an approval returns the same card; a
+    /// changed question can't reuse an older approval.
+    /// </summary>
+    public Task<InterviewDrillResult> ApproveDrillAsync(Guid recordId, Guid questionId, ApproveInterviewDrillRequest request, CancellationToken ct) =>
+        transaction.ExecuteAsync(async w =>
+        {
+            var record = Live(await w.ReadInterviewRecordAsync(Owner, recordId));
+            var question = (await w.ListInterviewQuestionsAsync(Owner, recordId)).SingleOrDefault(q => q.Id == questionId);
+            Guard.Require(question is { DeletedAt: null }, 404, "There's no question with that id.");
+            Guard.Require(question!.Version == request.ExpectedQuestionVersion, 409, "That question changed. Reload it and approve the current version.");
+            var cardId = DrillCardId(questionId, question.Version);
+            var state = w.Runtime;
+            if (state.Learning.ContainsKey(cardId))                                                 // a replay: the same card, whatever the record revision now
+                return new InterviewDrillResult(new InterviewRecordView(record, (await w.ListInterviewQuestionsAsync(Owner, recordId)).Where(q => q.DeletedAt is null).ToArray()), cardId);
+            Guard.Require(record.Revision == request.ExpectedRecordRevision, 409, "That interview changed. Reload it and try again.");
+            Guard.Require(question.Weak is not null, 409, "Mark the question weak or generic before making a drill from it.");
+            Guard.Require(state.Learning.Count < 10000, 409, "Learning capacity reached.");
+            var now = clock.GetUtcNow();
+            var linked = question.Links is { Count: > 0 } || question.StoryIds is { Count: > 0 };
+            state.Learning.Add(cardId, new LearningItem(cardId, LearningDomain.InterviewStory, DrillPrompt, linked ? DrillAnswer : DrillAnswerNoStory, 1, 5, now, now,
+                InterviewRecordId: recordId, InterviewQuestionId: questionId, InterviewQuestionVersion: question.Version));
+            await w.SaveInterviewQuestionAsync(InterviewRecords.Revise(question, question with { Drill = true }, now));
+            var revised = record with { UpdatedAt = now, Revision = record.Revision + 1 };
+            await w.SaveInterviewRecordAsync(revised);
+            return new InterviewDrillResult(new InterviewRecordView(revised, (await w.ListInterviewQuestionsAsync(Owner, recordId)).Where(q => q.DeletedAt is null).ToArray()), cardId);
+        }, ct);
+
+    // Removes the drill cards of earlier versions of a question, through the shared card removal (reviews, recalls, receipts and attempts).
+    private static void RetireDrills(RuntimeState state, Guid questionId, int currentVersion, DateTimeOffset at)
+    {
+        var cards = state.Learning.Values.Where(c => c.InterviewQuestionId == questionId && c.InterviewQuestionVersion != currentVersion).Select(c => c.Id).ToHashSet();
+        if (cards.Count > 0) LearningCardRemoval.Remove(state, cards, at);
+    }
 
     private static InterviewRecord Live(InterviewRecord? record)
     {
