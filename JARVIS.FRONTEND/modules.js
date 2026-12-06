@@ -32,9 +32,10 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
   // challenges each; the owner steps through them, answers in the existing cv-defence exercise, and marks each claim. No model.
   const attack = el('div', '', coaching, 'list'); attack.dataset.cvAttack = '';
   action(coaching, 'Start CV Attack', () => loadAttack());
-  let attackPlan = null, attackIndex = 0, attackRung = 0;
+  // attackLoads: the newest plan read, so an older, slower read never replaces a newer plan (CVAB-1).
+  let attackPlan = null, attackIndex = 0, attackRung = 0, attackLoads = 0;
   async function loadAttack() {
-    const epoch = guideEpoch; const plan = await api('/stories/cv-attack'); if (epoch !== guideEpoch) return;
+    const epoch = guideEpoch, mine = ++attackLoads; const plan = await api('/stories/cv-attack'); if (epoch !== guideEpoch || mine !== attackLoads) return;
     attackPlan = plan; attackIndex = 0; attackRung = 0; renderAttack();
   }
   function renderAttack() {
@@ -55,12 +56,14 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
       coachingForm.scrollIntoView({ block: 'start' });
     });
     const markAs = value => action(attack, value === 'defended' ? 'Mark defended' : 'Mark needs work', async () => {
-      const epoch = guideEpoch;
+      // CVAB-1: the answer updates the plan and claim it was sent for; it moves on only if the owner is still on that claim.
+      const epoch = guideEpoch, plan = attackPlan, index = attackIndex;
       const saved = await mutate(`attack-mark-${item.storyId}-${item.claimHash}-${item.markRevision}`, `/stories/${item.storyId}/claims/${item.claimHash}/status`,
         { expectedStoryVersion: item.storyVersion, mark: value, expectedMarkRevision: item.markRevision });
-      if (epoch !== guideEpoch) return;
-      attackPlan.claims[attackIndex] = { ...item, mark: saved.mark, markRevision: saved.revision };
-      if (attackIndex < attackPlan.claims.length - 1) { attackIndex++; attackRung = 0; }                       // on to the next claim
+      if (epoch !== guideEpoch || attackPlan !== plan) return;
+      plan.claims[index] = { ...item, mark: saved.mark, markRevision: saved.revision };
+      if (attackIndex !== index) return;                                                                         // stepped away meanwhile
+      if (index < plan.claims.length - 1) { attackIndex++; attackRung = 0; }                                     // on to the next claim
       renderAttack();
     });
     if (item.mark !== 'defended') markAs('defended');

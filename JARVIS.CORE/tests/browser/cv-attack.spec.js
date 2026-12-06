@@ -47,3 +47,45 @@ test('the owner works through a CV Attack', async ({ page }) => {
   const views = await (await page.request.get(`/api/stories/${story.id}/claims`, { headers })).json();
   expect(Object.fromEntries(views.map(v => [v.text, v.mark]))).toEqual({ [first]: 'needs-work', [second]: 'defended' });
 });
+
+// CVAB-1: a mark answered after the owner has stepped to the next claim updates the claim it was sent for, and leaves the claim on screen
+// (and the plan's other claims) untouched.
+test('a late mark updates its own claim, not the one on screen', async ({ page }) => {
+  const headers = { 'X-Jarvis-Key': 'browser-test-only-key' };
+  const tag = randomUUID().slice(0, 8);
+  const claims = [`Cut cloud spend by a third ${tag}`, `Led the on-call rota redesign ${tag}`];
+  const made = await page.request.post('/api/stories', { headers, data: { requestId: randomUUID(), content: { title: '~Late mark ' + tag, companyProject: 'Fixture', serviceFeature: 'Platform', cvClaims: claims } } });
+  expect(made.ok()).toBeTruthy(); const story = await made.json();
+  // Only this story's claims, so other tests' stories never share the plan (the title sorts last for the same reason).
+  await page.route(url => url.pathname === '/api/stories/cv-attack', async route => {
+    const response = await route.fetch(); const plan = await response.json();
+    return route.fulfill({ response, json: { ...plan, claims: plan.claims.filter(c => c.storyId === story.id) } });
+  });
+  let hold = true, held = false, release; const gate = new Promise(r => { release = r; });
+  await page.route(url => /\/claims\/[0-9a-f]{64}\/status$/.test(url.pathname), async route => {
+    if (hold) { hold = false; const response = await route.fetch(); held = true; await gate; return route.fulfill({ response }); }
+    return route.continue();
+  });
+
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill(headers['X-Jarvis-Key']);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Coaching', exact: true }).click();
+  const panel = page.locator('[data-panel=coaching]'); const attack = panel.locator('[data-cv-attack]');
+  await panel.getByRole('button', { name: 'Start CV Attack', exact: true }).click();
+  const heading = attack.locator('h4');
+  await expect(heading).toContainText('Claim 1 of ');
+  const first = (await heading.textContent()).includes(claims[0]) ? claims[0] : claims[1];
+  const second = first === claims[0] ? claims[1] : claims[0];
+  await expect(heading).toContainText(first);
+
+  await attack.getByRole('button', { name: 'Mark defended', exact: true }).click();         // held at Core's answer
+  await expect.poll(() => held).toBe(true);
+  await attack.getByRole('button', { name: 'Next claim', exact: true }).click();
+  await expect(heading).toContainText(`Claim 2 of `); await expect(heading).toContainText(second);
+  release(); await page.waitForTimeout(500);
+  await expect(heading).toContainText('Claim 2 of '); await expect(heading).toContainText(second);
+  await expect(attack.locator('[data-attack-mark]')).toContainText('Not marked yet');
+  await attack.getByRole('button', { name: 'Previous claim', exact: true }).click();
+  await expect(heading).toContainText(first);
+  await expect(attack.locator('[data-attack-mark]')).toContainText('Defended');
+});
