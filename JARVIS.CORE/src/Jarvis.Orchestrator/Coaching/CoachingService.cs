@@ -59,7 +59,7 @@ public sealed class CoachingService(IRuntimeStore store, ISessionReader sessions
         Prompt(s, request.ExerciseId, request.StoryId, request.StoryVersion, request.ClaimIndex);
         Guard.Require(s.CoachingAttempts.Count < 2000, 409, "Coaching history is full for this personal test build.");
         var attempt = new CoachingAttempt(request.RequestId, request.SessionId, request.ExerciseId, request.ExerciseVersion,
-            request.StoryId, request.StoryVersion, request.ClaimIndex, 1, now, [new(1, text, seconds, now)]);
+            request.StoryId, request.StoryVersion, request.ClaimIndex, 1, now, [new(1, text, seconds, now)], CvClaimHash: ClaimHash(s, request.ExerciseId, request.StoryId, request.ClaimIndex));
         s.CoachingAttempts.Add(attempt.Id, attempt); s.CoachingOperations.Add(request.RequestId, new("save", attempt.Id, fingerprint));
         return View(s, attempt);
     }
@@ -83,6 +83,13 @@ public sealed class CoachingService(IRuntimeStore store, ISessionReader sessions
         if (!s.CoachingAttempts.TryGetValue(id, out var prior) || prior.DeletedAt is not null) return false;
         var attempt = Current(s, id, revision); Purge(s, attempt, clock.GetUtcNow()); return true;
     }, ct);
+    // The key of the saved claim a cv-defence answer is about (the prompt has already checked the story version and the index).
+    private static string? ClaimHash(RuntimeState s, string exerciseId, Guid? storyId, int? claimIndex)
+    {
+        if (exerciseId != CvAttackPlanner.Exercise || storyId is not Guid id || claimIndex is not int index || !s.Stories.TryGetValue(id, out var story)) return null;
+        var claims = (story.Content.CvClaims ?? []).ToArray();
+        return index >= 0 && index < claims.Length ? CvClaims.Hash(claims[index]) : null;
+    }
     public static void Purge(RuntimeState state, CoachingAttempt attempt, DateTimeOffset at)
     {
         state.CoachingAttempts[attempt.Id] = attempt with { Answers = [], DeletedAt = at, Revision = checked(attempt.Revision + 1), AiAssessmentId = null };
