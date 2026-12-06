@@ -108,3 +108,39 @@ test('links re-confirm cleanly, opens arrive in order and disconnect clears the 
   await expect(panel.getByLabel('Interview date', { exact: true })).toHaveValue('');
   await expect(panel.getByLabel('Stage', { exact: true })).toHaveValue('screen');
 });
+
+// ADR 0056 §4 in the browser: a weak question offers "Make drill card"; making it sends the record revision and question version shown and
+// shows "Drill card made"; editing the question's answer through the API retires the card, so the button comes back for the new version.
+test('a weak question becomes a private drill card', async ({ page }) => {
+  const headers = { 'X-Jarvis-Key': 'browser-test-only-key' };
+  const tag = randomUUID().slice(0, 8); const drills = [];
+  page.on('request', r => { if (r.method() === 'POST' && r.url().endsWith('/drill')) drills.push(r.postDataJSON()); });
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill(headers['X-Jarvis-Key']);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Interviews', exact: true }).click();
+  const panel = page.locator('[data-panel=interviews]'); const detail = panel.locator('[data-interview]');
+  await panel.getByLabel('Company', { exact: true }).fill(`Drill ${tag}`); await panel.getByLabel('Role', { exact: true }).fill('Engineer');
+  await panel.getByLabel('Interview date', { exact: true }).fill('2026-12-03');
+  await panel.getByRole('button', { name: 'Add interview', exact: true }).click();
+  await expect(detail.locator('h3')).toHaveText(`Drill ${tag} · Engineer`);
+  await detail.getByLabel('Question', { exact: true }).fill('How do you size a cache?');
+  await detail.getByLabel('Your answer (typed)', { exact: true }).fill('It depends.');
+  await detail.getByRole('button', { name: 'Add question', exact: true }).click();
+  const question = detail.locator('[data-question]');
+  await expect(question.getByRole('button', { name: 'Make drill card', exact: true })).toHaveCount(0);      // not marked yet
+  await question.getByRole('button', { name: 'Mark weak', exact: true }).click();
+  await question.getByRole('button', { name: 'Make drill card', exact: true }).click();
+  await expect(question.locator('[data-drill]')).toHaveText('Drill card made (private)');
+  expect(drills).toEqual([{ expectedRecordRevision: 3, expectedQuestionVersion: 1 }]);
+
+  // The answer changes: the card is retired and the new version can be made into a card again.
+  const record = await panel.locator('[data-record]').filter({ hasText: `Drill ${tag}` }).getAttribute('data-record');
+  const questionId = await question.getAttribute('data-question');
+  const epoch = (await (await page.request.get('/api/privacy/status', { headers })).json()).epoch;
+  expect((await page.request.put(`/api/interviews/${record}/questions/${questionId}`, { headers: { ...headers, 'X-Jarvis-Data-Epoch': String(epoch) },
+    data: { expectedRecordRevision: 4, text: 'How do you size a cache?', answerText: 'From the hit rate and the working set.' } })).ok()).toBeTruthy();
+  await panel.locator(`[data-record="${record}"]`).getByRole('button', { name: 'Open', exact: true }).click();
+  await expect(question.locator('[data-drill]')).toHaveCount(0);
+  await question.getByRole('button', { name: 'Make drill card', exact: true }).click();
+  await expect(question.locator('[data-drill]')).toHaveAttribute('data-drill', '2');
+});
