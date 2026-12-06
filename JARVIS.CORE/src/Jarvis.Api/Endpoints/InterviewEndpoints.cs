@@ -27,6 +27,8 @@ public static class InterviewEndpoints
         group.MapGet("/{id:guid}/comparison", (Guid id, InterviewRecordService service, CancellationToken ct) => service.CompareAsync(id, ct));
         group.MapPut("/{id:guid}/questions/{questionId:guid}/mark", (Guid id, Guid questionId, MarkInterviewQuestionRequest request, HttpContext context,
             InterviewRecordService service, CancellationToken ct) => { RequireEpoch(context); return service.MarkQuestionAsync(id, questionId, request, ct); });
+        group.MapPut("/{id:guid}/questions/{questionId:guid}/links", (Guid id, Guid questionId, LinkInterviewQuestionRequest request, HttpContext context,
+            InterviewRecordService service, CancellationToken ct) => { RequireEpoch(context); return service.LinkQuestionAsync(id, questionId, request, ct); });
         group.MapDelete("/{id:guid}", async (Guid id, int expectedRevision, HttpContext context, InterviewRecordPrivacy privacy, CancellationToken ct) =>
         {
             RequireEpoch(context); await privacy.DeleteRecordAsync(id, expectedRevision, ct); return Results.NoContent();

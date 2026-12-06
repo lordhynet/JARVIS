@@ -726,6 +726,10 @@ namespace Jarvis.Persistence.Migrations
                     b.Property<bool>("Drill")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("LinksJson")
+                        .HasMaxLength(2002)
+                        .HasColumnType("character varying(2002)");
+
                     b.Property<int>("Position")
                         .HasColumnType("integer");
 

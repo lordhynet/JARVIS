@@ -32,7 +32,7 @@ public static partial class InterviewComparison
     {
         var storyList = stories.ToArray();
         return new(record.Id, record.Revision, questions.Where(q => q.DeletedAt is null).OrderBy(q => q.Position).ThenBy(q => q.Id)
-            .Select(q => Question(q, storyList)).ToArray());
+            .Select(q => Question(q, storyList) with { Links = LinkViews(q, storyList) }).ToArray());
     }
 
     private static InterviewQuestionComparison Question(InterviewQuestion question, IReadOnlyList<Story> stories)
@@ -40,7 +40,8 @@ public static partial class InterviewComparison
         if (question.AnswerTurnId is not null)                                // the captured turn's text arrives with the voice capture slice
             return new(question.Id, question.Version, Voice, question.Weak, null, null, [], Label);
         if (question.AnswerText is null) return new(question.Id, question.Version, None, question.Weak, null, null, [], Label);
-        var premark = DebriefPremarks.For(question.AnswerText, question.StoryIds?.Count ?? 0);
+        // Confirmed story links (or their claims) count as linked stories; legacy bare story ids still count too.
+        var premark = DebriefPremarks.For(question.AnswerText, (question.Links?.Select(l => l.StoryId).Distinct().Count() ?? 0) + (question.StoryIds?.Count ?? 0));
         var terms = Terms(question.Text + " " + question.AnswerText);
         return new(question.Id, question.Version, Typed, question.Weak, premark.Analysis,
             new InterviewPreMark(premark.SuggestWeak, premark.Reasons, DebriefPremarks.Version), Suggest(terms, stories), Label);
@@ -66,6 +67,11 @@ public static partial class InterviewComparison
             matches.OrderByDescending(m => m.Score).ThenBy(m => m.Suggestion.Title, StringComparer.Ordinal).ThenBy(m => m.Suggestion.StoryId).Take(MaxSuggestions).Select(m => m.Suggestion);
         return [.. Top(storyMatches), .. Top(claimMatches)];
     }
+
+    // A link is current while its story is at the confirmed version and (for a claim) still holds it; otherwise it's shown as stale.
+    private static IReadOnlyList<InterviewLinkView>? LinkViews(InterviewQuestion question, IReadOnlyList<Story> stories) =>
+        question.Links?.Select(l => new InterviewLinkView(l, stories.FirstOrDefault(s => s.Id == l.StoryId) is { } story && story.Version == l.StoryVersion &&
+            (l.ClaimHash is null || CvClaims.Hashes(story).Contains(l.ClaimHash)))).ToArray();
 
     private static IReadOnlyList<string> Shared(IReadOnlySet<string> terms, string text) =>
         Terms(text).Where(terms.Contains).Order(StringComparer.Ordinal).ToArray();
