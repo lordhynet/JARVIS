@@ -74,6 +74,7 @@ output.AppendLine($"    const val DEVICE_RESPONSE_BYTES = {LabProtocol.DeviceRes
 output.AppendLine($"    const val DEVICE_RESPONSE_HEADROOM = {LabProtocol.DeviceResponseHeadroom}");
 output.AppendLine($"    const val CANVAS_VERSION = {LabProtocol.CanvasVersion}");
 output.AppendLine($"    const val CANVAS_OWNER_LAYER = {LabProtocol.CanvasOwnerLayer}");
+output.AppendLine($"    const val EXPLANATIONS = {JsonSerializer.Serialize(LabProtocol.ExplanationsRoute)}");
 output.AppendLine($"    const val DEVICE_LOCK = {JsonSerializer.Serialize(LabProtocol.DeviceLockHeader)}");
 output.AppendLine($"    const val UNLOCKED = {JsonSerializer.Serialize(LabProtocol.Unlocked)}");
 output.AppendLine($"    const val LOCKED = {JsonSerializer.Serialize(LabProtocol.Locked)}");

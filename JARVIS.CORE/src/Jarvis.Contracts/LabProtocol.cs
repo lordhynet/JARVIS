@@ -29,4 +29,5 @@ public static class LabProtocol
     // verbatim. A canvas with another version is refused by both sides, never guessed.
     public const int CanvasVersion = 1;
     public const int CanvasOwnerLayer = 0;
+    public const string ExplanationsRoute = "/api/lab/v1/explanations";
 }

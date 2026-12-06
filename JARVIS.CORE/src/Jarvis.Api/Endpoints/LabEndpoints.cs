@@ -54,6 +54,8 @@ public static class LabEndpoints
         // ADR 0055 plan D55-I1: the Lab attempt list and replay, over the same canonical attempts the interview readers leave out.
         group.MapGet("/labs/attempts", (IRuntimeReader reader, CancellationToken ct) => reader.ReadAsync(LabAttempts.List, ct));
         group.MapGet("/labs/attempts/{id:guid}", (Guid id, IRuntimeReader reader, CancellationToken ct) => reader.ReadAsync(s => LabAttempts.Replay(s, id), ct));
+        // Public authored examples only. This does not read a notebook, generate paid content or record a learning attempt.
+        group.MapGet("/explanations", () => LabExplanationCatalog.Build());
         group.MapGet("/notebooks", (HttpContext context, LabNotebookService notebooks, CancellationToken ct) =>
             notebooks.ListAsync(Actor(context), ct));
         group.MapGet("/notebooks/{id:guid}", (Guid id, HttpContext context, LabNotebookService notebooks, CancellationToken ct) =>
