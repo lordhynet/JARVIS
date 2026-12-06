@@ -184,6 +184,129 @@ export function initLabs({ api, node, button, notice }) {
     } catch (error) { if (token === generation) { findings.replaceChildren(); notice(error.message, true); } }
   }
 
+  // Lab exercises as exams (ADR 0055 §2–§3, using ADR 0052's exam drill): the catalogue shows each task and its fixed inputs, never a
+  // solution. Starting one opens an exam drill in Core; the owner answers with a typed prediction that Core grades, or reveals the worked
+  // solution first (marking the answer assisted), or skips. The worked solution appears only once Core shows it for the step.
+  const exams = node('div', '', 'card'); panel.append(exams);
+  exams.append(node('h2', 'Lab exercises'), node('p', 'Start an exercise as an exam: predict the answer, then see how Core grades it. Grades are diagnostic and never change your cards.'));
+  const catalogue = node('div', '', 'stack'); catalogue.dataset.labCatalogue = '';
+  const examView = node('div', '', 'stack'); examView.dataset.labExam = '';
+  exams.append(button('Load exercises', () => loadExercises()), catalogue, examView);
+  // LEXAM-1: every exam action records the connection (generation) and the exam it acts on, and after each answer from Core does nothing
+  // more if either has changed; examSeq makes the newest Start exam win. LEXAM-2: an answer's or a reveal's request id is kept until the
+  // drill has been read back and shown, so a retry after a lost read replays instead of sending a new request.
+  let examSession = null, exam = null, pendingSubmit = null, pendingReveal = null, examSeq = 0;
+
+  async function loadExercises() {
+    const token = generation;
+    try {
+      const list = await api('/lab/v1/labs/exercises');
+      if (token !== generation) return;
+      catalogue.replaceChildren();
+      for (const exercise of list) {
+        const row = node('div', '', 'list-item'); row.dataset.exercise = exercise.key;
+        row.append(node('strong', exercise.title), node('p', exercise.task));
+        if (exercise.withheld) row.append(node('p', 'This exercise is an open exam. Finish or reveal it first.'));
+        row.append(button('Start exam', () => startExam(exercise)));
+        catalogue.append(row);
+      }
+    } catch (error) { if (token === generation) notice(error.message, true); }
+  }
+
+  async function startExam(exercise) {
+    const token = generation, mine = ++examSeq; const stale = () => token !== generation || mine !== examSeq;
+    try {
+      let session = examSession;
+      if (!session) {
+        session = (await api('/sessions', { activity: 'General', title: 'Lab exam', deviceId: null }, 'POST')).id;
+        if (token !== generation) return;                                                  // a clear since: never keep the old session
+        examSession = session;
+        if (stale()) return;
+      }
+      const view = await api('/training/drills', { requestId: crypto.randomUUID(), sessionId: session, mode: 'RapidDrill', questionId: exercise.id, exam: true }, 'POST');
+      if (stale()) return;
+      exam = { exercise, view }; pendingSubmit = null; pendingReveal = null; renderExam(null); await loadExercises();
+    } catch (error) { if (!stale()) notice(error.message, true); }
+  }
+
+  function predictionFields(exercise) {
+    const box = node('div', '', 'stack'); const read = [];
+    const input = (label, type = 'text') => { const field = document.createElement(type === 'textarea' ? 'textarea' : 'input'); if (type !== 'textarea') field.type = type; field.setAttribute('aria-label', label); box.append(node('strong', label), field); return field; };
+    if (exercise.kind === 'capacity') {
+      const figures = exercise.criteria.map(c => [c, input(c, 'number')]);
+      read.push(p => {
+        const values = {};
+        for (const [c, f] of figures) if (f.value !== '') { const n = Number(f.value); if (!Number.isFinite(n)) throw Error(`${c}: use a finite number.`); values[c] = n; }   // LEXAM-L1
+        p.figures = values;
+      });
+    } else if (exercise.kind === 'algorithm') {
+      for (const c of exercise.criteria) {
+        const f = input(c);
+        read.push(p => {
+          if (f.value.trim() === '') return;
+          if (c === 'Result') { const parts = f.value.split(',').map(x => x.trim()); if (!parts.every(x => /^-?\d+$/.test(x))) throw Error('Result: use whole numbers separated by commas.'); p.result = parts.map(Number); }
+          else { if (!/^\d+$/.test(f.value.trim())) throw Error(`${c}: use a whole number.`); p[c.toLowerCase()] = Number(f.value.trim()); }
+        });
+      }
+    } else {
+      const f = input('Findings (one rule@entity per line)', 'textarea');
+      read.push(p => { p.findings = f.value.split('\n').map(x => x.trim()).filter(x => x !== ''); });
+    }
+    return { box, read: () => { const p = {}; for (const r of read) r(p); return p; } };
+  }
+
+  function renderExam(attempt) {
+    if (!exam) { examView.replaceChildren(); return; }
+    const { exercise, view } = exam; const step = view.drill.steps[0];
+    examView.replaceChildren(node('h3', `Exam: ${exercise.title}`), node('p', step.prompt));
+    if (attempt?.lab) {
+      const graded = node('div', '', 'stack'); graded.dataset.labGrade = String(attempt.lab.met);
+      graded.append(node('strong', `${attempt.lab.met} of ${attempt.lab.criteria.length} criteria met${attempt.assisted ? ' (assisted)' : ''}`));
+      for (const c of attempt.lab.criteria) graded.append(node('p', `${c.met ? 'Met' : 'Not met'}: ${c.criterion}`));
+      examView.append(graded);
+    } else if (attempt?.skipped) examView.append(node('p', 'Skipped.'));
+    if (step.withheld) examView.append(node('p', 'The worked solution is hidden until you answer, reveal or skip.'));
+    else if (step.reference) { const solution = node('p', step.reference); solution.dataset.labSolution = ''; examView.append(solution); }
+    if (view.drill.status !== 'Active') return;
+    const form = predictionFields(exercise);
+    examView.append(form.box, button('Submit prediction', () => submit(form.read)));
+    if (step.withheld) examView.append(button('Reveal (marks this attempt assisted)', () => reveal()));          // LEXAM-2: once only
+    examView.append(button('Skip', () => submit(null)));
+  }
+
+  async function submit(read) {
+    const token = generation, shown = exam; const { exercise, view } = shown; const stale = () => token !== generation || exam !== shown;
+    try {
+      const prediction = read ? read() : null;
+      const body = { sessionId: examSession, questionId: exercise.id, questionVersion: exercise.version, mode: 'RapidDrill', text: null,
+        skipped: prediction === null, drillId: view.drill.id, stepIndex: 0, ...(prediction ? { prediction } : {}) };
+      // The request id is kept until the graded drill is shown, so a retry after a lost answer or a failed read replays instead of grading twice.
+      const key = JSON.stringify(body); if (pendingSubmit?.key !== key) pendingSubmit = { key, id: crypto.randomUUID() };
+      const sent = pendingSubmit;
+      const attempt = await api('/training/attempts', { requestId: sent.id, ...body }, 'POST');
+      if (stale()) return;
+      const current = await api(`/training/drills/${view.drill.id}`);
+      if (stale()) return;
+      if (pendingSubmit === sent) pendingSubmit = null;
+      exam = { exercise, view: current }; renderExam(attempt); await loadExercises();                         // the catalogue notice clears
+    } catch (error) { if (!stale()) notice(error.message, true); }
+  }
+
+  async function reveal() {
+    if (!confirm('Reveal the worked solution? Your answer will be marked assisted.')) return;
+    const token = generation, shown = exam; const { exercise, view } = shown; const stale = () => token !== generation || exam !== shown;
+    try {
+      const key = `${view.drill.id}:${view.drill.revision}`; if (pendingReveal?.key !== key) pendingReveal = { key, id: crypto.randomUUID() };
+      const sent = pendingReveal;
+      await api(`/training/drills/${view.drill.id}/steps/0/reveal`, { requestId: sent.id, expectedRevision: view.drill.revision }, 'POST');
+      if (stale()) return;
+      const current = await api(`/training/drills/${view.drill.id}`);
+      if (stale()) return;
+      if (pendingReveal === sent) pendingReveal = null;
+      exam = { exercise, view: current }; renderExam(null); await loadExercises();
+    } catch (error) { if (!stale()) notice(error.message, true); }
+  }
+
   const format = value => Number.isInteger(value) ? value.toLocaleString('en-GB') : value.toLocaleString('en-GB', { maximumFractionDigits: 2 });
 
   return {
@@ -197,6 +320,7 @@ export function initLabs({ api, node, button, notice }) {
     },
     clear() {
       generation++; clearTimeout(timer); result.replaceChildren(); findings.replaceChildren(); stop(); traced = null; steps = []; position = 0; player.replaceChildren();
+      examSession = null; exam = null; pendingSubmit = null; pendingReveal = null; examSeq++; catalogue.replaceChildren(); examView.replaceChildren();
       restoreDefaults(); restoreAlgorithmDefaults(); source.value = SAMPLE_MODEL;
     },
   };
