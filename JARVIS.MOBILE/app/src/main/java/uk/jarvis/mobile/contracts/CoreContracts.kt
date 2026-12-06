@@ -35,6 +35,7 @@ internal object CoreLabProtocol {
     const val DEVICE_RESPONSE_HEADROOM = 8192
     const val CANVAS_VERSION = 1
     const val CANVAS_OWNER_LAYER = 0
+    const val EXPLANATIONS = "/api/lab/v1/explanations"
     const val DEVICE_LOCK = "X-Jarvis-Device-Lock"
     const val UNLOCKED = "unlocked"
     const val LOCKED = "locked"
