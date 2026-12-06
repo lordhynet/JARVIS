@@ -187,25 +187,28 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
       editStory = saved; storySave.textContent = `Save changes · v${saved.version}`; await loadStories(); notice('Real story saved.');
     } catch (error) { notice(error.message, true); } finally { storySave.disabled = false; }
   });
+  // CVBR-1: a read draws only if it is still the newest read for this box and the connection hasn't been cleared since it started.
   async function showClaims(story, box) {
-    const epoch = guideEpoch;
-    const views = await api(`/stories/${story.id}/claims`); if (epoch !== guideEpoch) return;
+    const epoch = guideEpoch; const read = (box.claimReads = (box.claimReads || 0) + 1);
+    const views = await api(`/stories/${story.id}/claims`); if (epoch !== guideEpoch || read !== box.claimReads || !box.isConnected) return;
     box.replaceChildren(el('h4', 'CV claims'));
     for (const claim of views) {
       const row = el('div', '', box, 'list-item'); row.dataset.claim = claim.hash;
       el('p', claim.text, row);
       const mark = el('small', claim.mark === 'defended' ? 'Defended' : claim.mark === 'needs-work' ? 'Needs work' : 'Not marked yet', row); mark.dataset.mark = claim.mark || '';
       const markAs = value => action(row, value === 'defended' ? 'Mark defended' : 'Mark needs work', async () => {
+        const epoch = guideEpoch;
         await mutate(`claim-mark-${story.id}-${claim.hash}-${claim.markRevision}`, `/stories/${story.id}/claims/${claim.hash}/status`,
           { expectedStoryVersion: story.version, mark: value, expectedMarkRevision: claim.markRevision });
-        await showClaims(story, box);
+        if (epoch === guideEpoch) await showClaims(story, box);                                 // never refresh after a clear
       });
       if (claim.mark !== 'defended') markAs('defended');
       if (claim.mark !== 'needs-work') markAs('needs-work');
       if (claim.cardId) { const has = el('small', 'Practice card made', row); has.dataset.card = claim.cardId; }
       else if (claim.mark === 'needs-work') action(row, 'Make practice card', async () => {
+        const epoch = guideEpoch;
         await mutate(`claim-card-${story.id}-${claim.hash}`, `/stories/${story.id}/claims/${claim.hash}/card`, { expectedStoryVersion: story.version });
-        await showClaims(story, box);
+        if (epoch === guideEpoch) await showClaims(story, box);
       });
     }
   }
