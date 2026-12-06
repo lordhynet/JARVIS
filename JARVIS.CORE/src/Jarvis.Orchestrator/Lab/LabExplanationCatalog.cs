@@ -1,4 +1,5 @@
 using Jarvis.Contracts;
+using Jarvis.Orchestrator.Training;
 
 namespace Jarvis.Orchestrator.Lab;
 
@@ -8,7 +9,8 @@ public static class LabExplanationCatalog
 {
     public static IReadOnlyList<LabExplanation> Build() =>
     [
-        WithLimits(new("message-queue", 1, "How a message queue works", "messaging.queue",
+        // Version 2 (ADR 0060): practice links added; playback and export are unchanged from version 1.
+        WithLimits(new("message-queue", 2, "How a message queue works", "messaging.queue",
             "Real queues can process in parallel and deliver messages again. A shop's waiting line does not explain every delivery guarantee.",
         [
             new("Start with a shop", "A customer joins a waiting line before an assistant serves them.",
@@ -41,7 +43,8 @@ public static class LabExplanationCatalog
             new("Showing the page", "The browser interprets the response. Images, scripts or data may require further requests. A timeout can leave the outcome unknown.",
                 "The browser builds the page. It may ask for more files. If a request times out, its outcome may still be unknown.", ["Response", "Browser", "Page"], 0, 1, 9, false)
         ])),
-        WithLimits(new("cache", 1, "Why a cache makes some reads faster", "storage.cache",
+        // Version 2 (ADR 0060): practice links added; playback and export are unchanged from version 1.
+        WithLimits(new("cache", 2, "Why a cache makes some reads faster", "storage.cache",
             "A nearby copy helps only while it is suitable to use. Real caches have expiry, eviction, consistency and privacy rules; a cache is not automatically a backup.",
         [
             new("Keep a useful copy nearby", "A cook keeps a frequently used recipe on the worktop instead of finding the book every time.",
@@ -58,10 +61,35 @@ public static class LabExplanationCatalog
         ]))
     ];
 
+    // ADR 0060: hand-chosen links from a lesson version to existing question versions. No inference, tags or model. Changing a
+    // link means a new lesson version. Web requests has none until an authored question covers it.
+    private static readonly IReadOnlyDictionary<(string Id, int Version), (Guid Question, int Version)[]> PracticeLinks =
+        new Dictionary<(string, int), (Guid, int)[]>
+        {
+            [("message-queue", 2)] =
+            [
+                (Guid.Parse("735a3100-44bf-4f9b-8db5-000000000003"), 1),   // Acknowledgement is not exactly once
+                (Guid.Parse("735a3100-44bf-4f9b-8db5-000000000045"), 1),   // A queue between services
+                (Guid.Parse("735a3100-44bf-4f9b-8db5-000000000008"), 1),   // Idempotent command contract
+            ],
+            [("cache", 2)] = [(Guid.Parse("735a3100-44bf-4f9b-8db5-000000000030"), 1)],   // A cache that doesn't lie
+        };
+
     // The qualification is part of the scene sequence, so it cannot disappear in an exported video or narration.
     private static LabExplanation WithLimits(LabExplanation lesson) => lesson with
     {
         Scenes = [.. lesson.Scenes, new("Where this analogy stops", lesson.AnalogyLimit, lesson.AnalogyLimit,
-            ["Everyday example", "Technical flow", "Limits"], 0, 2, 12, false)]
+            ["Everyday example", "Technical flow", "Limits"], 0, 2, 12, false)],
+        Practice = Practice(lesson.Id, lesson.Version),
     };
+
+    // Resolves each link against the question bank; a missing or re-versioned question throws, so the catalogue tests fail.
+    private static LabExplanationPractice[] Practice(string id, int version) =>
+        PracticeLinks.TryGetValue((id, version), out var links)
+            ? [.. links.Select(link =>
+            {
+                var question = QuestionBank.All.Single(q => q.Id == link.Question && q.Version == link.Version);
+                return new LabExplanationPractice(question.Id, question.Version, question.Title, question.Domain.ToString());
+            })]
+            : [];
 }
