@@ -26,8 +26,22 @@ public sealed class VoiceCoachingService(IRuntimeStore store, ISessionReader ses
         var source = session.Messages?.LastOrDefault(m => m.Role == ChatRoles.User);
         if (action != "current") Guard.Require(source is not null && !source.Restricted && source.RequestId == utteranceId,
             409, "Use the latest captured user speech, not generated or historical text.");
-        var selection = await store.ReadAsync(s => (Active: Active(s, sessionId), Recorded: s.VoiceCoachings.Values.SingleOrDefault(p => p.SessionId == sessionId && p.SourceRecordingId is not null)), ct);
+        var selection = await store.ReadAsync(s => (Active: Active(s, sessionId), Recorded: s.VoiceCoachings.Values.SingleOrDefault(p => p.SessionId == sessionId && p.SourceRecordingId is not null),
+            Debrief: s.VoiceCoachings.Values.SingleOrDefault(p => p.SessionId == sessionId && p.InterviewRecordId is not null)), ct);
         var selected = selection.Active; var recorded = selection.Recorded;
+        // ADR 0056 §2: a remembered-interview debrief owns its private session; every step runs in one core transaction.
+        if (selection.Debrief is { } debrief)
+        {
+            Guard.Require(transaction is not null && voiceMode == VoiceMode.Everyday, 409, "Use Everyday voice for the interview debrief.");
+            var updated = await transaction.ExecuteAsync(async writes =>
+            {
+                ChatMessage? currentSource = null;
+                var current = await writes.UpdateSessionAsync(sessionId, value => { currentSource = value.Messages?.LastOrDefault(m => m.Role == ChatRoles.User); return value; });
+                Guard.Require(current is { Status: SessionStatus.Active } && writes.Runtime.VoiceCoachings.ContainsKey(debrief.Id), 409, "The debrief was removed or ended.");
+                return await Jarvis.Orchestrator.Interviews.InterviewDebrief.UpdateAsync(writes, writes.Runtime.VoiceCoachings[debrief.Id], currentSource, action, utteranceId, clock.GetUtcNow());
+            }, ct);
+            return Jarvis.Orchestrator.Interviews.InterviewDebrief.View(updated);
+        }
         if (recorded is not null) {
             Guard.Require(transaction is not null && voiceMode == VoiceMode.Everyday, 409, "Use Everyday voice for private interview practice.");
             var completed = await transaction.ExecuteAsync(async writes => {
