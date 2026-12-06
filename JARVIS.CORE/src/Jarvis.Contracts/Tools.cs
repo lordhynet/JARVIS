@@ -32,4 +32,6 @@ public sealed record ToolInvocation(
     ToolInvocationStatus Status,
     // True when the request came from email/web content rather than the user's own voice.
     bool TriggeredByExternalContent,
-    DateTimeOffset RequestedAt);
+    DateTimeOffset RequestedAt,
+    // ADR 0056 §4a R3: the remembered-interview question this capture belongs to, so deleting the question finds it. Omitted when null.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? InterviewQuestionId = null);

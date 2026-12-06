@@ -29,7 +29,9 @@ public sealed record CoachingAttempt(Guid Id, Guid SessionId, string ExerciseId,
     int? StoryVersion, int? ClaimIndex, int Revision, DateTimeOffset CreatedAt, IReadOnlyList<CoachingAnswerVersion> Answers, DateTimeOffset? DeletedAt = null, Guid? AiAssessmentId = null,
     // ADR 0057 §1a: a cv-defence answer about one saved claim carries that claim's key (with StoryId), so the claim's edit or removal retires
     // it. Additive: omitted when null, so every other attempt serialises exactly as before.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? CvClaimHash = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? CvClaimHash = null,
+    // ADR 0056 §4a R3: the remembered-interview question this capture belongs to, so deleting the question finds it. Omitted when null.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? InterviewQuestionId = null);
 public sealed record TextObservation(string Code, string Detail, IReadOnlyList<string> Evidence);
 public sealed record CoachingAnalysis(int WordCount, int SentenceCount, int FillerCandidates, int FirstPersonSingularCount,
     int FirstPersonPluralCount, double? ReportedDurationSeconds, double? ApproximateWordsPerMinute,
