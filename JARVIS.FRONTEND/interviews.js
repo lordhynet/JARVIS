@@ -72,6 +72,11 @@ export function initInterviews({ api, node, button, notice }) {
       for (const value of ['weak', 'generic']) if (question.weak !== value)
         box.append(button(`Mark ${value}`, () => change(record.id, `/interviews/${record.id}/questions/${question.id}/mark`, { expectedRecordRevision: revision, weak: value })));
       if (question.weak) box.append(button('Clear mark', () => change(record.id, `/interviews/${record.id}/questions/${question.id}/mark`, { expectedRecordRevision: revision, weak: null })));
+      // ADR 0056 §4: a private drill card for this version of a weak question. Core binds it to the version shown; editing the question
+      // retires it, and the new version can be made into a card again.
+      if (question.drill) { const made = node('small', 'Drill card made (private)'); made.dataset.drill = String(question.version); box.append(made); }
+      else if (question.weak) box.append(button('Make drill card', () => change(record.id, `/interviews/${record.id}/questions/${question.id}/drill`,
+        { expectedRecordRevision: revision, expectedQuestionVersion: question.version }, 'POST')));
       // INTP-1: links are sent de-duplicated by (kind, story, claim); confirming one that exists replaces it (rebinding it to the story's
       // current version), and each link can be removed.
       const existing = (question.links ?? []).map(choiceOf);
@@ -102,10 +107,10 @@ export function initInterviews({ api, node, button, notice }) {
 
   // Every change names the record revision shown; it reopens only the interview it was for, on the same connection. A refused (stale)
   // write shows Core's message and reloads. Returns whether Core accepted it.
-  async function change(recordId, path, body) {
+  async function change(recordId, path, body, method = 'PUT') {
     const token = generation;
     try {
-      await write(path, body, 'PUT');
+      await write(path, body, method);
       if (token === generation && current === recordId) await open(recordId);
       return token === generation;
     } catch (error) { if (token === generation) { notice(error.message, true); await load(); } return false; }
