@@ -17,14 +17,15 @@ export function initCareers({ api, node, button, notice }) {
   form.append(node('h3', 'Add an application'), goal, company, role, link, followUp, button('Add application', event => add(event)));
   const board = node('div', '', 'stack'); board.dataset.board = '';
   card.append(due, form, board);
-  let generation = 0, pending = null;
+  // generation: the connection (bumped by clear); loadSeq: the newest read, so an older overlapping read never redraws the board (CAREERB-1).
+  let generation = 0, loadSeq = 0, pending = null;
 
   async function load() {
-    const token = generation;
+    const token = generation, mine = ++loadSeq;
     try {
       const [goals, applications, followUps] = await Promise.all([api('/goals'), api('/career/applications'),
         api(`/career/follow-ups?timeZone=${encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/London')}`)]);
-      if (token !== generation) return;
+      if (token !== generation || mine !== loadSeq) return;
       const chosen = goal.value; goal.replaceChildren();
       const careerGoals = goals.filter(g => g.workflow === 'career-plan');
       for (const g of careerGoals) { const option = document.createElement('option'); option.value = g.id; option.textContent = g.title; goal.append(option); }
@@ -37,7 +38,7 @@ export function initCareers({ api, node, button, notice }) {
         row.dataset.due = item.application.id; due.append(row);
       }
       renderBoard(applications);
-    } catch (error) { if (token === generation) notice(error.message, true); }
+    } catch (error) { if (token === generation && mine === loadSeq) notice(error.message, true); }
   }
 
   function renderBoard(applications) {
@@ -85,9 +86,10 @@ export function initCareers({ api, node, button, notice }) {
     try {
       const body = { goalId: goal.value, company: company.value, role: role.value, link: link.value || null, nextFollowUp: followUp.value || null };
       const key = JSON.stringify(body); if (pending?.key !== key) pending = { key, id: crypto.randomUUID() };
-      await api('/career/applications', { requestId: pending.id, ...body }, 'POST');
-      pending = null;
-      if (token !== generation) return;
+      const sent = pending;
+      await api('/career/applications', { requestId: sent.id, ...body }, 'POST');
+      if (token !== generation) return;                                    // a clear since: leave the new connection's pending id alone
+      if (pending === sent) pending = null;
       form.reset(); await load();
     } catch (error) { if (token === generation) notice(error.message, true); }
   }

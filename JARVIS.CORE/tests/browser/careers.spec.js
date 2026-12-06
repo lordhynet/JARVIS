@@ -8,7 +8,8 @@ test('the owner tracks a job application on the board', async ({ page }) => {
   const headers = { 'X-Jarvis-Key': 'browser-test-only-key' };
   const now = new Date();
   const goal = await page.request.post('/api/goals', { headers, data: { requestId: randomUUID(), expectedRevision: null, title: 'Career ' + randomUUID().slice(0, 8),
-    brief: 'Find a backend role', workflow: 'career-plan', allowCloudProcessing: true,   // required for this workflow; the goal stays paused and tests have no provider keys nextReviewAt: new Date(now.getTime() + 86400000).toISOString(),
+    brief: 'Find a backend role', workflow: 'career-plan', allowCloudProcessing: true,   // required for this workflow; the goal stays paused and tests have no provider keys
+    nextReviewAt: new Date(now.getTime() + 86400000).toISOString(),
     deadline: new Date(now.getTime() + 30 * 86400000).toISOString(), status: 'Paused' } });
   expect(goal.ok(), await goal.text()).toBeTruthy();
   const company = 'Board Co ' + randomUUID().slice(0, 8);
@@ -45,4 +46,36 @@ test('the owner tracks a job application on the board', async ({ page }) => {
 
   expect(changes.map(([method, body]) => [method, body?.expectedRevision ?? null, body?.status ?? null])).toEqual(
     [['POST', 1, 'applied'], ['PUT', 2, null], ['POST', 3, 'withdrawn'], ['DELETE', null, null]]);
+});
+
+// CAREERB-1: an older board read that answers late never redraws over a newer one. The board is read (held) while the application is
+// still Interested; moving it to Applied reads the board again; the held read is then released and the card stays in Applied.
+test('an older board read never overwrites a newer one', async ({ page }) => {
+  const headers = { 'X-Jarvis-Key': 'browser-test-only-key' };
+  const now = new Date();
+  const goal = await (await page.request.post('/api/goals', { headers, data: { requestId: randomUUID(), expectedRevision: null, title: 'Career ' + randomUUID().slice(0, 8),
+    brief: 'Find a backend role', workflow: 'career-plan', allowCloudProcessing: true,
+    nextReviewAt: new Date(now.getTime() + 86400000).toISOString(), deadline: new Date(now.getTime() + 30 * 86400000).toISOString(), status: 'Paused' } })).json();
+  const company = 'Order Co ' + randomUUID().slice(0, 8);
+  expect((await page.request.post('/api/career/applications', { headers, data: { requestId: randomUUID(), goalId: goal.id, company, role: 'Engineer', status: 'interested' } })).ok()).toBeTruthy();
+  let hold = false, held = false, release; const gate = new Promise(r => { release = r; });
+  await page.route(url => url.pathname === '/api/career/applications', async route => {
+    if (hold && route.request().method() === 'GET') { hold = false; const response = await route.fetch(); held = true; await gate; return route.fulfill({ response }); }
+    return route.continue();
+  });
+
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill(headers['X-Jarvis-Key']);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  const tab = page.getByRole('button', { name: 'Job applications', exact: true }); await tab.click();
+  const panel = page.locator('[data-panel=careers]');
+  const card = panel.locator('[data-application]').filter({ hasText: company });
+  await expect(panel.locator('[data-column="interested"] [data-application]').filter({ hasText: company })).toHaveCount(1);
+
+  hold = true; await tab.click();                                                          // an older read, held (shows Interested)
+  await expect.poll(() => held).toBe(true);
+  await card.getByRole('button', { name: 'Move to applied', exact: true }).click();        // a newer read (shows Applied)
+  await expect(panel.locator('[data-column="applied"] [data-application]').filter({ hasText: company })).toHaveCount(1);
+  release(); await page.waitForTimeout(500);
+  await expect(panel.locator('[data-column="applied"] [data-application]').filter({ hasText: company })).toHaveCount(1);
+  await expect(panel.locator('[data-column="interested"] [data-application]').filter({ hasText: company })).toHaveCount(0);
 });
