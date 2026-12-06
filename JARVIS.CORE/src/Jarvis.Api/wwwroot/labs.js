@@ -1,6 +1,34 @@
 // Engineering Lab calculators (ADR 0055 §5). The capacity page: sliders for the owner's assumptions, each with an exact number beside
 // it, and Core's full estimate with every formula written out. Core computes, validates and stores nothing; this panel only sends the
 // inputs and shows what Core returns, through textContent only. The newest request wins, so a slow older answer never replaces it.
+const ALGORITHMS = ['insertion-sort', 'merge-sort', 'quick-sort', 'binary-search', 'bfs', 'dfs'];
+const KINDS = { structural: 'Structural check', heuristic: 'Naming heuristic', 'from-declared-dependencies': 'From your declared dependencies' };
+const SAMPLE_MODEL = 'OrderLine: order_id pk, product_id pk, product_name, qty\nCustomer: phone1, phone2, name\ndep OrderLine: product_id -> product_name';
+
+// Parses the editor's lines into Core's DataModel. A line it can't read is refused with its number, before any request.
+export function parseModel(text) {
+  const entities = [], relationships = [], dependencies = [];
+  const names = list => list.split(',').map(x => x.trim()).filter(x => x !== '');
+  text.split('\n').forEach((raw, i) => {
+    const line = raw.trim(); const where = `Line ${i + 1}`;
+    if (line === '' || line.startsWith('#')) return;
+    let m;
+    if ((m = /^dep\s+([^:]+):(.+)->(.+)$/.exec(line))) {
+      dependencies.push({ entity: m[1].trim(), determinant: names(m[2]), dependent: names(m[3]) });
+    } else if ((m = /^rel\s+(\S+)\s+(one|many)-(one|many)\s+(\S+)(?:\s+via\s+(\S+))?$/.exec(line))) {
+      relationships.push({ from: m[1], to: m[4], fromCardinality: m[2], toCardinality: m[3], ...(m[5] ? { via: m[5] } : {}) });
+    } else if ((m = /^([^:\s]+)\s*:(.*)$/.exec(line))) {
+      const attributes = names(m[2]).map(part => {
+        const a = /^(\S+)(?:\s+(pk)|\s+fk\s+(\S+))?$/.exec(part);
+        if (!a) throw Error(`${where}: write each column as "name", "name pk" or "name fk Target".`);
+        return a[2] ? { name: a[1], key: 'primary' } : a[3] ? { name: a[1], key: 'foreign', references: a[3] } : { name: a[1] };
+      });
+      entities.push({ name: m[1], attributes });
+    } else throw Error(`${where}: start with "Entity:", "dep" or "rel".`);
+  });
+  return { entities, relationships, ...(dependencies.length ? { dependencies } : {}) };
+}
+
 const CAPACITY = [
   { key: 'peakRequestsPerSecond', label: 'Peak requests per second', min: 1, max: 100000, step: 1, value: 1200 },
   { key: 'meanPayloadBytes', label: 'Mean payload bytes', min: 1, max: 1000000, step: 1, value: 2000 },
@@ -34,6 +62,73 @@ export function initLabs({ api, node, button, notice }) {
   card.append(inputs, button('Estimate', () => estimate()), result);
   let generation = 0, sequence = 0, timer = null;
 
+  // The algorithm step player (ADR 0055 §5): Core traces its own fixed implementation of the chosen algorithm on the owner's input;
+  // the player steps through that trace (step, back, play, reset) with the running counts. Nothing the owner types is executed here.
+  const algo = node('div', '', 'card'); panel.append(algo);
+  algo.append(node('h2', 'Algorithms'), node('p', 'Trace a sort, a binary search or a graph walk, then step through it. Nothing is saved.'));
+  const algorithm = document.createElement('select'); algorithm.setAttribute('aria-label', 'Algorithm');
+  for (const name of ALGORITHMS) { const option = document.createElement('option'); option.value = name; option.textContent = name; algorithm.append(option); }
+  const text = label => { const input = document.createElement('input'); input.type = 'text'; input.setAttribute('aria-label', label); return input; };
+  const values = text('Values'), target = text('Target'), nodes = text('Nodes'), edges = text('Edges'), start = text('Start node');
+  restoreAlgorithmDefaults();
+  const player = node('div', '', 'stack'); player.dataset.algorithmPlayer = '';
+  const showFields = () => {
+    const graph = algorithm.value === 'bfs' || algorithm.value === 'dfs';
+    values.hidden = graph; target.hidden = algorithm.value !== 'binary-search'; nodes.hidden = edges.hidden = start.hidden = !graph;
+  };
+  algorithm.addEventListener('change', showFields); showFields();
+  algo.append(algorithm, values, target, nodes, edges, start, button('Trace', () => trace()), player);
+  let steps = [], position = 0, playing = null, traced = null;
+
+  function numbers(input, label) {
+    const parts = input.value.split(',').map(x => x.trim()).filter(x => x !== '');
+    if (!parts.every(x => /^-?\d+$/.test(x))) throw Error(`${label}: use whole numbers separated by commas.`);
+    return parts.map(Number);
+  }
+  function whole(input, label) { if (!/^-?\d+$/.test(input.value.trim())) throw Error(`${label}: use a whole number.`); return Number(input.value.trim()); }
+
+  async function trace() {
+    // E228-1: stopping redraws the player, so no Pause stays on screen while the new trace loads.
+    const token = generation; stop(true);
+    try {
+      const graph = algorithm.value === 'bfs' || algorithm.value === 'dfs';
+      const body = graph
+        ? { algorithm: algorithm.value, nodes: whole(nodes, 'Nodes'), start: whole(start, 'Start node'), edges: edges.value.split(',').map(x => x.trim()).filter(x => x !== '').map(pair => {
+            const m = /^(\d+)\s*-\s*(\d+)$/.exec(pair); if (!m) throw Error('Edges: write each as from-to, for example 0-1.'); return { from: Number(m[1]), to: Number(m[2]) }; }) }
+        : { algorithm: algorithm.value, values: numbers(values, 'Values'), ...(algorithm.value === 'binary-search' ? { target: whole(target, 'Target') } : {}) };
+      const view = await api('/lab/v1/labs/algorithm', body, 'POST');
+      if (token !== generation) return;
+      stop(); traced = view; steps = view.steps; position = 0; render();                        // a new trace always starts paused
+    } catch (error) { if (token === generation) { traced = null; steps = []; player.replaceChildren(); notice(error.message, true); } }
+  }
+
+  function render() {
+    if (!traced) { player.replaceChildren(); return; }
+    const step = steps[position];
+    const list = items => `[${items.join(', ')}]`;
+    const current = node('div', '', 'list-item'); current.dataset.step = String(position);
+    current.append(node('strong', `Step ${position + 1} of ${steps.length}: ${step.operation}`),
+      node('p', `Involved: ${list(step.involved)}`), node('p', `State: ${list(step.state)}`),
+      node('p', `Comparisons ${step.comparisons} · swaps ${step.swaps}`));
+    if (step.note) current.append(node('p', step.note));
+    const controls = node('div', '', 'actions');
+    const back = button('Back', () => { stop(); if (position > 0) { position--; render(); } });
+    const forward = button('Step', () => { stop(); if (position < steps.length - 1) { position++; render(); } });
+    // The action matches the label it was drawn with: Pause only ever stops, Play only ever starts.
+    const play = playing ? button('Pause', () => stop(true)) : button('Play', () => run());
+    const reset = button('Reset', () => { stop(); position = 0; render(); });
+    back.disabled = position === 0; forward.disabled = position === steps.length - 1;
+    controls.append(back, forward, play, reset);
+    player.replaceChildren(node('h3', `${traced.algorithm} on ${list(traced.input)}`), current, controls,
+      node('p', `Result ${list(traced.result)} · ${traced.comparisons} comparisons · ${traced.swaps} swaps · ${traced.version}`));
+  }
+  function run() {
+    if (playing || !traced) return;                                                        // never two timers
+    if (position >= steps.length - 1) position = 0;
+    playing = setInterval(() => { if (position < steps.length - 1) { position++; render(); } else stop(true); }, 600); render();
+  }
+  function stop(redraw = false) { if (playing) { clearInterval(playing); playing = null; if (redraw) render(); } }
+
   function schedule() { clearTimeout(timer); timer = setTimeout(() => estimate(), 250); }
 
   async function estimate() {
@@ -63,19 +158,53 @@ export function initLabs({ api, node, button, notice }) {
     }
   }
 
+  // The data-model editor (ADR 0055 §5): the owner writes the model in a few plain lines, Core checks it, and each finding is shown
+  // with what kind of check produced it. The page only parses the lines into Core's model; it never judges the model itself.
+  const model = node('div', '', 'card'); panel.append(model);
+  model.append(node('h2', 'Data model'), node('p', 'One line per entity, "Entity: column, column pk, column fk Target". Declare dependencies as ' +
+    '"dep Entity: a, b -> c" and relationships as "rel From one-many To" (add "via Link" for many-many). Nothing is saved.'));
+  const source = document.createElement('textarea'); source.setAttribute('aria-label', 'Model'); source.rows = 8; source.value = SAMPLE_MODEL;
+  const findings = node('div', '', 'stack'); findings.dataset.modelFindings = '';
+  model.append(source, button('Check model', () => check()), findings);
+
+  async function check() {
+    const token = generation;
+    try {
+      const body = parseModel(source.value);
+      const report = await api('/lab/v1/labs/data-model', body, 'POST');
+      if (token !== generation) return;
+      findings.replaceChildren(node('h3', report.findings.length ? `${report.findings.length} findings` : 'No findings'));
+      for (const finding of report.findings) {
+        const row = node('div', '', 'list-item'); row.dataset.finding = finding.rule;
+        row.append(node('strong', `${finding.entity}: ${finding.rule}`), node('p', finding.detail), node('p', KINDS[finding.kind] ?? finding.kind));
+        findings.append(row);
+      }
+      if (report.notice) findings.append(node('p', report.notice));
+      findings.append(node('p', `Checker ${report.version}`));
+    } catch (error) { if (token === generation) { findings.replaceChildren(); notice(error.message, true); } }
+  }
+
   const format = value => Number.isInteger(value) ? value.toLocaleString('en-GB') : value.toLocaleString('en-GB', { maximumFractionDigits: 2 });
 
   return {
     async load() {
       // After an erase the shell blanks every panel field (after clear() ran), so a fully blank form means "start again": the public
-      // defaults come back rather than seven missing values.
+      // defaults come back rather than missing values.
       if (CAPACITY.every(spec => fields[spec.key].value === '')) restoreDefaults();
+      if ([values, target, nodes, edges, start].every(field => field.value === '')) restoreAlgorithmDefaults();
+      if (source.value === '') source.value = SAMPLE_MODEL;                                   // the model text too
       await estimate();
     },
-    clear() { generation++; clearTimeout(timer); result.replaceChildren(); restoreDefaults(); },
+    clear() {
+      generation++; clearTimeout(timer); result.replaceChildren(); findings.replaceChildren(); stop(); traced = null; steps = []; position = 0; player.replaceChildren();
+      restoreDefaults(); restoreAlgorithmDefaults(); source.value = SAMPLE_MODEL;
+    },
   };
 
   function restoreDefaults() {
     for (const spec of CAPACITY) { fields[spec.key].value = String(spec.value); sliders[spec.key].value = String(spec.value); }
+  }
+  function restoreAlgorithmDefaults() {
+    values.value = '3, 1, 2'; target.value = '9'; nodes.value = '4'; edges.value = '0-1, 1-2, 2-3'; start.value = '0';
   }
 }
