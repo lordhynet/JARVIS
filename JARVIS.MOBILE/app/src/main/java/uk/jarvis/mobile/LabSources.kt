@@ -101,7 +101,9 @@ data class LabSourcesView(val shown: Boolean = false, val loading: Boolean = fal
     /** Notes the owner asked to see, by source key (ADR 0054). */
     val notes: Map<String, LabSourceNotesDto> = emptyMap(),
     /** The video note waiting for Core's answer, so a retry keeps its request id. */
-    val pendingNote: LabPendingVideoNote? = null)
+    val pendingNote: LabPendingVideoNote? = null,
+    /** How many video notes Core has stored this session; the form clears when it advances (LSNP-L1). */
+    val notesSaved: Int = 0)
 
 /** How the panel changes after a refused request. Pure, so the PIN prompt's behaviour is unit-tested. */
 internal object LabSourcesReducer {
@@ -124,7 +126,23 @@ internal object LabSourcesReducer {
         sources = view.sources.map { if (it.key == updated.key) updated else it },
         // The stored-pages list shown for this source predates the action (an exclusion purges it): drop it until asked for again.
         versions = view.versions - updated.key,
+        // LSNP-1: so do its notes (their excerpts and links were allowed under the old permission) and any note waiting to be sent.
+        notes = view.notes - updated.key, pendingNote = view.pendingNote?.takeIf { it.key != updated.key },
         notice = view.pending?.let { "${it.name}: ${it.action.label.lowercase()} done." })
+
+    /**
+     * LSNP-1: a refreshed source list. Stored pages and notes stay on screen only for a source that is unchanged (same revision, state
+     * and permission); anything else was read under rights that may no longer hold, so it is dropped until asked for again. A note
+     * waiting to be sent is dropped if its source is gone or excluded.
+     */
+    fun refreshed(view: LabSourcesView, list: List<LabSourceDto>): LabSourcesView {
+        val before = view.sources.associateBy { it.key }
+        val unchanged = list.filter { now -> before[now.key]?.let { it.revision == now.revision && it.state == now.state && it.permitted == now.permitted } == true }
+            .map { it.key }.toSet()
+        val live = list.filter { it.state != "Excluded" }.map { it.key }.toSet()
+        return view.copy(loading = false, sources = list, versions = view.versions.filterKeys { it in unchanged }, notes = view.notes.filterKeys { it in unchanged },
+            pendingNote = view.pendingNote?.takeIf { it.key in live })
+    }
 }
 
 // ADR 0054 slice 3: a source's notes on the phone. The phone reads them and adds video notes (address and time); it never edits or
@@ -206,8 +224,15 @@ internal object LabSourceNotesReducer {
         return view.pendingNote?.takeIf { it.signature == signature } ?: LabPendingVideoNote(key, signature, newId())
     }
 
-    /** Core stored the note: the source's notes are replaced with Core's list and the held request id is released. */
+    /** Core stored the note: the source's notes are replaced with Core's list, the held request id is released and the form is cleared. */
     fun added(view: LabSourcesView, source: LabSourceDto, page: LabSourceNotesDto, sent: LabPendingVideoNote): LabSourcesView =
         view.copy(busy = false, notes = view.notes + (source.key to page), pendingNote = view.pendingNote?.takeIf { it != sent },
-            notice = source.name + ": video note added.")
+            notesSaved = view.notesSaved + 1, notice = source.name + ": video note added.")
+
+    /** LSNP-2: Core refused this exact note and said why (bad input 400, gone 404, conflict or cap 409); a retry can't help. */
+    fun explainedByCore(status: Int): Boolean = status == 400 || status == 404 || status == 409
+
+    /** Core's explained refusal: its words are shown and the held request id is dropped, so a changed note gets a fresh one. */
+    fun refusedByCore(view: LabSourcesView, message: String?): LabSourcesView =
+        view.copy(busy = false, pendingNote = null, notice = message ?: "Core refused that note.")
 }

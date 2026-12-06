@@ -63,7 +63,7 @@ fun LabSourcesSection(view: LabSourcesView, load: () -> Unit, ask: (LabSourceDto
                         Text("Notes", color = JarvisColors.Text)
                     }
                 }
-                view.notes[source.key]?.let { page -> LabSourceNotesList(source, page, view.busy || view.loading, addVideoNote) }
+                view.notes[source.key]?.let { page -> LabSourceNotesList(source, page, view.busy || view.loading, view.notesSaved, addVideoNote) }
                 view.versions[source.key]?.let { stored ->
                     Text(LabSourcesPolicy.versionsHeading(stored), color = JarvisColors.Text, fontSize = 13.sp)
                     for (page in stored.newest) {
@@ -111,10 +111,11 @@ private fun LabSourcePinPrompt(pending: LabPendingAction, busy: Boolean, notice:
  * takes the note, the video's address and a time. Selecting page text to note stays in the browser.
  */
 @Composable
-private fun LabSourceNotesList(source: LabSourceDto, page: LabSourceNotesDto, busy: Boolean, addVideoNote: (LabSourceDto, String, String, String) -> Unit) {
-    var text by remember(source.key) { mutableStateOf("") }
+private fun LabSourceNotesList(source: LabSourceDto, page: LabSourceNotesDto, busy: Boolean, saved: Int, addVideoNote: (LabSourceDto, String, String, String) -> Unit) {
+    // LSNP-L1: once Core stores a note the text and time clear, so a second tap can't add it twice; the video address stays for the next note.
+    var text by remember(source.key, saved) { mutableStateOf("") }
     var url by remember(source.key) { mutableStateOf("") }
-    var time by remember(source.key) { mutableStateOf("") }
+    var time by remember(source.key, saved) { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(if (page.notes.isEmpty()) "No notes on this source yet." else "Notes (${page.notes.size}${if (page.next != null) "+" else ""})",
             color = JarvisColors.Text, fontSize = 13.sp)

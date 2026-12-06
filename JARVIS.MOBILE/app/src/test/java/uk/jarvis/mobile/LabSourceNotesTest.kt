@@ -76,3 +76,52 @@ class LabSourceNotesTest {
         assertEquals(listOf("Transcript unavailable.", "Question for later"), LabSourceNotesPolicy.details(video))
     }
 }
+
+/** LSNP-1, LSNP-2, LSNP-L1: notes never outlive the rights they were read under, Core's explained refusals end a retry, the form clears. */
+class LabSourceNotesStalenessTest {
+    private val sre = LabSourceDto(key = "sre-book", name = "SRE book", state = "Approved", permitted = "Link, Excerpt", revision = 3)
+    private val other = LabSourceDto(key = "other", name = "Other", state = "Approved", permitted = "Link", revision = 1)
+    private val page = LabSourceNotesDto("sre-book", listOf(LabSourceNoteDto(id = "n1", text = "SLOs", excerpt = "Error budgets", link = "https://example.com/p")))
+    private val otherPage = LabSourceNotesDto("other", listOf(LabSourceNoteDto(id = "n2", text = "Other note")))
+    private val held = LabPendingVideoNote("sre-book", "sig", "req-1")
+    private val shown = LabSourcesView(shown = true, sources = listOf(sre, other), notes = mapOf("sre-book" to page, "other" to otherPage),
+        versions = mapOf("sre-book" to LabSourceVersionsDto("sre-book"), "other" to LabSourceVersionsDto("other")), pendingNote = held)
+
+    @Test
+    fun anAppliedActionDropsThatSourcesNotesAndHeldNote() {
+        val after = LabSourcesReducer.applied(shown.copy(pending = LabPendingAction("sre-book", "SRE book", LabSourceAction.Exclude, 3)),
+            sre.copy(state = "Excluded", permitted = "", revision = 4))
+        assertEquals(setOf("other"), after.notes.keys); assertEquals(setOf("other"), after.versions.keys)
+        assertNull(after.pendingNote)
+    }
+
+    @Test
+    fun aRefreshKeepsNotesOnlyForUnchangedSources() {
+        val narrowed = LabSourcesReducer.refreshed(shown, listOf(sre.copy(permitted = "Link", revision = 4), other))
+        assertEquals(setOf("other"), narrowed.notes.keys); assertEquals(setOf("other"), narrowed.versions.keys)
+        assertEquals(held, narrowed.pendingNote)                                                   // still approved: the held note may still be sent
+        val same = LabSourcesReducer.refreshed(shown, listOf(sre, other))
+        assertEquals(setOf("sre-book", "other"), same.notes.keys)
+        val excluded = LabSourcesReducer.refreshed(shown, listOf(sre.copy(state = "Excluded", revision = 4), other))
+        assertNull(excluded.pendingNote); assertFalse(excluded.notes.containsKey("sre-book"))
+        val gone = LabSourcesReducer.refreshed(shown, listOf(other))
+        assertNull(gone.pendingNote); assertEquals(setOf("other"), gone.notes.keys)
+    }
+
+    @Test
+    fun coresExplainedRefusalsEndTheRetryButOutagesKeepIt() {
+        for (status in listOf(400, 404, 409)) assertTrue("$status", LabSourceNotesReducer.explainedByCore(status))
+        for (status in listOf(401, 403, 429, 500, 502, 503)) assertFalse("$status", LabSourceNotesReducer.explainedByCore(status))
+        val refused = LabSourceNotesReducer.refusedByCore(shown.copy(busy = true), "That note was deleted.")
+        assertEquals(Triple(false, null, "That note was deleted."), Triple(refused.busy, refused.pendingNote, refused.notice))
+        val outage = LabSourcesReducer.refused(shown.copy(busy = true), LabSourceFailure.Retry, null)    // a transient failure
+        assertEquals(held, outage.pendingNote); assertEquals(LabSourcesReducer.UNREACHABLE, outage.notice)
+    }
+
+    @Test
+    fun aStoredNoteAdvancesTheFormCounter() {
+        val after = LabSourceNotesReducer.added(shown, sre, page, held)
+        assertEquals(1, after.notesSaved)
+        assertEquals(2, LabSourceNotesReducer.added(after, sre, page, held).notesSaved)
+    }
+}

@@ -544,7 +544,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val list = client.labSources(locked())
-                if (sourcesCurrent(client, generation)) sourcesState.update { it.copy(loading = false, sources = list) }
+                if (sourcesCurrent(client, generation)) sourcesState.update { LabSourcesReducer.refreshed(it, list) }
             } catch (error: Exception) { sourceFailed(client, generation, error) }
         }
     }
@@ -598,9 +598,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 if (sourcesCurrent(client, generation)) sourcesState.update { LabSourceNotesReducer.added(it, source, page, pending) }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                if (error is CoreHttpException && error.status in setOf(400, 409) && !revoked(error)) {
+                if (error is CoreHttpException && LabSourceNotesReducer.explainedByCore(error.status) && !revoked(error)) {
                     // Core refused this exact note and explained why: a changed note gets a new request id.
-                    if (sourcesCurrent(client, generation)) sourcesState.update { it.copy(busy = false, notice = error.message, pendingNote = null) }
+                    if (sourcesCurrent(client, generation)) sourcesState.update { LabSourceNotesReducer.refusedByCore(it, error.message) }
                 } else sourceFailed(client, generation, error)
             }
         }
