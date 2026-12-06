@@ -18,6 +18,9 @@ public static class StoryEndpoints
         group.MapPut("/{id:guid}", (Guid id, UpdateStoryRequest request, ICommandHandler<UpdateStory, Story> handler, CancellationToken ct) =>
             handler.HandleAsync(new UpdateStory(id, request), ct));
         // ADR 0057 §1a: the story's CV claims, the owner's marks on them and needs-work practice cards. Owner only, like the Story Bank.
+        // ADR 0057 §1: the CV Attack session plan: up to five saved claims in order, each with its fixed ladder. Owner only; no model.
+        group.MapGet("/cv-attack", (int? limit, Jarvis.Orchestrator.Runtime.IRuntimeReader reader, CancellationToken ct) =>
+            reader.ReadAsync(s => Jarvis.Orchestrator.Coaching.CvAttackPlanner.Plan(s, limit ?? Jarvis.Orchestrator.Coaching.CvAttackPlanner.MaxClaims), ct));
         group.MapGet("/{id:guid}/claims", (Guid id, Jarvis.Orchestrator.Runtime.IRuntimeReader reader, CancellationToken ct) =>
             reader.ReadAsync(s => Jarvis.Orchestrator.Coaching.CvClaims.Views(s, id), ct));
         group.MapPost("/{id:guid}/claims/{hash}/status", (Guid id, string hash, MarkCvClaimRequest request, Jarvis.Orchestrator.Runtime.IRuntimeStore store,
