@@ -59,5 +59,12 @@ public sealed record InterviewLinkChoice(string Kind, Guid StoryId, string? Clai
 public sealed record ApproveInterviewDrillRequest(int ExpectedRecordRevision, int ExpectedQuestionVersion);
 /// <summary>The record after approval, and the private card made for that question version.</summary>
 public sealed record InterviewDrillResult(InterviewRecordView Interview, Guid CardId);
+/// <summary>
+/// ADR 0056 §5: one interview in the performance history: its live question count, how many have an answer, how many the owner marked
+/// weak or generic, its live drill cards, and how many of those were last reviewed Good or Easy ("n of m recalled", never a percentage).
+/// </summary>
+public sealed record InterviewHistoryItem(InterviewRecord Record, int Questions, int Answered, int Weak, int Drills, int Recalled);
+/// <summary>A page of the history, newest interview first; at most 50 per page.</summary>
+public sealed record InterviewHistoryPage(IReadOnlyList<InterviewHistoryItem> Items, int Page, int PageSize, int Total);
 /// <summary>A link as shown: current while the story is at the linked version (and still holds the claim), stale otherwise.</summary>
 public sealed record InterviewLinkView(InterviewLink Link, bool Current);
