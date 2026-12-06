@@ -25,3 +25,10 @@ public sealed record CvClaimCardRequest(Guid RequestId, int ExpectedStoryVersion
 // A saved claim as the owner sees it: its identity, its text, its current mark and its practice card, if any.
 // MarkRevision is the revision a client sends back as ExpectedMarkRevision to change the mark (0 when the claim has none).
 public sealed record CvClaimView(string Hash, string Text, string? Mark, DateTimeOffset? MarkedAt, Guid? CardId, int MarkRevision = 0);
+
+// ADR 0057 §1: a CV Attack session plan. Up to five saved claims, in order (unmarked first, then needs work, then defended, each least
+// recently marked first), each with its fixed ladder of challenges. Deterministic; answered through the existing "cv-defence" scenario.
+public sealed record CvAttackPlan(string Version, string Exercise, IReadOnlyList<CvAttackItem> Claims);
+public sealed record CvAttackItem(Guid StoryId, int StoryVersion, string StoryTitle, string ClaimHash, string Claim, string? Mark, int MarkRevision,
+    IReadOnlyList<CvAttackChallenge> Ladder);
+public sealed record CvAttackChallenge(string Rung, string Question);

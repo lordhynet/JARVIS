@@ -45,6 +45,14 @@ public sealed class JobApplicationNoticeTests
         using (var edit = await owner.PutAsJsonAsync($"{Apps}/{due.Id}", new UpdateJobApplicationRequest(1, "Secret Corp", "Engineer", NextFollowUp: today.AddDays(5)), LifeScenarioTests.Json))
             Assert.True(edit.IsSuccessStatusCode);
         Assert.Equal(1, await Live(store));
+        // JFUP-L1: re-dated back to the original (retired) date, it's raised again rather than staying suppressed.
+        using (var back = await owner.PutAsJsonAsync($"{Apps}/{due.Id}", new UpdateJobApplicationRequest(2, "Secret Corp", "Engineer", NextFollowUp: today.AddDays(-1)), LifeScenarioTests.Json))
+            Assert.True(back.IsSuccessStatusCode);
+        Assert.Equal(1, await service.RaiseDueNoticesAsync(default));
+        Assert.Equal(2, await Live(store));
+        using (var away = await owner.PutAsJsonAsync($"{Apps}/{due.Id}", new UpdateJobApplicationRequest(3, "Secret Corp", "Engineer", NextFollowUp: today.AddDays(5)), LifeScenarioTests.Json))
+            Assert.True(away.IsSuccessStatusCode);
+        Assert.Equal(1, await Live(store));
         // Closing an application retires its notice; so does deleting one.
         await LifeScenarioTests.Post<JobApplication>(owner, $"{Apps}/{dueToday.Id}/status", new MoveJobApplicationRequest(1, "withdrawn"));
         Assert.Equal(0, await Live(store));

@@ -27,8 +27,11 @@ public sealed class JobApplicationService(ICoreTransaction transaction, TimeProv
         Guard.Require(request.RequestId != Guid.Empty, 400, "A request id is required.");
         if (await w.ReadJobApplicationByRequestAsync(Owner, request.RequestId) is { } previous)
         {
-            Guard.Require(previous.GoalId == request.GoalId && previous.History[0].Status == request.Status, 409, "That request was used for a different application.");
-            return Live(previous);
+            // JAPP-1: the replay returns the application only while it still holds exactly what was asked; a request id reused for anything
+            // else, or replayed after the application was edited, is a 409.
+            var live = Live(previous);
+            Guard.Require(Matches(live, request), 409, "That request was used for a different application, or the application has changed since.");
+            return live;
         }
         RequireCareerGoal(w.Runtime, request.GoalId);
         Guard.Require(request.Status is Interested or Applied, 400, "A new application starts as interested or applied.");
@@ -42,6 +45,12 @@ public sealed class JobApplicationService(ICoreTransaction transaction, TimeProv
         await w.SaveJobApplicationAsync(created);
         return created;
     }, ct);
+
+    // The stored application still holds exactly what this create request asked for, after the same normalising as a create.
+    private static bool Matches(JobApplication a, CreateJobApplicationRequest r) =>
+        a.Revision == 1 && a.GoalId == r.GoalId && a.History[0].Status == r.Status && a.Company == (r.Company?.Trim() ?? "") && a.Role == (r.Role?.Trim() ?? "") &&
+        a.Link == Blank(r.Link) && a.NextFollowUp == r.NextFollowUp && a.Contact == Blank(r.Contact) && a.Notes == Blank(r.Notes) &&
+        (r.AppliedOn is null || a.AppliedOn == r.AppliedOn) && (Ids(r.InterviewRecordIds) ?? []).SequenceEqual(a.InterviewRecordIds ?? []);
 
     /// <summary>Edits the details (not the status) at the expected revision.</summary>
     public Task<JobApplication> UpdateAsync(Guid id, UpdateJobApplicationRequest request, CancellationToken ct) => transaction.ExecuteAsync(async w =>
@@ -76,8 +85,9 @@ public sealed class JobApplicationService(ICoreTransaction transaction, TimeProv
         Guard.Require(found is not null, 404, "There's no application with that id.");
         if (found!.DeletedAt is not null) return true;
         var current = Current(found, expectedRevision);
-        await w.SaveJobApplicationAsync(current with { DeletedAt = clock.GetUtcNow(), UpdatedAt = clock.GetUtcNow(), Revision = current.Revision + 1 });
-        RetireNotice(w.Runtime, current, clock.GetUtcNow());
+        var at = clock.GetUtcNow();                                                                              // JAPP-L1: one instant
+        await w.SaveJobApplicationAsync(current with { DeletedAt = at, UpdatedAt = at, Revision = current.Revision + 1 });
+        RetireNotice(w.Runtime, current, at);
         return true;
     }, ct);
 
@@ -109,7 +119,10 @@ public sealed class JobApplicationService(ICoreTransaction transaction, TimeProv
                      a.NextFollowUp is { } due && due <= today))
         {
             var id = NoticeId(application);
-            if (state.AgentOutbox.TryAdd(id, new AgentNotification(id, Guid.Empty, FollowUpTitle, now, now, now.AddDays(1), Category: NotificationCategories.Agent))) added++;
+            // JFUP-L1: a notice retired earlier (the application was re-dated away and back, say) is raised again rather than staying suppressed.
+            if (state.AgentOutbox.TryGetValue(id, out var existing) && existing.ExpiresAt > now) continue;
+            state.AgentOutbox[id] = new AgentNotification(id, Guid.Empty, FollowUpTitle, now, now, now.AddDays(1), Category: NotificationCategories.Agent);
+            added++;
         }
         return added;
     }, ct);

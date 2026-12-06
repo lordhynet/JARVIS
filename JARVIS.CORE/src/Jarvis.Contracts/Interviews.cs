@@ -20,3 +20,28 @@ public static class InterviewLimits
     public static readonly IReadOnlyList<string> Outcomes = ["unknown", "offer", "rejection"];
     public static readonly IReadOnlyList<string> WeakMarks = ["weak", "generic"];
 }
+
+// ADR 0056 slice 3: the owner's interview page. A create is idempotent by request id; a question's id is chosen by the caller, stable and
+// never reused; every write names the record revision it changes and moves it on. Answers typed here are text; voice-captured answers
+// arrive only through the private voice capture.
+public sealed record CreateInterviewRecordRequest(Guid RequestId, string Company, string Role, DateOnly Date, string Stage, string? Note = null,
+    string Outcome = "unknown");
+public sealed record UpdateInterviewRecordRequest(int ExpectedRevision, string Company, string Role, DateOnly Date, string Stage, string? Note = null,
+    string Outcome = "unknown");
+public sealed record SaveInterviewQuestionRequest(int ExpectedRecordRevision, string Text, string? AnswerText = null, int? Position = null);
+public sealed record InterviewRecordView(InterviewRecord Record, IReadOnlyList<InterviewQuestion> Questions);
+
+// ADR 0056 §3: the deterministic comparison for each question. Every part is labelled for what it is: text heuristics, a pre-mark the
+// owner confirms or clears, and suggestions by word overlap that never become links on their own. Nothing judges correctness.
+public sealed record InterviewComparisonView(Guid RecordId, int RecordRevision, IReadOnlyList<InterviewQuestionComparison> Questions);
+public sealed record InterviewQuestionComparison(Guid QuestionId, int Version, string AnswerSource, string? Weak,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] CoachingAnalysis? TextHeuristics,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] InterviewPreMark? PreMark,
+    IReadOnlyList<InterviewLinkSuggestion> Suggestions, string Label);
+/// <summary>An observation, not a judgement: the reasons the answer may be weak. The owner confirms or clears it.</summary>
+public sealed record InterviewPreMark(bool SuggestWeak, IReadOnlyList<string> Reasons, string Version);
+/// <summary>A suggested story or CV claim, by the words it shares with the question and answer. Shown only; never linked on its own.</summary>
+public sealed record InterviewLinkSuggestion(string Kind, Guid StoryId, int StoryVersion, string Title,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ClaimHash,
+    IReadOnlyList<string> SharedWords);
+public sealed record MarkInterviewQuestionRequest(int ExpectedRecordRevision, string? Weak);
