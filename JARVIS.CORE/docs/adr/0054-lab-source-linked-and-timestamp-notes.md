@@ -1,6 +1,6 @@
 # ADR 0054: Source-linked and timestamp notes
 
-Status: **proposed, revision 3** (Engineering Lab Phase 3, V12-10). R2 answers design review E54-1 (current display permission) and E54-2 (bounds); R3 makes links plain page URLs with no quoted text. Not built. Each implementation slice needs its own exact-source review.
+Status: **built** (6 December 2026 status update). The design was approved and merged in #190; the implementation was merged in reviewed slices: #207, #208, #216, #253. Not deployed. Design history: **proposed, revision 3** (Engineering Lab Phase 3, V12-10). R2 answers design review E54-1 (current display permission) and E54-2 (bounds); R3 makes links plain page URLs with no quoted text.
 
 ## Context
 - **The owner asked on 4 December 2026 to build every remaining area.**

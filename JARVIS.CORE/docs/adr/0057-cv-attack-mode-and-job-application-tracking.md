@@ -1,6 +1,6 @@
 # ADR 0057: CV Attack Mode and job application tracking
 
-Status: **proposed, revision 2** (master requirements §5.5 and the Career Agent row). Not built. Each implementation slice needs its own exact-source review. R2 answers design review E57-1: a stable claim identity, and retirement of everything copied from a claim when it changes or goes.
+Status: **built** (6 December 2026 status update). The design was approved and merged in #194; the implementation was merged in reviewed slices: #199, #215, #219, #231, #232, #235, #237–#241, #245. Not deployed. Design history: **proposed, revision 2** (master requirements §5.5 and the Career Agent row). R2 answers design review E57-1: a stable claim identity, and retirement of everything copied from a claim when it changes or goes.
 
 ## Context
 - **The owner asked on 4 December 2026 to build every remaining area,** including career and CV.

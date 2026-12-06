@@ -1,6 +1,6 @@
 # ADR 0052: Exam mode and assisted attempts
 
-Status: **proposed, revision 2** (Engineering Lab Phase 2, V12-04). Not built. Each implementation slice needs its own exact-source review. R2 answers design review E52-1 (withholding scope) and E52-2 (canonical mastery evidence).
+Status: **built** (6 December 2026 status update). The design was approved and merged in #188; the implementation was merged in reviewed slices: #201, #202, #206, #211, #223. Not deployed. Design history: **proposed, revision 2** (Engineering Lab Phase 2, V12-04). R2 answers design review E52-1 (withholding scope) and E52-2 (canonical mastery evidence).
 
 ## Context
 - **The owner asked on 4 December 2026 to build every remaining area** ("Build all no stopping till it finishes").
