@@ -107,6 +107,11 @@ class CoreApi(rawUrl: String, private val token: String, certificateSha256: Stri
             TypeToken.getParameterized(List::class.java, LabSourceDto::class.java).type)
     suspend fun labSourceVersions(keyguardLocked: Boolean, key: String): LabSourceVersionsDto =
         gson.fromJson(exchange(LabRoutes.sourceVersions(key), null, "GET", LabRoutes.lockReport(keyguardLocked)), LabSourceVersionsDto::class.java)
+    // ADR 0054: a source's notes (read) and a new video note (create). The phone never edits or deletes a note.
+    suspend fun labSourceNotes(keyguardLocked: Boolean, key: String): LabSourceNotesDto =
+        gson.fromJson(exchange(LabRoutes.sourceNotes(key), null, "GET", LabRoutes.lockReport(keyguardLocked)), LabSourceNotesDto::class.java)
+    suspend fun labAddVideoNote(keyguardLocked: Boolean, key: String, body: LabSourceVideoNoteBody): LabSourceNoteDto =
+        gson.fromJson(exchange(LabRoutes.sourceNotes(key), body, "POST", LabRoutes.lockReport(keyguardLocked)), LabSourceNoteDto::class.java)
     suspend fun labSourceChallenge(keyguardLocked: Boolean, key: String, body: LabSourceChallengeBody): LabSourceChallengeDto =
         gson.fromJson(exchange(LabRoutes.sourceChallenge(key), body, "POST", LabRoutes.lockReport(keyguardLocked)), LabSourceChallengeDto::class.java)
     suspend fun labSourceAction(keyguardLocked: Boolean, key: String, body: LabSourceActionBody): LabSourceDto =

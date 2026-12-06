@@ -97,7 +97,11 @@ data class LabPendingAction(val key: String, val name: String, val action: LabSo
 data class LabSourcesView(val shown: Boolean = false, val loading: Boolean = false, val sources: List<LabSourceDto> = emptyList(), val notice: String? = null,
     val pending: LabPendingAction? = null, val busy: Boolean = false, val promptNotice: String? = null,
     /** Stored pages the owner asked to see, by source key. */
-    val versions: Map<String, LabSourceVersionsDto> = emptyMap())
+    val versions: Map<String, LabSourceVersionsDto> = emptyMap(),
+    /** Notes the owner asked to see, by source key (ADR 0054). */
+    val notes: Map<String, LabSourceNotesDto> = emptyMap(),
+    /** The video note waiting for Core's answer, so a retry keeps its request id. */
+    val pendingNote: LabPendingVideoNote? = null)
 
 /** How the panel changes after a refused request. Pure, so the PIN prompt's behaviour is unit-tested. */
 internal object LabSourcesReducer {
@@ -121,4 +125,89 @@ internal object LabSourcesReducer {
         // The stored-pages list shown for this source predates the action (an exclusion purges it): drop it until asked for again.
         versions = view.versions - updated.key,
         notice = view.pending?.let { "${it.name}: ${it.action.label.lowercase()} done." })
+}
+
+// ADR 0054 slice 3: a source's notes on the phone. The phone reads them and adds video notes (address and time); it never edits or
+// deletes a note, and selecting page text stays in the browser. Core decides what is shown: the excerpt and link are present only
+// while the source's current permission allows them, and each withheld one comes with Core's own reason.
+
+/** Why Core withheld an excerpt or link, in Core's words. */
+data class LabSourceNoteWithheldDto(val reason: String = "", val message: String = "")
+
+/** One note as Core returns it to the phone. */
+data class LabSourceNoteDto(val id: String = "", val sourceKey: String = "", val text: String = "", val versionSequence: Int? = null, val start: Int? = null,
+    val length: Int? = null, val videoUrl: String? = null, val timestampSeconds: Int? = null, val questionForLater: Boolean = false, val revision: Int = 0,
+    val createdAt: String = "", val excerpt: String? = null, val truncated: Boolean = false, val link: String? = null,
+    val withheld: List<LabSourceNoteWithheldDto> = emptyList(), val videoNotice: String? = null)
+
+/** A page of one source's notes, in Core's order (document place, then time). */
+data class LabSourceNotesDto(val key: String = "", val notes: List<LabSourceNoteDto> = emptyList(), val next: String? = null)
+
+/** A new video note. The request id is kept until Core answers, so a retry after a lost answer finds the same note. */
+data class LabSourceVideoNoteBody(val requestId: String, val text: String, val videoUrl: String, val timestampSeconds: Int, val questionForLater: Boolean = false)
+
+/** The request id held for one exact video note until Core answers. */
+data class LabPendingVideoNote(val key: String, val signature: String, val requestId: String)
+
+internal object LabSourceNotesPolicy {
+    const val MAX_TEXT = 4_000
+    /** Longest video the time field accepts: 24 hours. Core still checks the bounds. */
+    const val MAX_SECONDS = 24 * 60 * 60
+
+    /** A time as seconds ("95"), minutes:seconds ("1:35") or hours:minutes:seconds ("1:01:35"); null when it isn't one. */
+    fun seconds(input: String): Int? {
+        val parts = input.trim().split(':')
+        if (parts.isEmpty() || parts.size > 3 || parts.any { it.isEmpty() || it.length > 6 || !it.all { c -> c in '0'..'9' } }) return null
+        val values = parts.map { it.toInt() }
+        if (values.drop(1).any { it >= 60 }) return null
+        val total = values.fold(0L) { sum, value -> sum * 60 + value }
+        return if (total in 0..MAX_SECONDS.toLong()) total.toInt() else null
+    }
+
+    /** What's wrong with a video note before anything is sent, or null when it can go to Core (which decides the rest). */
+    fun problem(text: String, url: String, time: String): String? = when {
+        text.isBlank() -> "Write the note first."
+        text.length > MAX_TEXT -> "Keep the note under $MAX_TEXT characters."
+        !url.trim().startsWith("https://", ignoreCase = true) -> "Use the video's https address."
+        seconds(time) == null -> "Give the time as seconds or minutes:seconds."
+        else -> null
+    }
+
+    /** The same note text, address and time keep the same request id; anything else is a new note. */
+    fun signature(key: String, text: String, url: String, seconds: Int): String = listOf(key, text.trim(), url.trim(), seconds.toString()).joinToString("\u0000")
+
+    /** "m:ss" or "h:mm:ss". */
+    fun clock(seconds: Int): String {
+        val h = seconds / 3600; val m = seconds % 3600 / 60; val s = seconds % 60
+        return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+    }
+
+    /** Where the note points: a video time or a place in a stored page. */
+    fun anchor(note: LabSourceNoteDto): String = when {
+        note.timestampSeconds != null -> "Video at ${clock(note.timestampSeconds)}"
+        note.versionSequence != null -> "Stored page ${note.versionSequence}" + (note.start?.let { ", place $it" } ?: "")
+        else -> "Note"
+    }
+
+    /** The lines shown under a note, after its own text: the excerpt (if Core allowed it), the withheld reasons and the video notice. */
+    fun details(note: LabSourceNoteDto): List<String> = buildList {
+        note.excerpt?.let { add("“$it${if (note.truncated) "…" else ""}”") }
+        for (withheld in note.withheld) add(withheld.message)
+        note.videoNotice?.let { add(it) }
+        if (note.questionForLater) add("Question for later")
+    }
+}
+
+/** How the sources panel changes around a video note. Pure, so request-id reuse is unit-tested. */
+internal object LabSourceNotesReducer {
+    /** The same note (source, text, address and time) keeps its held request id; any other note gets a fresh one. */
+    fun pendingFor(view: LabSourcesView, key: String, text: String, url: String, seconds: Int, newId: () -> String): LabPendingVideoNote {
+        val signature = LabSourceNotesPolicy.signature(key, text, url, seconds)
+        return view.pendingNote?.takeIf { it.signature == signature } ?: LabPendingVideoNote(key, signature, newId())
+    }
+
+    /** Core stored the note: the source's notes are replaced with Core's list and the held request id is released. */
+    fun added(view: LabSourcesView, source: LabSourceDto, page: LabSourceNotesDto, sent: LabPendingVideoNote): LabSourcesView =
+        view.copy(busy = false, notes = view.notes + (source.key to page), pendingNote = view.pendingNote?.takeIf { it != sent },
+            notice = source.name + ": video note added.")
 }
