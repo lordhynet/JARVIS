@@ -2070,6 +2070,9 @@ namespace Jarvis.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<Guid?>("InterviewQuestionId")
+                        .HasColumnType("uuid");
+
                     b.Property<bool>("Restricted")
                         .HasColumnType("boolean");
 

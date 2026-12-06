@@ -12,7 +12,9 @@ public sealed record SessionHandoff(Guid Id, string FromDeviceId, string ToDevic
     HandoffState State, DateTimeOffset RequestedAt, DateTimeOffset ExpiresAt,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? RequestHash = null);
 public sealed record ChatMessage(Guid RequestId, string Role, string Text, DateTimeOffset At, bool IsVoice = false, double? SpeechSeconds = null, bool Restricted = false,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SpeechTiming? Timing = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SpeechTiming? Timing = null,
+    // ADR 0056 §4a R3: the remembered-interview question this capture belongs to, so deleting the question finds it. Omitted when null.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? InterviewQuestionId = null);
 public sealed record ChatRequest(Guid RequestId, string Text);
 public sealed record CreateLearningRequest(LearningDomain Domain, string Prompt, string Answer,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? RequestId = null);

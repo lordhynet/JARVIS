@@ -47,10 +47,58 @@ public sealed class InterviewRecordPrivacy(ICoreTransaction transaction, TimePro
         Guard.Require(question is not null, 404, "There's no question with that id.");
         if (question!.DeletedAt is not null) return false;
         await w.SaveInterviewQuestionAsync(Redacted(question, at));
-        var cards = w.Runtime.Learning.Values.Where(c => c.InterviewQuestionId == questionId).Select(c => c.Id).ToHashSet();
-        if (cards.Count > 0) LearningCardRemoval.Remove(w.Runtime, cards, at);
+        var state = w.Runtime;
+        var cards = state.Learning.Values.Where(c => c.InterviewQuestionId == questionId).Select(c => c.Id).ToHashSet();
+        if (cards.Count > 0) LearningCardRemoval.Remove(state, cards, at);
+        await PurgeQuestionCopiesAsync(state, w.UpdateSessionAsync, recordId, questionId, at);
         return true;
     }, ct);
+
+    /// <summary>
+    /// ADR 0056 §4a R3: inside the record's private capture sessions, removes exactly the copies tagged with one question (its canonical
+    /// turns, coaching answers, session messages, tool invocations and provider results; the coaching receipts lose their fingerprints) and
+    /// clears the mixed derived objects (summary, checkpoints, handoff, pending projections), which are rebuilt only from what remains.
+    /// Other questions' copies and untagged turns are kept. The deleted question row (its id kept, never reused) is the fence that refuses a
+    /// later capture for it (<see cref="RequireCaptureTarget"/>).
+    /// </summary>
+    internal static async Task PurgeQuestionCopiesAsync(RuntimeState state, Func<Guid, Func<ConversationSession, ConversationSession>, Task<ConversationSession?>>? update,
+        Guid recordId, Guid questionId, DateTimeOffset at)
+    {
+        var sessions = state.VoiceCoachings.Values.Where(p => p.InterviewRecordId == recordId).Select(p => p.SessionId).ToHashSet();
+        if (sessions.Count == 0) return;
+        foreach (var turn in state.VoiceTurns.Values.Where(v => v.InterviewQuestionId == questionId && sessions.Contains(v.SessionId)).ToArray())
+        {
+            Workflows.AgentRuntime.InvalidateSource(state, "voice", turn.Id); state.VoiceTurns.Remove(turn.Id);
+        }
+        var attempts = state.CoachingAttempts.Values.Where(a => a.DeletedAt is null && a.InterviewQuestionId == questionId && sessions.Contains(a.SessionId)).ToArray();
+        foreach (var attempt in attempts) Coaching.CoachingService.Purge(state, attempt, at);
+        var purged = attempts.Select(a => a.Id).ToHashSet();
+        foreach (var (key, receipt) in state.CoachingOperations.Where(p => purged.Contains(p.Value.AttemptId)).ToArray())
+            state.CoachingOperations[key] = receipt with { Fingerprint = "" };
+        foreach (var tool in state.Tools.Values.Where(t => t.Invocation.InterviewQuestionId == questionId && sessions.Contains(t.Invocation.SessionId)).ToArray())
+            state.Tools.Remove(tool.Invocation.Id);
+        foreach (var result in state.ProviderResults.Values.Where(r => r.InterviewQuestionId == questionId && sessions.Contains(r.ScopeId)).ToArray())
+            state.ProviderResults.Remove(result.Id);
+        Guard.Require(update is not null, 503, "Private interview deletion requires the composite session transaction.");
+        foreach (var session in sessions)
+            await update!(session, s => s with
+            {
+                Messages = (s.Messages ?? []).Where(m => m.InterviewQuestionId != questionId).ToArray(),
+                Checkpoints = [], Handoff = null, PendingVoiceProjectionIds = [], VoiceSummary = null, UpdatedAt = at,
+            });
+    }
+
+    /// <summary>
+    /// The capture fence: a write tagged with a question is accepted only while its record is live and the question isn't deleted (a new
+    /// question id is fine; a deleted one is never reused).
+    /// </summary>
+    public static async Task RequireCaptureTarget(ICoreTransactionWrites w, Guid recordId, Guid questionId)
+    {
+        var record = await w.ReadInterviewRecordAsync(InterviewRecords.OwnerScope, recordId);
+        Guard.Require(record is { DeletedAt: null }, 409, "That interview was deleted.");
+        var question = (await w.ListInterviewQuestionsAsync(InterviewRecords.OwnerScope, recordId)).SingleOrDefault(q => q.Id == questionId);
+        Guard.Require(question is not { DeletedAt: not null }, 409, "That question was deleted.");
+    }
 
     private static InterviewQuestion Redacted(InterviewQuestion q, DateTimeOffset at) =>
         q with { Text = "", AnswerTurnId = null, AnswerText = null, StoryIds = null, Links = null, Weak = null, Drill = false, DeletedAt = at, UpdatedAt = at };
