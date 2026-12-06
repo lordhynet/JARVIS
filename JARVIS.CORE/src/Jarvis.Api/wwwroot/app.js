@@ -179,7 +179,17 @@ on('connect-form', 'submit', async () => {
   catch (error) { state.key = ''; throw error; }
   $('api-key').value = ''; $('login').hidden = true; $('workspace').hidden = false; $('connection').textContent = 'Connected'; notice('Connected. Your saved sessions are ready.');
   await liveVoice.refresh();
+  openLinkedQuestion();
 });
+// ADR 0060: a link from a worked explanation (?question=<id>) opens Technical practice with that question selected. It is used once
+// and removed from the address, and it only selects: nothing is started or saved.
+function openLinkedQuestion() {
+  const id = new URLSearchParams(location.search).get('question');
+  if (!id || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return;
+  history.replaceState(null, '', location.pathname);
+  extraModules.preselectQuestion(id.toLowerCase());
+  document.querySelector('[data-tab="training"]')?.click();
+}
 on('disconnect', 'click', () => { connectionGeneration++; learningLoadEpoch++; $('learning-overview')?.replaceChildren(); $('learning-list').replaceChildren(); stopAudio(); clearBrowserAccess(true); document.getElementById('verify-device')?.remove(); liveVoice.clear(); intelligence.clear(); extraModules.clear(); planning.clear(); travel.clear(); forgeToday.clear(); sources.clear(); recall.clear(); labs.clear(); careers.clear(); interviews.clear(); recordings.clear(); imports.clear(); notifications.clear(); privacy.clear(); state.key = ''; $('owner-key').value = ''; state.session = null; state.registered = false; $('workspace').hidden = true; $('login').hidden = false; $('connection').textContent = 'Disconnected'; $('notice').hidden = true; });
 function renderBrowserAccess() {
   if (!$('browser-access-status')) return;
