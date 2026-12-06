@@ -1,5 +1,8 @@
 package uk.jarvis.mobile
 
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+
 /**
  * LEP-H1: the local MP4 export, held by the view model so it survives the system "save as" screen (which stops this activity) and a
  * rotation. The phone records what to export, Android's document picker creates the target, and only then is the export started, once
@@ -35,4 +38,22 @@ internal object LabVideoExportPolicy {
 
     /** Leaving the app stops an export that is rendering; a request waiting on the "save as" screen is kept (the picker caused the stop). */
     fun cancelOnBackground(exporting: Boolean): Boolean = exporting
+
+    /**
+     * LEP-M3: wait for the gate, then run the export, or else discard the document the picker created. The discard is in a finally,
+     * so a cancelled wait (revocation, disconnect, a mode switch, a data wipe) still deletes the empty file and clears the pending state.
+     */
+    suspend fun settle(awaitGate: suspend () -> LabExportGate, discard: suspend () -> Boolean, run: suspend () -> Unit, publish: (LabVideoExportView) -> Unit) {
+        var started = false
+        try {
+            if (awaitGate() != LabExportGate.Start) return
+            started = true
+            run()
+        } finally {
+            if (!started) {
+                val removed = withContext(NonCancellable) { discard() }
+                publish(LabVideoExportView(message = if (removed) NOT_ALLOWED else REMOVE_INCOMPLETE))
+            }
+        }
+    }
 }

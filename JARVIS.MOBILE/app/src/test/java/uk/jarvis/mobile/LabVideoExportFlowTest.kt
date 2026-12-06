@@ -4,6 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import uk.jarvis.mobile.contracts.CoreLabProtocol
 
 /**
@@ -50,5 +54,30 @@ class LabVideoExportFlowTest {
         assertFalse(LabExplanationsView.authorityLoss(CoreHttpException(403, "x"), revoked = false))          // a 403 without Core's Lab reason
         assertFalse(LabExplanationsView.authorityLoss(CoreHttpException(500, "x"), revoked = false))
         assertFalse(LabExplanationsView.authorityLoss(java.io.IOException("offline"), revoked = false))
+    }
+    // LEP-M3: a cancelled wait still discards the document and clears the pending state.
+    @Test
+    fun aCancelledWaitStillDiscardsTheDocument() = runBlocking {
+        for (removed in listOf(true, false)) {
+            var discarded = 0; var ran = false; val published = mutableListOf<LabVideoExportView>()
+            val gate = CompletableDeferred<LabExportGate>()
+            val job = async(start = CoroutineStart.UNDISPATCHED) {
+                LabVideoExportPolicy.settle({ gate.await() }, { discarded++; removed }, { ran = true }, { published += it })
+            }
+            job.cancel(); runCatching { job.await() }
+            assertEquals(1, discarded); assertFalse(ran)
+            assertEquals(listOf(LabVideoExportView(message = if (removed) LabVideoExportPolicy.NOT_ALLOWED else LabVideoExportPolicy.REMOVE_INCOMPLETE)), published)
+            assertFalse(published.single().pending)
+        }
+    }
+
+    @Test
+    fun settleRunsOnlyOnStartAndDiscardsOtherwise() = runBlocking {
+        var discarded = 0; var ran = 0; val published = mutableListOf<LabVideoExportView>()
+        LabVideoExportPolicy.settle({ LabExportGate.Start }, { discarded++; true }, { ran++ }, { published += it })
+        assertEquals(1, ran); assertEquals(0, discarded); assertTrue(published.isEmpty())
+        LabVideoExportPolicy.settle({ LabExportGate.Discard }, { discarded++; true }, { ran++ }, { published += it })
+        LabVideoExportPolicy.settle({ LabExportGate.Wait }, { discarded++; true }, { ran++ }, { published += it })   // the wait timed out
+        assertEquals(1, ran); assertEquals(2, discarded); assertEquals(2, published.size)
     }
 }

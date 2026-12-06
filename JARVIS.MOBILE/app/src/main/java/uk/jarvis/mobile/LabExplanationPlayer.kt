@@ -37,7 +37,6 @@ private fun LabExplanationPlayer(lesson: LabExplanation, audioBusy: Boolean, vid
                                  startExport: (LabExplanation, Boolean, Boolean) -> Unit, cancelExport: () -> Unit) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val scope = rememberCoroutineScope()
     var index by remember { mutableIntStateOf(0) }
     var progress by remember { mutableFloatStateOf(0f) }
     var playing by remember { mutableStateOf(false) }

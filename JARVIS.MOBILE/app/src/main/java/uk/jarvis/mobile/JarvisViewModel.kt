@@ -48,7 +48,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     /** Switch the shown experience. Voice and audio ownership are untouched; Lab access is decided by Core, not by this switch. */
     fun setMode(mode: AppMode) {
         uiPrefs.edit().putString("mode", mode.name).apply()
-        videoJob?.cancel(); videoPending = null   // LEP-H1: a mode switch ends any export
+        endVideoExport()   // LEP-H1/M3: a mode switch ends any export
         mutable.update { it.copy(mode = mode, lab = null) }
         if (mode == AppMode.Lab) checkLab()
     }
@@ -86,7 +86,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     // LEP-H1: the local MP4 export lives here, not in the player, so the "save as" screen (which stops the activity) can't lose it.
     private val videoState = MutableStateFlow(LabVideoExportView())
     val labVideo = videoState.asStateFlow()
-    private var videoPending: LabPendingVideoExport? = null   // main thread only
+    @Volatile private var videoPending: LabPendingVideoExport? = null
     @Volatile private var videoJob: Job? = null               // cancelled from any thread on a Lab data wipe
 
     /** Under inkLock: the open editor, only while Lab access is granted under the same verified Core scope it was opened for. */
@@ -663,21 +663,29 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun onVideoDocument(uri: Uri?) {
         val pending = videoPending; videoPending = null
         if (uri == null) { videoState.value = LabVideoExportView(); return }
-        viewModelScope.launch {
-            withTimeoutOrNull(LabVideoExportPolicy.SETTLE_MILLIS) {
-                state.first { LabVideoExportPolicy.gate(pending != null, locked(), it.mode, it.lab) != LabExportGate.Wait }
-            }
-            val gate = LabVideoExportPolicy.gate(pending != null, locked(), state.value.mode, state.value.lab)
-            if (gate != LabExportGate.Start || pending == null) {
-                val removed = discardVideoDocument(uri)
-                videoState.value = LabVideoExportView(message = if (removed) LabVideoExportPolicy.NOT_ALLOWED else LabVideoExportPolicy.REMOVE_INCOMPLETE)
-                return@launch
-            }
-            videoJob = launch { runVideoExport(pending, uri) }
+        // LEP-M3: the wait is tracked in videoJob, and a cancelled wait still discards the document (see LabVideoExportPolicy.settle).
+        videoJob = viewModelScope.launch {
+            LabVideoExportPolicy.settle(
+                awaitGate = {
+                    withTimeoutOrNull(LabVideoExportPolicy.SETTLE_MILLIS) {
+                        state.first { LabVideoExportPolicy.gate(pending != null, locked(), it.mode, it.lab) != LabExportGate.Wait }
+                    }
+                    LabVideoExportPolicy.gate(pending != null, locked(), state.value.mode, state.value.lab)
+                },
+                discard = { discardVideoDocument(uri) },
+                run = { runVideoExport(checkNotNull(pending), uri) },
+                publish = { videoState.value = it })
         }
     }
 
     fun cancelVideoExport() { videoJob?.cancel() }
+
+    /** LEP-M3: ends any export. A running or waiting one is cancelled (its finally cleans up); a request on the picker is dropped. */
+    private fun endVideoExport() {
+        videoPending = null
+        val job = videoJob
+        if (job != null && job.isActive) job.cancel() else if (videoState.value.pending) videoState.value = LabVideoExportView()
+    }
 
     private suspend fun discardVideoDocument(uri: Uri): Boolean = withContext(NonCancellable + Dispatchers.IO) {
         runCatching { android.provider.DocumentsContract.deleteDocument(getApplication<Application>().contentResolver, uri) }.getOrDefault(false)
@@ -760,7 +768,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     /** Deletes the local notebook, its identity and key (known grant loss, revocation, Core erasure, disconnect). */
     private fun wipeInk(): Boolean = synchronized(inkLock) {
         closeInkLocked()
-        videoJob?.cancel()   // LEP-H1: revocation, grant loss or disconnect stops a rendering export (its finally deletes the partial file)
+        endVideoExport()   // LEP-H1/M3: revocation, grant loss or disconnect ends an export; its finally deletes the partial file
         labConfirmed = null
         publicLessons.clear()   // ADR 0058: the saved public examples go with the rest of this phone's Lab data
         InkStore.wipe(getApplication()).also { done ->

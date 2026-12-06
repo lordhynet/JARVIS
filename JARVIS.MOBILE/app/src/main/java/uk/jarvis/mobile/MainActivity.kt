@@ -40,7 +40,10 @@ class MainActivity : ComponentActivity() {
     // LEP-H1: the Lab video "save as" launcher belongs to the activity, so it survives the Lab panel being closed while the picker is open.
     private val saveVideo = registerForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri -> model.onVideoDocument(uri) }
     private fun requestVideoExport(lesson: LabExplanation, narrated: Boolean, reducedMotion: Boolean) {
-        if (model.requestVideoExport(lesson, narrated, reducedMotion)) saveVideo.launch(LabPendingVideoExport(lesson, narrated, reducedMotion).fileName)
+        if (!model.requestVideoExport(lesson, narrated, reducedMotion)) return
+        // LEP-M3: no document picker on this profile must not leave the export stuck as pending.
+        try { saveVideo.launch(LabPendingVideoExport(lesson, narrated, reducedMotion).fileName) }
+        catch (error: android.content.ActivityNotFoundException) { model.onVideoDocument(null) }
     }
     private var permissionPurposeWake = false
     private var startEveryday = false
