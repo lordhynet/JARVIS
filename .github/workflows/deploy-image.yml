@@ -10,7 +10,7 @@ on:
     branches: [development]
   # A change to how the image is built is proven on its own pull request.
   pull_request:
-    paths: ['.github/workflows/deploy-image.yml', 'JARVIS.CORE/Dockerfile', 'JARVIS.CORE/.dockerignore']
+    paths: ['.github/workflows/deploy-image.yml', '.github/scripts/check-image-settings.js', 'JARVIS.CORE/Dockerfile', 'JARVIS.CORE/.dockerignore']
   workflow_dispatch:
 
 permissions:
@@ -38,8 +38,15 @@ jobs:
         shell: bash
         run: |
           docker image inspect "jarvis-api:$TAG" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' | grep -qx "$GITHUB_SHA"
-          # The app is present, and no settings file in the image carries a non-empty key, token, password or private key.
-          docker run --rm --entrypoint sh "jarvis-api:$TAG" -c 'test -f /app/Jarvis.Api.dll && ! grep -rEq "\"(ApiKey|Token|AppKey|Password|OwnerKey|PrivateKey|AccessToken)\": *\"[^\"]+\"" /app --include="appsettings*.json"'
+          # Copy the image's /app out and check its settings as JSON (not line by line), so a secret split over several lines is
+          # still found. The check fails on any secret, on a missing appsettings.json and on a file it can't parse, so the public
+          # artifact is never uploaded with a secret or after a broken scan.
+          set -euo pipefail
+          cid="$(docker create "jarvis-api:$TAG")"
+          trap 'docker rm -f "$cid" >/dev/null' EXIT
+          mkdir -p scan && docker cp "$cid:/app/." scan/
+          test -f scan/Jarvis.Api.dll
+          node .github/scripts/check-image-settings.js scan
       - name: Save the image with its hash
         shell: bash
         run: |
@@ -51,6 +58,6 @@ jobs:
         with:
           name: jarvis-api-${{ env.TAG }}
           path: out/
-          retention-days: 14
+          retention-days: 7
           compression-level: 0
           if-no-files-found: error
