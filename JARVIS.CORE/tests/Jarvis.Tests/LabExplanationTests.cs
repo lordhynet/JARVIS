@@ -14,7 +14,7 @@ public sealed class LabExplanationTests
     public void Authored_examples_are_bounded_versioned_and_have_an_explicit_bridge_and_limit()
     {
         var lessons = LabExplanationCatalog.Build();
-        Assert.Equal(3, lessons.Count);
+        Assert.Equal(6, lessons.Count);
         Assert.Equal(lessons.Count, lessons.Select(x => x.Id).Distinct().Count());
         foreach (var lesson in lessons)
         {
@@ -47,6 +47,15 @@ public sealed class LabExplanationTests
         Assert.Equal("Customer", LabExplanationCatalog.Build()[0].Scenes[0].Nodes[0]);
     }
 
+    // The phone keeps at most 12 lessons and 64 KiB as its saved public copy; keep the catalogue well inside both.
+    [Fact]
+    public void The_catalogue_fits_the_phones_saved_copy_with_room_to_spare()
+    {
+        var lessons = LabExplanationCatalog.Build();
+        Assert.InRange(lessons.Count, 1, 12);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(lessons, LifeScenarioTests.Json)) <= 32_768);
+    }
+
     [Fact]
     public async Task Explanation_route_keeps_current_Lab_device_grant_and_lock_boundaries()
     {
@@ -55,7 +64,7 @@ public sealed class LabExplanationTests
         using var anonymous = host.CreateClient();
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(LabProtocol.ExplanationsRoute)).StatusCode);
         var ownerLessons = await owner.GetFromJsonAsync<LabExplanation[]>(LabProtocol.ExplanationsRoute, LifeScenarioTests.Json);
-        Assert.Equal(3, ownerLessons!.Length);
+        Assert.Equal(6, ownerLessons!.Length);
         var devices = host.Services.GetRequiredService<DeviceService>();
         const string deviceId = "explanations-phone";
         await devices.RegisterAsync(new(deviceId, "Explanation fixture", DeviceKind.AndroidCompanion, new(true, true, false, false, [])));

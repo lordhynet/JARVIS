@@ -59,6 +59,53 @@ public static class LabExplanationCatalog
                 "On a cache miss, read from the origin. A suitable result can be saved in the cache for later.", ["Client", "Cache", "Origin"], 2, 1, 9, false),
             new("Copies can become stale", "Expiry and invalidation rules limit stale data. Authorisation and scope must still be checked; private values must not cross users.",
                 "Copies can become stale. Set expiry and invalidation rules, and never share a private user's cached value with another user.", ["Changed origin", "Invalidate / expire", "Fresh read"], 0, 1, 10, false)
+        ])),
+        WithLimits(new("database-index", 1, "How a database index speeds up a lookup", "storage.index",
+            "A book index lists each word once. A database index can be on several columns, must be kept up to date on every write, and only helps queries that can use it.",
+        [
+            new("Start with a book", "To find a topic in a long book, you can read every page, or look it up in the index at the back.",
+                "Imagine finding one topic in a thick book. You could read every page, or check the index at the back.", ["Reader", "Index", "Page"], 0, 1, 8, true),
+            new("The index points to the page", "The index is sorted, so you find the word quickly, then go straight to the page it names.",
+                "Because the index is sorted, you find the word fast and it tells you which page to open.", ["Reader", "Index", "Page"], 1, 2, 8, true,
+                "What happens to the index when a new chapter is added?"),
+            new("Now use the technical names", "Without an index, a query may scan every row. With one, the database searches a sorted structure, often a B-tree, then reads the matching rows.",
+                "In a database, a query without a usable index may scan every row. An index is a sorted structure, often a B-tree, that leads straight to the matching rows.", ["Query", "Index (B-tree)", "Table rows"], 0, 1, 10, false),
+            new("Writes pay for it", "Every insert, update or delete must also update each index on the table. More indexes mean slower writes and more storage.",
+                "The index is not free. Each write must update every index on the table, so indexes slow writes and take space.", ["Write", "Index (B-tree)", "Table rows"], 0, 1, 9, false,
+                "Would you index a column that is written far more often than it is read?"),
+            new("Check the plan", "Add an index for a measured slow query, then confirm with the query plan that the database actually uses it.",
+                "Index for a query you have measured, and check the query plan to confirm the database uses the index.", ["Slow query", "Query plan", "Index used?"], 0, 1, 9, false)
+        ])),
+        WithLimits(new("rate-limiter", 1, "How a rate limiter protects a service", "traffic.rate-limit",
+            "Tokens in a bucket explain one common method. Real limiters also choose what to count, share counts across servers, and decide what happens when that shared store fails.",
+        [
+            new("Start with a ticket bucket", "A ride hands out tickets from a bucket. A helper adds one ticket every few seconds, up to the bucket's size.",
+                "Imagine a fairground ride. Each rider needs a ticket from a bucket, and a helper adds a ticket every few seconds.", ["Rider", "Ticket bucket", "Ride"], 0, 1, 8, true),
+            new("Bursts, then a steady pace", "A full bucket lets a small group ride at once. After that, riders go only as fast as tickets are added.",
+                "A full bucket lets a short burst through. Then riders can only go as fast as new tickets arrive.", ["Rider", "Ticket bucket", "Ride"], 1, 2, 8, true,
+                "What should a rider be told when the bucket is empty?"),
+            new("Now use the technical names", "A token bucket per caller, key or address allows short bursts up to a capacity and refills at a steady rate.",
+                "In software this is a token bucket. Each caller has a bucket that allows a short burst, then refills at a steady rate.", ["Request", "Token bucket", "Service"], 0, 1, 9, false),
+            new("Over the limit", "A request with no token gets 429 Too Many Requests, ideally with a Retry-After header saying when to try again.",
+                "When there is no token, the service answers 429 Too Many Requests, ideally with a Retry-After time.", ["Request", "Token bucket", "429 + Retry-After"], 1, 2, 9, false),
+            new("Many servers, one limit", "With several servers, counts live in a shared store with atomic updates, or each server keeps an approximate limit.",
+                "With several servers, keep the counts in a shared store with atomic updates, or accept approximate limits on each server.", ["Server A", "Shared counts", "Server B"], 0, 1, 10, false,
+                "Should requests pass or fail if the shared store is down?")
+        ])),
+        WithLimits(new("circuit-breaker", 1, "How a circuit breaker stops a failure spreading", "resilience.circuit-breaker",
+            "A household fuse must be reset by hand. A software circuit breaker resets itself after a wait, uses thresholds you must tune, and doesn't fix the failing service.",
+        [
+            new("Start with a fuse", "When too much current flows, a fuse trips and cuts the circuit, so one fault doesn't damage the whole house.",
+                "Imagine a fuse box. When a fault draws too much current, the fuse trips and cuts that circuit to protect the rest.", ["Appliance", "Fuse", "House wiring"], 0, 1, 8, true),
+            new("Tripped means stop trying", "While the fuse is tripped, nothing on that circuit gets power until someone checks it and resets it.",
+                "Once tripped, the circuit stays off until it is checked and reset.", ["Appliance", "Fuse", "House wiring"], 1, 2, 7, true),
+            new("Now use the technical names", "A circuit breaker wraps calls to a dependency. After too many failures or timeouts in a window, it opens and fails calls at once.",
+                "In software, a circuit breaker wraps calls to another service. After too many failures it opens, and calls fail straight away instead of waiting.", ["Caller", "Circuit breaker", "Dependency"], 0, 1, 9, false,
+                "Why is failing fast better than waiting for every call to time out?"),
+            new("Half-open, then closed", "After a wait, the breaker lets a few trial calls through. If they succeed it closes again; if not, it opens again.",
+                "After a pause, the breaker goes half-open and lets a few trial calls through. Success closes it; failure opens it again.", ["Open", "Half-open", "Closed"], 0, 1, 9, false),
+            new("Retries make it worse", "Retrying every failed call multiplies load on a struggling service. Limit retries, add backoff with jitter, and let the breaker stop the flood.",
+                "Unlimited retries pile more load on a struggling service. Limit them, back off with random jitter, and let the breaker stop the flood.", ["Retries", "Circuit breaker", "Struggling service"], 0, 1, 10, false)
         ]))
     ];
 
@@ -75,6 +122,17 @@ public static class LabExplanationCatalog
             ],
             [("web-request", 2)] = [(Guid.Parse("735a3100-44bf-4f9b-8db5-000000000065"), 1)],   // From address bar to page
             [("cache", 2)] = [(Guid.Parse("735a3100-44bf-4f9b-8db5-000000000030"), 1)],   // A cache that doesn't lie
+            [("database-index", 1)] =
+            [
+                (Guid.Parse("735a3100-44bf-4f9b-8db5-000000000006"), 1),   // Index with evidence
+                (Guid.Parse("735a3100-44bf-4f9b-8db5-000000000021"), 1),   // Pagination that stays fast
+            ],
+            [("rate-limiter", 1)] = [(Guid.Parse("735a3100-44bf-4f9b-8db5-000000000029"), 1)],   // A rate limiter
+            [("circuit-breaker", 1)] =
+            [
+                (Guid.Parse("735a3100-44bf-4f9b-8db5-000000000051"), 1),   // A circuit breaker
+                (Guid.Parse("735a3100-44bf-4f9b-8db5-000000000019"), 1),   // Retries that make it worse
+            ],
         };
 
     // The qualification is part of the scene sequence, so it cannot disappear in an exported video or narration.
