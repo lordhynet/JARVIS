@@ -244,3 +244,121 @@ public sealed class AnthropicMessagesAdapter(IHttpClientFactory clients, IRuntim
                 502, "Unexpected cache duration requires reconciliation.");
     }
 }
+
+/// <summary>
+/// ADR 0066: Gemini text reasoning through generateContent. Conversation and JSON reasoning only: no images, grounded search,
+/// fallbacks, prompt caching or tools. Routed only when the owner configures a profile with provider "gemini"; the key travels
+/// in the x-goog-api-key header, never the URL. Usage is settled before the outcome is judged; only a STOP answer is stored.
+/// </summary>
+public sealed class GeminiGenerateContentAdapter(IHttpClientFactory clients, IRuntimeStore store, UsageBudget budget, TimeProvider clock) : ITextReasoningAdapter
+{
+    public const string Endpoint = "https://generativelanguage.googleapis.com/v1beta/models/";
+    public const int MaximumResponseBytes = 500000, MaximumTextCharacters = 20000;
+    public string Provider => ProviderIds.Gemini;
+    public IReadOnlySet<TextCapability> Capabilities { get; } = new[] { TextCapability.Conversation, TextCapability.JsonReasoning }.ToFrozenSet();
+
+    public static bool ValidModel(string? model) => model is not null && !model.Contains("..", StringComparison.Ordinal) &&
+        System.Text.RegularExpressions.Regex.IsMatch(model, "^[a-z0-9][a-z0-9.-]{0,63}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    public static Dictionary<string, object> Payload(TextReasoningTask task, ReviewedTextRates rates)
+    {
+        var generation = new Dictionary<string, object> { ["maxOutputTokens"] = rates.Route.OutputLimit };
+        if (task.Capability == TextCapability.JsonReasoning) generation["responseMimeType"] = "application/json";
+        return new() {
+            ["systemInstruction"] = new { parts = new[] { new { text = task.Instructions } } },
+            ["contents"] = task.Messages.Select(m => new {
+                role = m.Role switch { "user" => "user", "assistant" => "model", _ => throw new DomainException(400, "Unsupported message role for this provider.") },
+                parts = new[] { new { text = m.Text } } }).ToArray(),
+            ["generationConfig"] = generation
+        };
+    }
+
+    public async Task<AdapterTextResult> ExecuteAsync(TextReasoningTask task, ReviewedTextRates rates, CancellationToken ct)
+    {
+        Guard.Require(rates.Route.Provider == Provider && Capabilities.Contains(task.Capability), 403, "Selected adapter cannot supply that capability.");
+        Guard.Require(task.Images is not { Count: > 0 }, 403, "This route doesn't take images.");
+        Guard.Require(rates.Fallbacks.Count == 0 && !rates.PromptCachingEnabled, 503, "This provider route takes no fallbacks or prompt caching.");
+        Guard.Require(ValidModel(rates.Route.Model), 503, "Invalid provider model identifier.");
+        var json = JsonSerializer.Serialize(Payload(task, rates));
+        var fingerprint = PrivacyData.Hash(Provider + task.Profile + json);
+        var previous = await store.ReadAsync(s => s.ProviderResults.GetValueOrDefault(task.OperationId), ct);
+        if (previous is not null) {
+            Guard.Require(previous.ScopeId == task.ScopeId && previous.Fingerprint == fingerprint, 409, "Provider request ID was reused for different input.");
+            return new(Answer(JsonSerializer.Deserialize<JsonElement>(previous.Json)), [], rates.Route);
+        }
+        var bound = rates.MaximumCost(Encoding.UTF8.GetByteCount(json) + 8192);
+        var reservation = await ManagedAi.RequireReservedAsync(store, task.OperationId, task.ScopeId, rates, bound, ct);
+        ct.ThrowIfCancellationRequested();
+        using var request = new HttpRequestMessage(HttpMethod.Post, Endpoint + rates.Route.Model + ":generateContent");
+        request.Headers.Add("x-goog-api-key", rates.ApiKey);
+        request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+        using var response = await Jarvis.Api.Operations.CoreObservability.SendAsync(clients.CreateClient("providers"), request, Provider, ct);
+        ProviderRetryAfter.RequireSuccess(response, clock.GetUtcNow());
+        var raw = await response.Content.ReadAsStringAsync(ct);
+        JsonElement result; ProviderModelUsage usage;
+        try {
+            Guard.Require(Encoding.UTF8.GetByteCount(raw) <= MaximumResponseBytes, 502, "Provider response exceeded its storage bound.");
+            result = JsonSerializer.Deserialize<JsonElement>(raw);
+            usage = PriceUsage(result, rates.Route);
+        } catch (Exception error) when (error is DomainException or JsonException or InvalidOperationException or KeyNotFoundException or FormatException or OverflowException) {
+            await store.UpdateAsync(s => { var charge = s.UsageReservations[reservation.Id]; s.UsageReservations[reservation.Id] = charge with { ReconciliationRequired = true }; return true; }, ct);
+            throw new DomainException(502, "Provider returned unreviewed model or usage data; billing reconciliation is required.");
+        }
+        await store.UpdateAsync(s => {
+            if (s.ProviderAttempts.TryGetValue(task.OperationId, out var attempt))
+                s.ProviderAttempts[task.OperationId] = attempt with { ServedRoute = rates.Route, ModelUsage = [usage] };
+            return true;
+        }, ct);
+        // Usage is settled first, so a refused or truncated call is still charged at its actual cost.
+        var settled = await budget.SettleAsync(reservation.Id, usage.CostUsd, usage.InputTokens, usage.OutputTokens, ct);
+        Guard.Require(!settled.ReconciliationRequired, 502, "Provider exceeded its reservation; reconcile before further paid work.");
+        var text = Answer(result);   // throws 502 for anything but a STOP answer, before anything is stored
+        if (task.DoNotCacheResult) await store.ReadAsync(s => { ManagedAi.RequireSourceCurrent(s, task.ScopeId); return true; }, ct);
+        else await store.UpdateAsync(s => {
+            ManagedAi.RequireSourceCurrent(s, task.ScopeId);
+            s.ProviderResults[task.OperationId] = new(task.OperationId, task.ScopeId, fingerprint, raw, clock.GetUtcNow()); return true;
+        }, ct);
+        return new(text, [], rates.Route);
+    }
+
+    /// <summary>Only a STOP candidate with answer text is a result; thought parts are never returned.</summary>
+    public static string Answer(JsonElement result)
+    {
+        if (result.TryGetProperty("promptFeedback", out var feedback) && feedback.ValueKind == JsonValueKind.Object &&
+            feedback.TryGetProperty("blockReason", out var block) && block.ValueKind != JsonValueKind.Null)
+            throw new DomainException(502, "Provider refused the request. The response is incomplete.");
+        Guard.Require(result.TryGetProperty("candidates", out var candidates) && candidates.ValueKind == JsonValueKind.Array &&
+            candidates.GetArrayLength() > 0, 502, "Provider response was incomplete.");
+        var candidate = candidates[0];
+        var finish = candidate.TryGetProperty("finishReason", out var reason) ? reason.GetString() : null;
+        Guard.Require(finish != "MAX_TOKENS", 502, "Provider exhausted the output cap, including thinking tokens. The response is incomplete.");
+        Guard.Require(finish is not ("SAFETY" or "RECITATION" or "BLOCKLIST" or "PROHIBITED_CONTENT" or "SPII"), 502, "Provider refused the request. The response is incomplete.");
+        Guard.Require(finish == "STOP", 502, "Provider response was incomplete.");
+        var parts = candidate.TryGetProperty("content", out var content) && content.TryGetProperty("parts", out var list) && list.ValueKind == JsonValueKind.Array
+            ? list.EnumerateArray().ToArray() : [];
+        var text = string.Concat(parts.Where(p => !(p.TryGetProperty("thought", out var thought) && thought.ValueKind == JsonValueKind.True) &&
+            p.TryGetProperty("text", out _)).Select(p => p.GetProperty("text").GetString()));
+        return Guard.Text(text, "Provider text", MaximumTextCharacters);
+    }
+
+    /// <summary>
+    /// All prompt tokens at the input rate (implicit cache hits included, a conservative upper bound); answer plus thinking tokens at
+    /// the output rate. Tool-use tokens are invalid (no tools). A served model other than the reviewed one needs reconciliation.
+    /// </summary>
+    public static ProviderModelUsage PriceUsage(JsonElement result, ModelRoute route)
+    {
+        if (result.TryGetProperty("modelVersion", out var version) && version.ValueKind == JsonValueKind.String)
+            Guard.Require(version.GetString() == route.Model, 502, "The served model has no reviewed rate card.");
+        var usage = result.GetProperty("usageMetadata");
+        int Count(string name, bool required) {
+            if (!usage.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null) {
+                Guard.Require(!required, 502, "Invalid provider token usage."); return 0; }
+            Guard.Require(value.TryGetInt32(out var count) && count >= 0, 502, "Invalid provider token usage.");
+            return count;
+        }
+        var input = Count("promptTokenCount", true);
+        var output = checked(Count("candidatesTokenCount", false) + Count("thoughtsTokenCount", false));
+        Guard.Require(Count("toolUsePromptTokenCount", false) == 0, 502, "Tool-use usage on a route without tools.");
+        return new(route, input, output, 0, 0, (input * route.InputUsdPerMillion + output * route.OutputUsdPerMillion) / 1_000_000m);
+    }
+}
