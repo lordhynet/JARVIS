@@ -1,74 +1,95 @@
 # ADR 0065: saved Forge day plans (F6), the PF-08 caller
 
-Status: **proposed** (7 December 2026). Forge stage F6 (`docs/forge/F0_INVENTORY.md`: "a deterministic capacity planner and
-replanning rules"; "evening and weekly reviews, and scores that show coverage"). Not built. Each implementation slice needs its own
-exact-source review.
+Status: **proposed, revision 3** (7 December 2026). Forge stage F6 (`docs/forge/F0_INVENTORY.md`: "a deterministic capacity
+planner and replanning rules"; "evening and weekly reviews, and scores that show coverage"). R3 answers design reviews ADR65-M1 to
+M4 and L1. **Not buildable yet:** see Prerequisites. Each implementation slice needs its own exact-source review.
 
 ## Context
 
 `ForgeDayAllocator.Plan` (PF-08) is a pure, tested function that fits candidates into the owner's real free windows, and
-`ForgePlanCandidates.Build` turns due cards and tagged goals into candidates. But **nothing calls the allocator**: Forge Today
-(`ForgeBriefing.ProjectToday`) builds candidates and shows a top three, without capacity, windows or a saved plan. PF-08's own
-notes list the missing caller: resolve fresh owner capacity and current quiet hours, fence programme revision and privacy epoch,
-apply a daily replan limit, and persist or brief the plan. Plan types (`ForgeDayPlan`, `ForgePlannedItem`, `ForgeDeferredItem`)
-refuse JSON because their windows derive from private capacity.
+`ForgePlanCandidates.Build` turns due cards and tagged goals into candidates. Nothing calls the allocator: Forge Today
+(`ForgeBriefing.ProjectToday`) builds candidates and shows a top three, without capacity or a saved plan. Plan types refuse JSON
+because their windows, minutes and reasons derive from private capacity (`ForgeDayAllocator.cs`).
 
-## Decision (proposed)
+## Prerequisites (verified in development; this ADR does not ship until they hold)
 
-1. **Plans are prepared automatically each day** (owner decision, 7 December 2026: "Plan already"): once at the start of the
-   programme's local day, by the existing background worker, and again whenever the owner asks ("plan my day" in the browser's
-   Forge panel, or by voice). The automatic plan runs only when the protected capacity is readable by Core at that time without
-   the owner present; if it isn't (locked, unknown or unreadable), no plan is saved and Today and the briefing say "open Forge to
-   plan your day" instead of guessing. The caller:
-   - reads the programme and the **current protected capacity revision** through the existing protected-payload path (ADR 0034);
-     if capacity is unknown or locked, the allocator's own `CapacityUnknown` result is shown and nothing is saved;
-   - composes current JARVIS quiet hours with `WithPolicyQuietHours`;
-   - builds candidates with `ForgePlanCandidates.Build` (general cards only, as Forge Today does) and calls
-     `ForgeDayAllocator.Plan` with the same `notBefore` and next confirmed interview;
-   - re-checks the programme revision, capacity revision and privacy epoch **inside the save transaction** and refuses if any
-     moved ("your capacity changed; plan again").
-2. **Storage: one additive migration, protected like other capacity-derived Forge data** (ADR 0032 protected revision storage).
-   A `ForgeDayPlans` row per programme and local date (revision, capacity revision, programme revision, epoch, created and
-   replanned times, replan count) and `ForgeDayPlanItems` rows (item key, kind, minutes, window start and end as UTC instants,
-   status, reason). Window times and minutes are stored inside the protected payload, not as plain columns. Both join privacy
-   export and erasure, and are deleted with the programme.
-3. **Replan limit** (owner decision, 7 December 2026: "3 replan enough"): one plan per local day. A replan is allowed only on a significant change (a new capacity revision, a new
-   programme revision, a confirmed interview newly within 24 hours) or an explicit owner "replan", at most three times a day.
-   Each replan is a new revision; earlier revisions are kept for the evening view until the day ends, then pruned.
-4. **Status:** each planned item is *planned*, *done*, *skipped* or *moved*. Review blocks become *done* automatically when that
-   domain's general reviews that day reach the planned card count; goal blocks become done when the goal gets a check-in or a
-   practice attempt in its division that day; the owner can mark any item done or skipped. *Moved* only when a replan dropped it.
-   No punitive backlog: unplaced and skipped work isn't carried over automatically.
-5. **Surfaces:** Forge Today shows the saved plan (times converted through the programme time zone) instead of only the top three
-   when a plan exists; the Evening view shows planned versus done; the Week view adds coverage (planned minutes done per division).
-   The spoken briefing says how many blocks are planned and the first one, naming protected divisions by division only.
-6. **Never:** a calendar write (that still needs exact owner approval, out of scope) or a provider call.
+1. **A way to enter capacity.** `ForgeProtectedKind.Capacity` and `CheckIn` have storage, typed payloads and tests, but **no owner
+   entry route exists**. A separate ADR must add capacity entry (and check-ins, which goal completion uses), with owner step-up.
+2. **The protected-storage entry gates** stated in ADR 0032 (E1), ADR 0034 and ADR 0036: authorised decrypted export of every
+   retained protected revision, **D1 operational database-plus-retained-key recovery** (an owner-run rehearsal; synthetic tests
+   don't satisfy it), owner step-up and retention. Day plans are protected records, so the same gates apply to them.
+3. **Lookup by date without plaintext dates.** Protected records are read by opaque id (`ReadForgeProtectedRecordAsync`). Ids for a
+   programme's capacity and day plan on a local date are **derived deterministically**: a keyed hash (HMAC with a per-programme
+   lookup key held with the protection keys) of `(programmeId, kind, localDate)` turned into a GUID. No plaintext date column.
+
+Until 1 and 2 hold, F6 stays designed but unbuilt; Forge Today keeps its top-three view.
+
+## Decision (proposed, revision 3)
+
+1. **Plans are prepared automatically each day** (owner decision, 7 December 2026: "Plan already") and on request.
+   - **Automatic:** by the existing Forge background worker (named in slice 2), once per programme and local day, only when
+     `Forge.Enabled` is on, the programme isn't paused, and paid-AI or agent pauses are irrelevant (no model is involved). The turn
+     uses `notBefore = max(local day start, now)`. If keys or capacity are unavailable it records nothing and retries with bounded
+     backoff (15 minutes, then hourly) until the day ends; it never guesses capacity.
+   - **On request:** "plan my day" in the browser's Forge panel, or by voice.
+   - Both: read the protected capacity for today (prerequisite 3), compose current quiet hours with `WithPolicyQuietHours`, build
+     candidates with `ForgePlanCandidates.Build` (general cards only) and call `ForgeDayAllocator.Plan`, using the **next interview**
+     from the existing durable triggers: the earliest non-cancelled `interview-preparation` agent trigger whose due time is in the
+     future (the source `CalendarTriggerWorker` already maintains).
+   - **Fences inside the save transaction:** programme revision, capacity revision and privacy epoch must be unchanged, otherwise
+     refuse ("capacity changed; plan again") and, for the automatic turn, retry once.
+2. **Amendment to ADR 0032 §G1 and ADR 0034 §4 (narrow):** only the Forge daily-plan worker turn may decrypt `ForgeCapacity`
+   without the owner present, through `ForgeProtectedJson`'s cleared borrowed reader, and must immediately encrypt the resulting
+   plan. Plaintext capacity or plan objects are never logged, cached, emitted, or passed to agents, events or model context.
+3. **Storage: the whole day-plan revision is one protected record** (ADR 0032 revision storage, new kind `ForgeDayPlan`), with
+   **no plaintext item table**. The payload holds the local date, capacity and programme revisions, replan count and trigger, every
+   planned item (key, kind, start, end, minutes, shortened, planned card count for review blocks, goal id for goal blocks, status)
+   and every deferred item (key, kind, reason). Exported only through the protected export (ADR 0036); erased with the programme.
+4. **Replans:** one plan per local day; a replan only on a significant change (new capacity revision, new programme revision, an
+   interview newly within 24 hours) or the owner's explicit request, **at most three per day** (owner decision). Each replan is a
+   new revision of the same record. **Pruning is lazy:** when the next day's plan is saved, or the record is next read after its
+   day ended, revisions older than the latest for that day are removed; nothing runs in the background to prune.
+5. **Status rules:**
+   - **Review blocks** store their planned card count at planning time. A block is *done* when that domain's general reviews on
+     that local day reach the stored count, even if the domain then has no due cards left.
+   - **Goal blocks** store their goal id. A block is *done* when that goal gets a practice attempt tagged to its division that day,
+     or the owner marks it done. A division check-in completes a goal block only when it is the division's only goal block that day.
+   - The owner can mark any item *done* or *skipped*; *moved* only when a replan dropped it. No carry-over to tomorrow.
+6. **Showing the plan:**
+   - `ForgeBriefingProjection.CurrentPlan` today drops a planned item once its candidate disappears (a finished review block would
+     invalidate the plan). It changes to read the **saved** plan's own items and statuses, never re-deriving them from live
+     candidates.
+   - **Owner-only views** (browser Today and Evening) show windows converted through the programme time zone, planned versus done.
+   - **Model context and speech** (`core_briefing`) get only a minimal line: the number of planned blocks and the first block's
+     label and length, no wall-clock windows; protected divisions are named by division only.
+   - **Week coverage** shows planned minutes done per division in the owner view; when keys are locked or unavailable it shows
+     `PlannedMinutes = null` ("plan details locked"), never an error.
+7. **Never:** a calendar write, a provider call, or plaintext capacity or plan data outside the protected payload.
 
 ## Checks the slices must carry
 
-- The caller refuses to save when capacity, programme revision or epoch moved between planning and saving; unknown, locked or
-  unreadable capacity saves nothing, for both the automatic morning plan and an owner request.
-- The automatic plan runs at most once per local day, survives a restart without planning twice (idempotent per programme and
-  date), and is skipped while the programme is paused or Forge is off.
-- Replan limits: a second plan the same day without a significant change is refused; at most three replans.
-- Protected storage: windows and minutes never appear in plain columns, exports carry them only through the protected export,
-  erasure removes every plan row.
-- Status rules for review and goal blocks, owner marks, and no carry-over.
-- Today, Evening and Week views with and without a saved plan; protected divisions named by division only in speech.
+- No plaintext column holds a date, window, minutes, item key, kind, status or reason; the record id is the keyed-hash lookup.
+- Fences: a capacity, programme or epoch change between planning and saving refuses; unavailable keys or capacity save nothing.
+- Automatic turn: once per programme and local day, idempotent across restarts, skipped when paused or Forge is off, bounded
+  backoff, `notBefore = max(day start, now)`.
+- Replans limited to three a day; lazy pruning keeps only the latest revision of past days.
+- Status: a completed review block stays done after its domain empties; goal blocks complete per goal; owner marks; no carry-over.
+- `core_briefing` context contains no window times; Week shows `null` minutes when keys are locked.
 
-## Slices
+## Slices (after the prerequisites)
 
-1. Storage (migration, protected payload, export and erasure).
-2. The plan command and replan rules (`POST /api/forge/plans/today`, behind `Forge.Enabled`), and the automatic daily plan in the existing background worker.
-3. Status: automatic done for reviews and goals, owner marks.
-4. Today, Evening and Week views, and the spoken briefing line.
+1. The `ForgeDayPlan` protected kind, payload, keyed-hash lookup, export and erasure.
+2. The plan command, the automatic worker turn, fences, backoff and replans.
+3. Status rules and owner marks.
+4. `CurrentPlan` from the saved plan; Today, Evening, Week and the briefing line.
 
 ## Rejected
 
-- **Plain columns for windows:** they reveal the owner's free and busy time; capacity-derived data stays protected.
+- **A plaintext `ForgeDayPlanItems` table:** keys, kinds, statuses and reasons reveal capacity and interview proximity.
+- **Plaintext local-date columns for lookup:** they reveal which days the owner planned; the keyed hash avoids that.
 - **Carrying unfinished work forward automatically:** a growing backlog is the punitive pattern Forge avoids.
 
 ## Owner decisions (7 December 2026)
 
-1. "Plan already": plans are prepared automatically each day (decision 1), as well as on request.
-2. "3 replan enough": at most three replans a day (decision 3).
+1. "Plan already": plans are prepared automatically each day, as well as on request.
+2. "3 reolan enough": at most three replans a day.
