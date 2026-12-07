@@ -14,7 +14,7 @@ async function mount(page, timers = [], responses = {}) {
       if (responses[path]) { const e = new Error('PRIVATE_CORE_DETAIL'); e.status = responses[path]; throw e; }
       if (path === '/timers' && body) return { id: '11111111-1111-4111-8111-111111111111', label: body.label ?? 'Timer', dueAt: new Date(Date.now() + body.seconds * 1000).toISOString(), status: 'running' };
       if (path === '/timers') return timers;
-      return { status: 'cancelled' };
+      return { status: responses.cancelStatus ?? 'cancelled' };
     };
     const card = initTimers({ api, node, button }); await card.load();
     window.timerFixture = { card, panel, sent };
@@ -49,6 +49,29 @@ for (const value of ['0', '-1', '1441', 'abc', '0.1'])
     await expect(page.locator('[data-panel=briefing]')).toContainText('Enter minutes from 0.2 to 1,440');
     expect((await page.evaluate(() => window.timerFixture.sent)).filter(s => s.body).length).toBe(0);
   });
+
+test('cancelling a timer that already finished says so (TB-M2)', async ({ page }) => {
+  await mount(page, [{ id: '22222222-2222-4222-8222-222222222222', label: 'Pasta', dueAt: new Date().toISOString(), status: 'running' }], { cancelStatus: 'done' });
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  const panel = page.locator('[data-panel=briefing]');
+  await expect(panel).toContainText('That timer had already finished.');
+  await expect(panel).not.toContainText('Timer cancelled.');
+});
+
+test('clear leaves nothing behind for the next load (TB-M1)', async ({ page }) => {
+  await mount(page, [{ id: '22222222-2222-4222-8222-222222222222', label: 'PRIVATE_LIST_LABEL', dueAt: new Date(Date.now() + 600000).toISOString(), status: 'running' }]);
+  await page.getByLabel('Timer label').fill('PRIVATE_STARTED'); await page.getByRole('button', { name: 'Start timer' }).click();
+  await expect(page.locator('[data-panel=briefing]')).toContainText('PRIVATE_STARTED started.');
+  await page.getByLabel('Timer label').fill('PRIVATE_DRAFT'); await page.getByLabel('Timer minutes').fill('42');
+  const after = await page.evaluate(async () => {
+    const f = window.timerFixture; f.card.clear();
+    // The next load (after reconnecting) has no timers.
+    f.sent.length = 0; const original = f.card.load; await original();
+    return { text: document.getElementById('timers').textContent, label: document.querySelector('[aria-label="Timer label"]').value,
+      minutes: document.querySelector('[aria-label="Timer minutes"]').value };
+  });
+  expect(after.text).not.toContain('PRIVATE_STARTED'); expect(after.label).toBe(''); expect(after.minutes).toBe('10');
+});
 
 test('a 409 explains the limit without the error detail, and clear empties the card', async ({ page }) => {
   await mount(page, [], { '/timers': 409 });

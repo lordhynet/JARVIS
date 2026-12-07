@@ -16,7 +16,13 @@ export function initTimers({ api, node, button }) {
     for (const t of timers) {
       const item = node('li', `${t.label} · ends ${new Date(t.dueAt).toLocaleTimeString()}`, 'list-item');
       item.append(button('Cancel', async () => {
-        try { await api(`/timers/${t.id}/cancel`, {}); if (token === generation) { status.textContent = 'Timer cancelled.'; await load(); } }
+        try {
+          // TB-M2: report what Core says happened; a timer that already finished or expired was not cancelled.
+          const result = await api(`/timers/${t.id}/cancel`, {});
+          if (token !== generation) return;
+          status.textContent = result?.status === 'done' ? 'That timer had already finished.' : result?.status === 'expired' ? 'That timer had expired.' : 'Timer cancelled.';
+          await load();
+        }
         catch { if (token === generation) status.textContent = 'The timer couldn’t be cancelled.'; }
       }));
       list.append(item);
@@ -41,5 +47,6 @@ export function initTimers({ api, node, button }) {
       status.textContent = `${timer.label} started.`; label.value = ''; await load();
     } catch (error) { if (token === generation) status.textContent = refusal(error); }
   }
-  return { load, clear() { generation++; card.replaceChildren(); } };
+  // TB-M1: clearing resets every reused element, so nothing from before (a status, a draft label, the list) can reappear.
+  return { load, clear() { generation++; status.textContent = ''; label.value = ''; minutes.value = '10'; list.replaceChildren(); card.replaceChildren(); } };
 }
