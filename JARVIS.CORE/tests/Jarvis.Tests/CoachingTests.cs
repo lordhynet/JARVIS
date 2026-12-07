@@ -33,7 +33,10 @@ public sealed class CoachingTests
     {
         Assert.Equal(9, CoachingCatalog.Exercises.Count(x => x.Area == CoachingArea.Communication));
         Assert.Equal(19, CoachingCatalog.Exercises.Count(x => x.Area == CoachingArea.Interview));
-        Assert.Equal(12, CoachingCatalog.Weeks.Count); Assert.Equal(15, ProductModules.All.Count);
+        Assert.Equal(12, CoachingCatalog.Weeks.Count); Assert.Equal(16, ProductModules.All.Count);
+        // The Lab entry states the real number of worked explanations, so the module page can't drift from the catalogue.
+        Assert.Contains($"{Jarvis.Orchestrator.Lab.LabExplanationCatalog.Build().Count} authored worked explanations on the phone and in the browser, with practice links",
+            ProductModules.All.Single(m => m.Id == "lab").Available);
         Assert.All(ProductModules.All.Where(x => x.Status == "Planned"), x => { Assert.Empty(x.Available); Assert.NotEmpty(x.Remaining); });
         Assert.Equal(CoachingCatalog.Exercises.Count, CoachingCatalog.Exercises.Select(x => x.Id).Distinct().Count());
     }
