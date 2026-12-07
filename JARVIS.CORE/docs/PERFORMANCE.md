@@ -77,3 +77,27 @@ This is a runbook for the owner. Do not run it against production or leave Core 
 6. Stop the test services, remove the isolated database and test secrets, and record the owner-run dates, commit, and results here. Do not claim the soak complete until all seven days are observed.
 
 Owner soak status: not started. No soak was run as part of the code change.
+
+## Learning store, FG-00-Q (ADR 0063), 7 December 2026
+
+Isolated PostgreSQL 17, synthetic data, pooled connections, no background workers, 5 warm-up and 50 measured samples per size.
+
+**Training correction, deletion and full hydration** (`Measure_training_correction_deletion_and_rebuild_with_unrelated_learning_state`):
+
+| Cards | Correction p95 | Deletion p95 | Full learning hydration p95 | Cohesive rebuild p95 |
+|---|---|---|---|---|
+| 1,000 | 147 ms | 241 ms | 373 ms | 784 ms |
+| 2,000 | 128 ms | 145 ms | 810 ms | 1,368 ms |
+| 10,000 | 87 ms | 125 ms | 1,751 ms | 3,288 ms |
+
+Single-card updates meet the 250 ms target; anything hydrating the whole learning set does not, which ADR 0063 addresses.
+
+**ADR 0063 read ports** (`Measure_learning_ports_and_capture_plans`; 1% Lab cards, one review and one training attempt per card):
+
+| Cards | 65 cards by id p95 | Lab cards and reviews p95 | Attempted state of 65 questions p95 |
+|---|---|---|---|
+| 1,000 | 33.5 ms | 53.6 ms | 35.3 ms |
+| 2,000 | 42.2 ms | 57.9 ms | 44.6 ms |
+| 10,000 | 30.4 ms | 105.8 ms | 71.2 ms |
+
+Raw samples and plans: `claude-review/EVIDENCE_LEARNING_PERF_2026-12-07.json` and `EVIDENCE_LEARNING_PORTS_2026-12-07.json`.

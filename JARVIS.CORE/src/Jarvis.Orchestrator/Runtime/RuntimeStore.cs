@@ -157,6 +157,26 @@ public interface IRuntimeReader
         ReadAsync<IReadOnlyList<LearningItem>>(s => s.Learning.Values.Where(i => !dueOnly || i.DueAt <= cutoff).OrderBy(i => i.DueAt).ToArray(), ct);
     Task<LearningDuePage> ReadDueLearningPageAsync(DateTimeOffset cutoff, int size = 50, LearningDueCursor? after = null, CancellationToken ct = default) =>
         ReadAsync(s => LearningReadProjection.Page(s, cutoff, size, after, 0), ct);
+    // ADR 0063: narrow reads so everyday paths need not hydrate every card or attempt. PostgreSQL reads rows directly; these defaults
+    // serve the in-memory store. Ids are de-duplicated and bounded; missing ids are simply absent from the result.
+    Task<IReadOnlyList<LearningItem>> ReadLearningItemsByIdsAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default)
+    {
+        var wanted = LearningReadProjection.Batch(ids);
+        return ReadAsync<IReadOnlyList<LearningItem>>(s => wanted.Select(id => s.Learning.GetValueOrDefault(id)).OfType<LearningItem>().ToArray(), ct);
+    }
+    Task<LabLearningRead> ReadLabLearningAsync(CancellationToken ct = default) => ReadAsync(s =>
+    {
+        var cards = s.Learning.Values.Where(c => c.LabProvenance is not null).OrderBy(c => c.Id).ToArray();
+        var ids = cards.Select(c => c.Id).ToHashSet();
+        return new LabLearningRead(cards, s.Reviews.Values.Where(r => ids.Contains(r.Event.LearningItemId)).OrderBy(r => r.RequestId).ToArray());
+    }, ct);
+    // Which of these questions have at least one live (not deleted, not skipped) training attempt.
+    Task<IReadOnlySet<Guid>> ReadAttemptedQuestionIdsAsync(IReadOnlyCollection<Guid> questionIds, CancellationToken ct = default)
+    {
+        var wanted = LearningReadProjection.Batch(questionIds).ToHashSet();
+        return ReadAsync<IReadOnlySet<Guid>>(s => s.TrainingAttempts.Values.Where(a => wanted.Contains(a.QuestionId) && a.DeletedAt is null && !a.Skipped)
+            .Select(a => a.QuestionId).ToHashSet(), ct);
+    }
     Task<AudioLease?> ReadAudioLeaseAsync(CancellationToken ct = default) => ReadAsync(s => s.AudioLease, ct);
     Task<AudioLeaseState> ReadAudioLeaseStateAsync(CancellationToken ct = default) =>
         ReadAsync(s => new AudioLeaseState(s.AudioLease, s.AudioDrainUntil), ct);

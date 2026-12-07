@@ -220,6 +220,54 @@ public sealed partial class PostgresRuntimeStore(IDbContextFactory<SessionDbCont
         var next = rows.Length > size ? new LearningDueCursor(privacy.Epoch, cutoff, scanned[^1].DueAt!.Value, scanned[^1].Id) : null;
         await tx.CommitAsync(ct); return new(items, next, rows.Length);
     }
+    // ADR 0063: one query for a set of cards, under the privacy gate, without hydrating the learning set.
+    public async Task<IReadOnlyList<LearningItem>> ReadLearningItemsByIdsAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default)
+    {
+        var wanted = LearningReadProjection.Batch(ids).ToArray();
+        await using var db = await factory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+        await PostgresPrivacyGate.LockAsync(db, ct);
+        var rows = wanted.Length == 0 ? [] : await db.RuntimeLearningRows.AsNoTracking()
+            .Where(x => x.Kind == nameof(RuntimeState.Learning) && wanted.Contains(x.Id)).ToArrayAsync(ct);
+        var cards = rows.Select(LearningCard).OrderBy(c => c.Id).ToArray();
+        await tx.CommitAsync(ct); return cards;
+    }
+    // ADR 0063: Lab cards (due or not) and their reviews only. The JSONB filters run in PostgreSQL, so general cards are never read.
+    public async Task<LabLearningRead> ReadLabLearningAsync(CancellationToken ct = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+        await PostgresPrivacyGate.LockAsync(db, ct);
+        var cardRows = await db.RuntimeLearningRows.FromSqlInterpolated($"""
+            SELECT "Kind","Id","Json","DueAt" FROM "RuntimeLearningRows"
+            WHERE "Kind"='Learning' AND jsonb_typeof("Json"->'LabProvenance')='object'
+            """).AsNoTracking().ToArrayAsync(ct);
+        var cards = cardRows.Select(LearningCard).Where(c => c.LabProvenance is not null).OrderBy(c => c.Id).ToArray();
+        var ids = cards.Select(c => c.Id).ToArray();
+        var reviewRows = ids.Length == 0 ? [] : await db.RuntimeLearningRows.FromSqlInterpolated($"""
+            SELECT "Kind","Id","Json","DueAt" FROM "RuntimeLearningRows"
+            WHERE "Kind"='Reviews' AND ("Json"->'Event'->>'LearningItemId')::uuid = ANY({ids})
+            """).AsNoTracking().ToArrayAsync(ct);
+        var wanted = ids.ToHashSet();
+        var reviews = reviewRows.Select(r => JsonSerializer.Deserialize<LearningReview>(r.Json) ?? throw new InvalidDataException("Null persisted learning review."))
+            .Where(r => wanted.Contains(r.Event.LearningItemId)).OrderBy(r => r.RequestId).ToArray();
+        await tx.CommitAsync(ct); return new(cards, reviews);
+    }
+    // ADR 0063: which questions have a live training attempt, answered from the canonical training rows without loading them all.
+    public async Task<IReadOnlySet<Guid>> ReadAttemptedQuestionIdsAsync(IReadOnlyCollection<Guid> questionIds, CancellationToken ct = default)
+    {
+        var wanted = LearningReadProjection.Batch(questionIds).ToArray();
+        if (wanted.Length == 0) return new HashSet<Guid>();
+        await using var db = await factory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+        await PostgresPrivacyGate.LockAsync(db, ct);
+        var found = await db.Database.SqlQuery<Guid>($"""
+            SELECT DISTINCT ("Json"->>'QuestionId')::uuid AS "Value" FROM "RuntimeTrainingRows"
+            WHERE "Kind"='TrainingAttempts' AND ("Json"->>'QuestionId')::uuid = ANY({wanted})
+              AND jsonb_typeof("Json"->'DeletedAt') IS DISTINCT FROM 'string' AND ("Json"->>'Skipped')='false'
+            """).ToArrayAsync(ct);
+        await tx.CommitAsync(ct); return found.ToHashSet();
+    }
     public async Task<AudioLease?> ReadAudioLeaseAsync(CancellationToken ct = default)
     {
         var phase = Stopwatch.GetTimestamp();

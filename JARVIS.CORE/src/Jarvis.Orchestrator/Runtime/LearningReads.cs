@@ -5,10 +5,21 @@ namespace Jarvis.Orchestrator.Runtime;
 // Internal index traversal, not an API cursor or a canonical scheduling order.
 public sealed record LearningDueCursor(long Epoch, DateTimeOffset Cutoff, DateTimeOffset IndexedDueAt, Guid Id);
 public sealed record LearningDuePage(IReadOnlyList<LearningItem> Items, LearningDueCursor? Next, int CandidatesRead);
+// ADR 0063: every Lab card (due or not) and those cards' reviews, read without touching general cards.
+public sealed record LabLearningRead(IReadOnlyList<LearningItem> Cards, IReadOnlyList<LearningReview> Reviews);
 
 public static class LearningReadProjection
 {
     public const int MaximumPageSize = 100;
+    // ADR 0063: the most ids one batched read accepts (the question bank and a drill's candidates are far below this).
+    public const int MaximumBatch = 512;
+    public static IReadOnlyList<Guid> Batch(IReadOnlyCollection<Guid> ids)
+    {
+        ArgumentNullException.ThrowIfNull(ids);
+        var distinct = ids.Distinct().ToArray();
+        Guard.Require(distinct.Length <= MaximumBatch, 400, $"At most {MaximumBatch} ids per read.");
+        return distinct;
+    }
     public static DateTimeOffset IndexFloor(DateTimeOffset value) => new(value.UtcTicks - value.UtcTicks % 10, TimeSpan.Zero);
     public static DateTimeOffset CandidateUpperBound(DateTimeOffset cutoff)
     {
