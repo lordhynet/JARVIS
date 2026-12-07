@@ -68,6 +68,32 @@ public static class Timers
 
 public sealed class TimerService(IRuntimeStore store, TimeProvider clock)
 {
+    public const string VoiceToolName = "core_timer";
+
+    /// <summary>
+    /// ADR 0072 slice 2a: the voice tool. It needs a voice invocation with a live, unlocked audio window. Set and cancel are tied to the
+    /// latest captured utterance (checked by the caller): a timer set by voice takes its request id from the session and utterance, so a
+    /// repeated call for the same speech returns the same timer. It never controls a device.
+    /// </summary>
+    public async Task<object> VoiceAsync(string action, Guid session, Guid source, int? seconds, string? label, Guid? timerId,
+        Func<CancellationToken, Task<bool>>? audio, CancellationToken ct)
+    {
+        Guard.Require(action is "set" or "list" or "cancel", 400, "Unsupported timer action.");
+        Guard.Require(CoreInvocationContext.Origin == InvocationOrigin.Voice && audio is not null && await audio(ct), 403, "A live audio window is required.");
+        var now = clock.GetUtcNow();
+        Guard.Require(await store.ReadAsync(s => !VoiceAccessRules.ToolRestricted(s, session) && !s.RetiredSessions.Contains(session), ct), 403,
+            "Timers by voice need current unlocked audio.");
+        if (action == "list") return new { timers = await ListAsync(ct) };
+        Guard.Require(source != Guid.Empty, 409, "Use the latest captured spoken request.");
+        if (action == "set")
+        {
+            Guard.Require(seconds is not null && timerId is null, 400, "A timer needs its duration in seconds, and no timer_id.");
+            return await SetAsync(new(AgentRuntime.StableId($"timer-voice-v1:{session}:{source}"), seconds!.Value, label), ct);
+        }
+        Guard.Require(timerId is Guid id && seconds is null, 400, "Cancel needs the timer_id from the list, and no duration.");
+        return await CancelAsync(timerId!.Value, ct);
+    }
+
     public Task<TimerView> SetAsync(SetTimerRequest request, CancellationToken ct = default) => store.UpdateAsync(s => Timers.Set(s, request, clock.GetUtcNow()), ct);
     public Task<TimerView> CancelAsync(Guid id, CancellationToken ct = default) => store.UpdateAsync(s => Timers.Cancel(s, id, clock.GetUtcNow()), ct);
     public Task<IReadOnlyList<TimerView>> ListAsync(CancellationToken ct = default) => store.ReadAsync(s => Timers.List(s, clock.GetUtcNow()), ct);
