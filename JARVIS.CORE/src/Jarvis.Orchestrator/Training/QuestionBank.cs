@@ -268,7 +268,12 @@ public static class QuestionBank
         Q(64, LearningDomain.LeetCode, "A loop in a linked list",
             "Decide whether a linked list contains a cycle without using extra memory. Explain why your method works.",
             "Move two pointers from the head, one a single step at a time and the other two steps. If the fast pointer reaches the end, there is no cycle. If there is a cycle, both pointers end up inside it and the fast one gains one position on the slow one at every step, so they must meet. Time grows in line with the length, and the extra space is constant. Remembering every visited node also works, but uses memory in line with the length.",
-            "https://learn.microsoft.com/en-us/dotnet/api/system.collections.generic.linkedlist-1", "How would you find where the cycle begins?", "Why can the fast pointer never jump over the slow one?")
+            "https://learn.microsoft.com/en-us/dotnet/api/system.collections.generic.linkedlist-1", "How would you find where the cycle begins?", "Why can the fast pointer never jump over the slow one?"),
+        // Linked from the "What happens when you open a page" worked explanation (ADR 0060).
+        Q(65, LearningDomain.SystemDesign, "From address bar to page",
+            "Walk through what happens between typing a web address and seeing the page, and say where it can be slow or fail.",
+            "The browser resolves the name to an address through DNS, opens a connection and, for HTTPS, agrees encryption keys with TLS. It sends a request with a method, path and headers; the server, often behind a load balancer, checks it and returns a status code, headers and a body. The browser then builds the page and may request more files such as scripts, styles and images. Each step can be slow or fail: a slow DNS lookup, a refused connection, an expired certificate, a busy server or a large page. Caches at the browser, a content delivery network and the server save repeated work. A timeout doesn't say whether the server acted, so only retry a request that is safe to repeat or carries an idempotency key.",
+            "https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Overview", "Which of these steps would you measure first if pages felt slow?", "Why is a timed-out payment request dangerous to retry blindly?"),
     });
 
     public static TrainingQuestion Get(Guid id) => All.FirstOrDefault(x => x.Id == id)

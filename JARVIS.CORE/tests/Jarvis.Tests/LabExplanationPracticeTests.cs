@@ -42,8 +42,8 @@ public sealed class LabExplanationPracticeTests
         Assert.Equal([Question(3), Question(45), Question(8)], lessons["message-queue"].Practice!.Select(x => x.QuestionId));
         Assert.Equal(2, lessons["cache"].Version);
         Assert.Equal([Question(30)], lessons["cache"].Practice!.Select(x => x.QuestionId));
-        // No authored question covers web requests yet, so it links to nothing and keeps its version.
-        Assert.Equal((1, 0), (lessons["web-request"].Version, lessons["web-request"].Practice!.Count));
+        Assert.Equal(2, lessons["web-request"].Version);
+        Assert.Equal([Question(65)], lessons["web-request"].Practice!.Select(x => x.QuestionId));
     }
 
     [Fact]
@@ -56,7 +56,7 @@ public sealed class LabExplanationPracticeTests
         var lessons = (await response.Content.ReadFromJsonAsync<LabExplanation[]>(LifeScenarioTests.Json))!;
 
         var linked = lessons.SelectMany(x => x.Practice!).ToArray();
-        Assert.Equal(4, linked.Length);
+        Assert.Equal(5, linked.Length);
         foreach (var link in linked)
         {
             var question = QuestionBank.All.Single(q => q.Id == link.QuestionId);
