@@ -197,19 +197,21 @@ public sealed class GoalVoiceTests
         using var f = await Fixture.Create();
         var goal = await f.Goal("Dispatch goal");
         var tools = f.Host.Services.GetRequiredService<Jarvis.Api.Voice.CoreVoiceTools>();
-        async Task<JsonElement> Run(string action, Guid source, Guid latest)
+        async Task<JsonElement> Run(string action, Guid source, Guid latest, params Guid[] window)
         {
             using var voice = CoreInvocationContext.Enter(InvocationOrigin.Voice);
             var json = await tools.ExecuteAsync("core_goal", JsonSerializer.Serialize(new { action, utterance_id = source == Guid.Empty ? "" : source.ToString() }),
-                f.Session, new HashSet<Guid> { latest }, default, latest, _ => Task.FromResult(true));
+                f.Session, new HashSet<Guid>([latest, .. window]), default, latest, _ => Task.FromResult(true));
             using var document = JsonDocument.Parse(json); return document.RootElement.Clone();
         }
         var listed = await Run("list", Guid.Empty, Guid.NewGuid());
         Assert.Contains("Dispatch goal", listed.GetRawText());
 
         var older = await f.Say("pause goal one"); var latest = await f.Say("thanks");
-        var refused = await Run("change", older, latest);                              // not the latest captured utterance
+        // VGDT-L1: the older utterance is in this window, so only the latest-utterance rule can refuse it.
+        var refused = await Run("change", older, latest, older);
         Assert.False(refused.GetProperty("ok").GetBoolean());
+        Assert.Equal("Use the latest captured spoken request.", refused.GetProperty("error").GetString());
         Assert.Equal(GoalStatus.Active, (await f.Read(goal.Id)).Status);
 
         var said = await f.Say("pause goal one");
