@@ -35,6 +35,15 @@ public sealed class CoachingScenarioTests
     [InlineData("scenario-recruiter")]
     [InlineData("scenario-presentation")]
     [InlineData("scenario-hostile-qa")]
+    [InlineData("scenario-hiring-manager")]
+    [InlineData("scenario-engineering-manager")]
+    [InlineData("scenario-cv-deep-dive")]
+    [InlineData("scenario-senior-engineer")]
+    [InlineData("scenario-staff-principal")]
+    [InlineData("scenario-code-review")]
+    [InlineData("scenario-production-incident")]
+    [InlineData("scenario-payments")]
+    [InlineData("scenario-phone-screen")]
     public async Task Authored_scenario_runs_one_question_per_captured_answer_then_returns_evidence_metrics_and_rubric(string key)
     {
         using var root = new ProviderFactory(_ => throw new InvalidOperationException("Authored coaching must not call a paid provider."));
@@ -42,13 +51,13 @@ public sealed class CoachingScenarioTests
         var session = await Session(services); var start = await Say(services, session, "Start " + key);
         var question = await Tool(services, session, "start", start, key); Assert.True(question.GetProperty("ok").GetBoolean(), question.ToString());
         Assert.Equal(1, question.GetProperty("result").GetProperty("questionNumber").GetInt32());
-        var definition = CoachingScenarios.Get(key); Assert.Contains(definition.Turns[0].Question, question.ToString());
+        var definition = CoachingScenarios.Get(key); Assert.Contains(definition.Turns[0].Question, System.Text.RegularExpressions.Regex.Unescape(question.ToString()));
         for (var i = 0; i < definition.Turns.Count; i++) {
             var answer = await Say(services, session, "My point is clear because I chose an alternative. I owned the constraint and we measured the evidence. Next I recommend a source check for unknown failure and trade-off.");
             question = await Tool(services, session, "answer", answer); Assert.True(question.GetProperty("ok").GetBoolean(), question.ToString());
             Assert.Equal(i == 2 ? "Completed" : "Question", question.GetProperty("result").GetProperty("status").GetString());
             var replay = await Tool(services, session, "answer", answer); Assert.True(replay.GetProperty("ok").GetBoolean());
-            if (i < 2) Assert.Contains(definition.Turns[i + 1].Question, question.ToString());
+            if (i < 2) Assert.Contains(definition.Turns[i + 1].Question, System.Text.RegularExpressions.Regex.Unescape(question.ToString()));   // JSON escapes apostrophes
         }
         var scenario = question.GetProperty("result").GetProperty("scenario"); Assert.Equal(3, scenario.GetProperty("answers").GetInt32());
         Assert.Equal(3, scenario.GetProperty("evidence").GetArrayLength()); Assert.Contains("not an independent competence grade", scenario.GetProperty("assessmentKind").GetString());
