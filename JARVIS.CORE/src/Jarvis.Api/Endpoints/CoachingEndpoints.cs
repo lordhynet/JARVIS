@@ -2,6 +2,7 @@ using Jarvis.Contracts;
 using Jarvis.Orchestrator.Coaching;
 using Jarvis.Orchestrator.Cqrs;
 using Jarvis.Orchestrator.Cqrs.Coaching;
+using Jarvis.Orchestrator.Runtime;
 
 namespace Jarvis.Api.Endpoints;
 
@@ -9,6 +10,13 @@ public static class CoachingEndpoints
 {
     public static void MapCoachingEndpoints(this IEndpointRouteBuilder app)
     {
+        app.MapGet(CoreRoutes.DeviceSessionSummary, (Guid id, HttpContext context, IQueryHandler<GetDeviceSessionSummary, SessionSummary> h, CancellationToken ct) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            var actor = context.Items[Jarvis.Api.Security.ApiKeyMiddleware.ActorItem] as Jarvis.Orchestrator.Runtime.CoreActor;
+            Guard.Require(actor is { DeviceId: not null, IsOwnerBrowser: false }, 403, "Only a paired device can read a session summary.");
+            return h.HandleAsync(new(id, actor!.DeviceId!), ct);
+        }).RequireAuthorization(Jarvis.Api.Security.CorePolicies.Companion);
         app.MapGet("/api/modules", () => ProductModules.All).RequireAuthorization(Jarvis.Api.Security.CorePolicies.Owner);
         var group = app.MapGroup("/api/coaching").WithTags("Coaching").RequireAuthorization(Jarvis.Api.Security.CorePolicies.Owner);
         group.MapGet("/exercises", () => CoachingCatalog.Exercises);

@@ -31,12 +31,35 @@ public sealed record GetCoaching(Guid Id) : IQuery<CoachingAttemptView>;
 public sealed record ListCoaching(Guid SessionId) : IQuery<IReadOnlyList<CoachingAttemptSummary>>;
 public sealed record GetProgramme : IQuery<ProgrammeView>;
 public sealed record GetSessionReview(Guid SessionId) : IQuery<SessionReview>;
+/// <summary>ADR 0074: only the paired device holding the current, unexpired, unlocked audio lease for this session.</summary>
+public sealed record GetDeviceSessionSummary(Guid SessionId, string DeviceId) : IQuery<SessionSummary>;
 public sealed record GetSpeechDelivery(Guid? SessionId) : IQuery<IReadOnlyList<SpeechDeliverySession>>;
 public sealed class CoachingQueryHandlers(IRuntimeReader reader, ISessionReader sessions, TimeProvider clock) :
     IQueryHandler<GetCoachingPrompt, CoachingPrompt>, IQueryHandler<GetCoaching, CoachingAttemptView>,
     IQueryHandler<ListCoaching, IReadOnlyList<CoachingAttemptSummary>>, IQueryHandler<GetProgramme, ProgrammeView>,
-    IQueryHandler<GetSessionReview, SessionReview>, IQueryHandler<GetSpeechDelivery, IReadOnlyList<SpeechDeliverySession>>
+    IQueryHandler<GetSessionReview, SessionReview>, IQueryHandler<GetSpeechDelivery, IReadOnlyList<SpeechDeliverySession>>,
+    IQueryHandler<GetDeviceSessionSummary, SessionSummary>
 {
+    public const string SummaryNotFound = "Session summary not found.";
+    private static bool HoldsLease(RuntimeState s, Guid sessionId, string deviceId, DateTimeOffset now) =>
+        s.AudioLease is { } lease && lease.SessionId == sessionId && lease.DeviceId == deviceId && lease.ExpiresAt > now &&
+        !lease.Locked && !VoiceAccessRules.ReportedState(s, lease.DeviceId, lease.ReportedLocked) && !s.RetiredSessions.Contains(sessionId);
+
+    public async Task<SessionSummary> HandleAsync(GetDeviceSessionSummary q, CancellationToken ct = default)
+    {
+        // Checked before and after building the review, so a lease released or locked meanwhile still gives 404.
+        Guard.Require(await reader.ReadAsync(s => HoldsLease(s, q.SessionId, q.DeviceId, clock.GetUtcNow()), ct), 404, SummaryNotFound);
+        SessionReview review;
+        try { review = await HandleAsync(new GetSessionReview(q.SessionId), ct); }
+        catch (DomainException e) when (e.StatusCode == 404) { throw new DomainException(404, SummaryNotFound); }
+        return await reader.ReadAsync(s =>
+        {
+            Guard.Require(HoldsLease(s, q.SessionId, q.DeviceId, clock.GetUtcNow()), 404, SummaryNotFound);
+            return SessionSummaries.Build(review, SpeechDelivery.Sessions(s, q.SessionId).FirstOrDefault(),
+                Recordings.RecordedPracticePrivacy.PrivateSession(s, q.SessionId));
+        }, ct);
+    }
+
     public Task<IReadOnlyList<SpeechDeliverySession>> HandleAsync(GetSpeechDelivery q, CancellationToken ct = default) => reader.ReadAsync(s => SpeechDelivery.Sessions(s, q.SessionId), ct);
     public Task<CoachingPrompt> HandleAsync(GetCoachingPrompt q, CancellationToken ct = default) => reader.ReadAsync(s => CoachingService.Prompt(s, q.ExerciseId, q.StoryId, q.StoryVersion, q.ClaimIndex), ct);
     public Task<CoachingAttemptView> HandleAsync(GetCoaching q, CancellationToken ct = default) => reader.ReadAsync(s =>
