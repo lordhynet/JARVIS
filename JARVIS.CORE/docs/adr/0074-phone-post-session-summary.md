@@ -1,6 +1,7 @@
 # ADR 0074: a post-session summary on the phone (requirement §16 item 15)
 
-Status: **proposed** (7 December 2026). Requirement §16 item 15 ("The app can display a post-session summary containing at least:
+Status: **proposed, revision 2** (7 December 2026). R2 answers ADR74-M1 (device authorisation) and ADR74-M2 (the audio-only rule
+and offline speech). Requirement §16 item 15 ("The app can display a post-session summary containing at least:
 questions attempted; weak topics; answer-duration/pacing feedback where available; next recommended drill") and item 16 ("The
 Android app remains a thin client"). The remaining-work audit marked it "check, then build"; the check found **the phone shows no
 summary**. Each implementation slice needs its own exact-source review.
@@ -19,25 +20,34 @@ summary**. Each implementation slice needs its own exact-source review.
 1. **One Core read model, `SessionSummary`,** for a session: questions attempted (count and titles, clipped), weak topics (the
    review's self-rated weak domains), pacing (the session's words per minute and ADR 0071 label when timing exists, else "pacing
    unavailable"), and the next recommended drill (the review's first next drill). Computed on read from `SessionReview` and
-   `SpeechDelivery`; nothing new is stored. Private interview sessions return only counts (no titles), as other general readers do.
-2. **A device route, `GET /api/device/sessions/{id}/summary`,** for a paired, unlocked device that owns or last held that session's
-   audio lease; any other device or session is a 404. No owner key on the phone.
-3. **On the phone, display only** (thin client): after a session ends, the app shows the summary as a card. In **audio-only
-   companion mode** it is **also spoken once** by the existing voice ("You attempted four questions; weak topic: databases; pace
-   within the guide; next: a rapid drill on databases") so the mode stays usable without the screen; the card is there if the owner
-   looks. In Engineering Lab mode it is a card only.
-4. **No model call or cost:** the summary is deterministic text from existing records.
+   `SpeechDelivery`; nothing new is stored. A **private session** (`RecordedPracticePrivacy.PrivateSession`) returns **counts only**:
+   no question titles, weak-topic or drill strings that could reveal private interview content. A **retired** session is a 404.
+2. **A companion-only device route, `GET /api/device/sessions/{id}/summary`,** with no new state:
+   - **Who:** only a paired device credential (`DeviceId` set, not an owner browser); the owner key or a browser credential is a 403.
+   - **When:** only while that device holds the **current, unexpired, unlocked `AudioLease` for that session**. The phone fetches the
+     summary as the user stops, **before** it releases the lease. After release, or for any other device, session or a locked lease,
+     it is a 404 (the browser still has the full review). If the server ends the window first, the phone simply has no summary.
+   - **Response:** `Cache-Control: no-store`; the route is listed in the `CoreRoutes` parity coverage.
+3. **On the phone: gated on the owner (slice 2).** `AGENTS.md`'s 30 November 2026 decision keeps the audio-only companion free of native
+   feature screens. So **without an explicit owner exception, audio-only mode is spoken only**: after stopping, the phone reads the
+   summary once through the existing on-device `VoiceFallbackSpeech` (`android.speech.tts.TextToSpeech`, offline, no paid provider;
+   skipped silently if no offline voice is installed; never spoken when the device is locked). A card is shown only in Engineering
+   Lab mode, or in audio-only mode if the owner grants that exception. Slice 1 (Core) doesn't depend on the answer.
+4. **No model call or cost:** the summary is deterministic text from existing records, spoken on the device.
 
 ## Checks the slices must carry
 
 - The summary's fields from a seeded session; "pacing unavailable" without timing; counts only for a private session.
-- The device route refuses another device, a locked device and an unrelated session (404), and never accepts the owner key path.
-- The Android card renders exactly what Core returned (no scoring on the phone), and companion mode speaks it once.
+- The device route answers only the paired device holding the current, unlocked lease for that session; another device, a locked or
+  released lease, an unrelated or retired session give 404; the owner key or a browser credential gives 403; responses are no-store.
+- A private session returns counts only.
+- Android (slice 2, after the owner's answer): companion mode speaks the summary once through offline on-device speech and never when
+  locked; any card renders exactly what Core returned (no scoring on the phone).
 
 ## Slices
 
 1. `SessionSummary` and the device route, with tests.
-2. The Android card and the spoken line in companion mode.
+2. Android, **after the owner answers**: the spoken summary in companion mode, and a card where permitted.
 
 ## Owner question
 
