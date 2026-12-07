@@ -78,7 +78,7 @@ stays an owner configuration step.
 
 ## Owner questions
 
-1. Which features should use Gemini first? For example, AI feedback on practice answers (`Coach`) or AI-written private lessons.
+1. ~~Which feature first?~~ Answered below.
 2. ~~Which model?~~ Answered below.
 
 ## Rejected
@@ -92,3 +92,6 @@ stays an owner configuration step.
 1. **Model: "Pro".** The first Gemini route uses a Gemini Pro model, chosen for depth. Pro models think by default, so the
    slice 2 guide sets an explicit `MaxOutputTokens` large enough for thinking plus answer, and its reviewed prices go into the rate
    card at setup. The global budget is unchanged; a Pro call reserves more, so fewer calls fit in the same monthly limit.
+2. **First feature: "Private lesson".** The first route is the `LabDerivation` profile (AI-written private lessons from approved
+   Lab sources, ADR 0049). Its existing gates are unchanged: `Lab:Derivation` stays off until the owner turns it on, the source
+   must be approved, and the profile must name `AllowedDataClasses` before a new destination is used.
