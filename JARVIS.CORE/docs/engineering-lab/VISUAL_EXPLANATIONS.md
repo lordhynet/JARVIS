@@ -15,8 +15,9 @@ must not remove important technical qualifications or imply that an illustration
 
 Core #261 and the phone #263, both reviewed and merged on 6 December 2026, replacing old draft #89. Nothing is deployed.
 
-- **Core:** `GET /api/lab/v1/explanations` supplies three original version-1 public lessons: message queues, web requests
-  and caches. The existing Lab grant, current credential and explicit unlock protect the route. No new privilege is created.
+- **Core:** `GET /api/lab/v1/explanations` supplies original public lessons: message queues, web requests
+  and caches (#261), then database indexes, rate limiters and circuit breakers (#274); six in all, within the phone's saved-copy
+  bounds. The existing Lab grant, current credential and explicit unlock protect the route. No new privilege is created.
 - **Phone, Lab mode only:** an Explanations section **below** the canvas, AI notes and sources. The route is added to the
   Lab's allowed routes, never in place of them; the audio-only mode is unchanged. It offers selectable lessons, shared vector
   drawing, play and pause, previous, next and restart, speed, reduced motion, prediction stops, captions, a transcript,
@@ -49,7 +50,9 @@ Core #261 and the phone #263, both reviewed and merged on 6 December 2026, repla
    changes. Reuse canonical sessions and retention, not another lesson/session/event service. Add authenticated encrypted
    offline storage, epoch/grant revocation and erase tests before saving sensitive generated content. Never use this public
    cache, permanent retry receipts, or external export as the canonical private history.
-4. **Teach → practise continuity.** Offer an existing canonical exercise/attempt linked to the concept after an explanation.
+4. **Teach → practise continuity: built (ADR 0060; #270–#273).** After the last scene the phone lists hand-chosen
+   existing practice questions and how to start them; the browser opens a linked question in Technical practice. The original
+   item: offer an existing canonical exercise/attempt linked to the concept after an explanation.
    Persist assistance honestly; predict/reveal teaching is not an examination. Reuse existing learning/recall and programme
    configuration, including interview coaching and Forge, with no new global engine or duplicate score/history.
 
