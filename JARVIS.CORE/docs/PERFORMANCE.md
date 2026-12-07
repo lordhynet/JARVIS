@@ -96,8 +96,10 @@ Single-card updates meet the 250 ms target; anything hydrating the whole learnin
 
 | Cards | 65 cards by id p95 | Lab cards and reviews p95 | Attempted state of 65 questions p95 |
 |---|---|---|---|
-| 1,000 | 33.5 ms | 53.6 ms | 35.3 ms |
-| 2,000 | 42.2 ms | 57.9 ms | 44.6 ms |
-| 10,000 | 30.4 ms | 105.8 ms | 71.2 ms |
+| 1,000 | 46.5 ms | 73.2 ms | 42.3 ms |
+| 2,000 | 38.1 ms | 49.2 ms | 40.4 ms |
+| 10,000 | 25.6 ms | 55.3 ms | 66.7 ms |
+
+The Lab review lookup uses `IX_RuntimeLearningRows_ReviewCard` (the lower-case card id expression).
 
 Raw samples and plans: `claude-review/EVIDENCE_LEARNING_PERF_2026-12-07.json` and `EVIDENCE_LEARNING_PORTS_2026-12-07.json`.

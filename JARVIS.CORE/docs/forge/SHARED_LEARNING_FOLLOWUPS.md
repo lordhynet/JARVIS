@@ -21,6 +21,6 @@ The existing cold/learning callback API remains compatible until those ports are
 - **Query plans** for the slice 1 ports on the 10,000-card fixture (`EXPLAIN (ANALYZE, BUFFERS)`):
   - cards by id: index scan on `PK_RuntimeLearningRows`, 0.26 ms;
   - Lab cards: bitmap index scan on `IX_RuntimeLearningRows_Kind_DueAt` with a JSONB filter, 6.9 ms;
-  - Lab reviews: bitmap index scan on `IX_RuntimeLearningRows_Kind_DueAt` with a JSONB filter, 21.7 ms;
+  - Lab reviews: bitmap index scan on `IX_RuntimeLearningRows_ReviewCard` (lower-case card id), 1.2 ms;
   - attempted questions: bitmap index scan on `IX_RuntimeTrainingRows_Attempt_QuestionId`, 34.1 ms.
 - FG-00-Q is **not done yet**: it closes when the moved paths (ADR 0063 slices 2 to 4) and the hot-path measurement (slice 5) hold.

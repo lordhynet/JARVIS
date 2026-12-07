@@ -80,6 +80,30 @@ public sealed partial class PostgresSessionTests
         await Assert.ThrowsAsync<DomainException>(() => reader.ReadLearningItemsByIdsAsync(Enumerable.Range(0, LearningReadProjection.MaximumBatch + 1).Select(_ => Guid.NewGuid()).ToArray()));
     }
 
+    // LRP-M2 and LRP-L1: a review row whose identity differs from its projection fails closed; a legacy attempt without "Skipped"
+    // counts as attempted, matching !Skipped in C#.
+    [PostgresFact]
+    public async Task Lab_reads_fail_closed_on_a_mismatched_review_and_legacy_attempts_count()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        using var original = new PostgresApiFactory(database.ConnectionString, manualAgents: true);
+        using var host = original.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.RemoveAll<IHostedService>()));
+        using var client = host.CreateClient(); var reader = host.Services.GetRequiredService<IRuntimeReader>();
+        var lab = PortCard(new LabProvenance(Guid.NewGuid(), "Synthetic source", "Synthetic attribution", "CC BY 4.0", false));
+        var review = PortReview(lab); var legacyQuestion = Guid.NewGuid(); var legacyAttempt = Guid.NewGuid();
+        await using (var db = new SessionDbContext(new DbContextOptionsBuilder<SessionDbContext>().UseNpgsql(database.ConnectionString).Options)) {
+            await SeedPorts(db, [lab], [], []);
+            // The row id differs from the review record's RequestId.
+            db.RuntimeLearningRows.Add(new() { Kind = "Reviews", Id = Guid.NewGuid(), Json = JsonSerializer.Serialize(review) });
+            await db.SaveChangesAsync();
+            var json = JsonSerializer.Serialize(new { Id = legacyAttempt, QuestionId = legacyQuestion });   // no Skipped field
+            await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO \"RuntimeTrainingRows\" (\"Kind\",\"Id\",\"Json\") VALUES ('TrainingAttempts',{legacyAttempt},CAST({json} AS jsonb))");
+        }
+        await Assert.ThrowsAsync<InvalidDataException>(() => reader.ReadLabLearningAsync());
+        Assert.Equal([legacyQuestion], await reader.ReadAttemptedQuestionIdsAsync([legacyQuestion]));
+        Assert.Empty(await reader.ReadLearningItemsByIdsAsync([]));
+    }
+
     [Fact]
     public async Task The_in_memory_learning_ports_give_the_same_answers()
     {

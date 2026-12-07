@@ -16,7 +16,7 @@ public static class LearningReadProjection
     public static IReadOnlyList<Guid> Batch(IReadOnlyCollection<Guid> ids)
     {
         ArgumentNullException.ThrowIfNull(ids);
-        var distinct = ids.Distinct().ToArray();
+        var distinct = ids.Distinct().Take(MaximumBatch + 1).ToArray();   // bounded before the size check
         Guard.Require(distinct.Length <= MaximumBatch, 400, $"At most {MaximumBatch} ids per read.");
         return distinct;
     }

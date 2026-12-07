@@ -162,7 +162,7 @@ public interface IRuntimeReader
     Task<IReadOnlyList<LearningItem>> ReadLearningItemsByIdsAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default)
     {
         var wanted = LearningReadProjection.Batch(ids);
-        return ReadAsync<IReadOnlyList<LearningItem>>(s => wanted.Select(id => s.Learning.GetValueOrDefault(id)).OfType<LearningItem>().ToArray(), ct);
+        return ReadAsync<IReadOnlyList<LearningItem>>(s => wanted.Select(id => s.Learning.GetValueOrDefault(id)).OfType<LearningItem>().OrderBy(c => c.Id).ToArray(), ct);
     }
     Task<LabLearningRead> ReadLabLearningAsync(CancellationToken ct = default) => ReadAsync(s =>
     {

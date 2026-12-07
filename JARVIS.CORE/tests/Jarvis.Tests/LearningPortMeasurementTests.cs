@@ -80,9 +80,10 @@ public sealed partial class PostgresSessionTests
                 var labIds = (await reader.ReadLabLearningAsync()).Cards.Select(c => c.Id).ToArray();
                 var batchPlan = await Plan("EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) SELECT \"Kind\",\"Id\",\"Json\",\"DueAt\" FROM \"RuntimeLearningRows\" WHERE \"Kind\"='Learning' AND \"Id\" = ANY(@ids)", "ids", ids);
                 var labCardPlan = await Plan("EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) SELECT \"Kind\",\"Id\",\"Json\",\"DueAt\" FROM \"RuntimeLearningRows\" WHERE \"Kind\"='Learning' AND jsonb_typeof(\"Json\"->'LabProvenance')='object'", null, null);
-                var labReviewPlan = await Plan("EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) SELECT \"Kind\",\"Id\",\"Json\",\"DueAt\" FROM \"RuntimeLearningRows\" WHERE \"Kind\"='Reviews' AND (\"Json\"->'Event'->>'LearningItemId')::uuid = ANY(@ids)", "ids", labIds);
-                var attemptedPlan = await Plan("EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) SELECT DISTINCT (\"Json\"->>'QuestionId')::uuid FROM \"RuntimeTrainingRows\" WHERE \"Kind\"='TrainingAttempts' AND (\"Json\"->>'QuestionId')::uuid = ANY(@ids) AND jsonb_typeof(\"Json\"->'DeletedAt') IS DISTINCT FROM 'string' AND (\"Json\"->>'Skipped')='false'", "ids", questions);
+                var labReviewPlan = await Plan("EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) SELECT \"Kind\",\"Id\",\"Json\",\"DueAt\" FROM \"RuntimeLearningRows\" WHERE \"Kind\"='Reviews' AND lower(\"Json\"->'Event'->>'LearningItemId') = ANY(@ids)", "ids", labIds.Select(id => id.ToString("D").ToLowerInvariant()).ToArray());
+                var attemptedPlan = await Plan("EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) SELECT DISTINCT (\"Json\"->>'QuestionId')::uuid FROM \"RuntimeTrainingRows\" WHERE \"Kind\"='TrainingAttempts' AND (\"Json\"->>'QuestionId')::uuid = ANY(@ids) AND jsonb_typeof(\"Json\"->'DeletedAt') IS DISTINCT FROM 'string' AND (\"Json\"->>'Skipped') IS DISTINCT FROM 'true'", "ids", questions);
                 Assert.Contains("Index", batchPlan.GetRawText(), StringComparison.Ordinal);
+                Assert.Contains("IX_RuntimeLearningRows_ReviewCard", labReviewPlan.GetRawText(), StringComparison.Ordinal);
                 double P95(List<double> values) => values.Order().ElementAt(47);
                 reports.Add(new { cards = count, labCards = count / 100, reviews = count, trainingAttempts = count, samples = 50, warmup = 5,
                     batchOf65P95Ms = P95(batch), labReadP95Ms = P95(lab), attemptedOf65P95Ms = P95(attempted), batchPlan, labCardPlan, labReviewPlan, attemptedPlan });
