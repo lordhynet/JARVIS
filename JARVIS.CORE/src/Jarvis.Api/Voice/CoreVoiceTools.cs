@@ -452,18 +452,35 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
         catch (Exception e) when (e is JsonException or InvalidOperationException or ArgumentException or FormatException or KeyNotFoundException)
         { return Failure("Malformed Core tool arguments. Use the declared schema and captured utterance ID."); }
     }
-    private Task<object> Context(string section, CancellationToken ct) => runtime.ReadAsync<object>(s => section switch {
-        // LPUB1 (ADR 0049 §1): Lab cards are never given to the voice model, so they are neither counted nor listed here.
-        "overview" => new { DueCards = s.Learning.Values.Count(c => c.LabProvenance is null && c.DueAt <= clock.GetUtcNow()),
-            StoryCount = s.Stories.Count, CloudConsentedActiveGoals = s.Goals.Values.Count(g => g.AllowCloudProcessing && g.Status == GoalStatus.Active),
-            modes = Enum.GetNames<TrainingMode>() },
+    // ADR 0063 slice 2: overview and due read through the learning ports, so the voice model's context never hydrates every card.
+    // LPUB1 (ADR 0049 §1) and ADR 0021 / 0056 §1a: Lab and private interview cards are never given to the voice model, so they are
+    // neither counted nor listed (LearningOverviewBuilder.General).
+    private async Task<object> Context(string section, CancellationToken ct)
+    {
+        var now = clock.GetUtcNow();
+        switch (section)
+        {
+            case "overview":
+                var overview = await runtime.ReadLearningOverviewAsync(now, ct);
+                return await runtime.ReadAsync<object>(s => new { DueCards = overview.DueNow, StoryCount = s.Stories.Count,
+                    CloudConsentedActiveGoals = s.Goals.Values.Count(g => g.AllowCloudProcessing && g.Status == GoalStatus.Active),
+                    modes = Enum.GetNames<TrainingMode>() }, ct);
+            case "due":
+                return (await LearningContextReads.DueGeneralAsync(runtime, now, LearningContextReads.ContextDueCount, ct))
+                    .Select(c => new { c.Id, Domain = c.Domain.ToString(), Prompt = Clip(c.Prompt, 700), c.DueAt }).ToArray();
+            case "stories": case "goals":
+                return await runtime.ReadAsync<object>(s => SnapshotSection(s, section), ct);
+            default:
+                throw new DomainException(400, "Unsupported context section.");
+        }
+    }
+
+    private static object SnapshotSection(RuntimeState s, string section) => section switch {
         "stories" => s.Stories.Values.OrderByDescending(x => x.UpdatedAt).Take(2).Select(x => new { x.Id, x.Version, Title = Clip(x.Content.Title, 120),
             Claims = (x.Content.CvClaims ?? []).Take(3).Select((text, index) => new { Index = index, Text = Clip(text, 300) }).ToArray(),
             Ownership = Clip(x.Content.PersonalOwnership, 400), Decision = Clip(x.Content.TechnicalDecisions, 400), Result = Clip(x.Content.Result, 300), verified = false }).ToArray(),
         "goals" => s.Goals.Values.Where(g => g.AllowCloudProcessing && g.Status == GoalStatus.Active).OrderBy(g => g.NextReviewAt).Take(3)
             .Select(g => new { g.Id, Title = Clip(g.Title, 120), Brief = Clip(g.Brief, 400), g.NextReviewAt, g.Deadline }).ToArray(),
-        "due" => s.Learning.Values.Where(c => c.LabProvenance is null && c.DueAt <= clock.GetUtcNow()).OrderBy(c => c.DueAt).Take(3)
-            .Select(c => new { c.Id, Domain = c.Domain.ToString(), Prompt = Clip(c.Prompt, 700), c.DueAt }).ToArray(),
         _ => throw new DomainException(400, "Unsupported context section.")
-    }, ct);
+    };
 }
