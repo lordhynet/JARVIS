@@ -42,7 +42,8 @@ export function initBudgetApproval({ api, node, button }) {
   function render(target, status, reload) {
     const token = ++generation;
     target.replaceChildren(node('h3', 'Monthly AI ceiling'));
-    if (!status || status.conversionBasis?.enabled !== true) { target.append(node('p', 'Budget approval is unavailable.', 'muted')); return; }
+    // BAC-L1: an outcome carried across a reload is dropped when the card can only say it is unavailable.
+    if (!status || status.conversionBasis?.enabled !== true) { carried = ''; target.append(node('p', 'Budget approval is unavailable.', 'muted')); return; }
     const message = node('p', '', 'muted'); message.setAttribute('role', 'status'); message.setAttribute('aria-live', 'polite');
     message.textContent = carried; carried = '';
     target.append(node('p', `${status.month} · ceiling ${money(status.ceilingGbp)} · committed ${money(status.committedGbp)}`));
