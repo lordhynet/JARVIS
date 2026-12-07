@@ -192,6 +192,7 @@ builder.Services.AddSingleton<Jarvis.Orchestrator.Intelligence.IIntelligenceEval
 builder.Services.AddSingleton<Jarvis.Orchestrator.Intelligence.ITextReasoningProvider>(s => s.GetRequiredService<TextReasoningService>());
 builder.Services.AddSingleton<ITextReasoningAdapter, OpenAiResponsesAdapter>();
 builder.Services.AddSingleton<ITextReasoningAdapter, AnthropicMessagesAdapter>();
+builder.Services.AddSingleton<ITextReasoningAdapter, GeminiGenerateContentAdapter>();
 builder.Services.AddSingleton<AiCoach>();
 builder.Services.AddSingleton<Jarvis.Orchestrator.Cqrs.Coaching.IAiAssessmentService>(s => s.GetRequiredService<AiCoach>());
 builder.Services.AddSingleton<AgentRuntime>();
