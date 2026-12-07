@@ -81,3 +81,20 @@ test('a disconnect while the lessons load leaves the section empty', async ({ pa
   await expect(section.getByLabel('Explanation', { exact: true }).locator('option')).toHaveCount(0);
   await expect(section.locator('[data-step]')).toHaveCount(0);
 });
+
+// BEX-M1: a disconnect while the capacity estimate is still in flight must not start an explanations read afterwards, and must leave
+// no error message behind.
+test('a disconnect during the capacity estimate starts no later explanations read and leaves the section empty', async ({ page }) => {
+  let release; const held = new Promise(resolve => { release = resolve; }); let holding = true;
+  await page.route('**/api/lab/v1/labs/capacity', async route => { if (holding) { holding = false; await held; } await route.continue(); });
+  let disconnected = false; const lateReads = [];
+  page.on('request', r => { if (disconnected && r.url().includes('/api/lab/v1/explanations')) lateReads.push(r.url()); });
+  const section = await openLab(page);
+  await expect.poll(() => holding).toBe(false);                               // the estimate is in flight
+  await page.evaluate(() => document.getElementById('disconnect').click()); disconnected = true;
+  release();
+  await page.waitForTimeout(500);
+  expect(lateReads).toEqual([]);
+  await expect(section.getByLabel('Explanation', { exact: true }).locator('option')).toHaveCount(0);
+  await expect(section.locator('[data-explanation-view]')).toHaveText('');
+});

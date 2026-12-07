@@ -320,8 +320,9 @@ export function initLabs({ api, node, button, notice, practise = () => {} }) {
       if (CAPACITY.every(spec => fields[spec.key].value === '')) restoreDefaults();
       if ([values, target, nodes, edges, start].every(field => field.value === '')) restoreAlgorithmDefaults();
       if (source.value === '') source.value = SAMPLE_MODEL;                                   // the model text too
-      await estimate();
-      await explanations.load();
+      // BEX-M1: start both reads together, so each takes its own generation before any await. A clear() during the estimate can't
+      // start an explanations read afterwards, and the explanations card doesn't wait on the estimate.
+      await Promise.all([estimate(), explanations.load()]);
     },
     clear() {
       explanations.clear();
