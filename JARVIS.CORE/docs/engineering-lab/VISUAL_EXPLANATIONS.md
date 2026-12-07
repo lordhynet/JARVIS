@@ -32,6 +32,8 @@ Core #261 and the phone #263, both reviewed and merged on 6 December 2026, repla
   picks. The export is held by the view model so the system save screen can't lose it; it starts only once the access check
   after returning confirms Lab mode, an unlocked phone and usable access. A refused, cancelled or failed export deletes the
   empty or partial file (or tells the owner to remove it) and always removes its working folder.
+- **Browser (ADR 0061, #279):** the same lessons in the Lab tab, stepped through with captions, prediction stops, a transcript
+  and Practise next. Captions only: no narration (browser speech may use a network voice) and no video export.
 - **No effect on learning state:** viewing never changes attempts, mastery, Forge configuration, owner ink or interview
   coaching.
 
