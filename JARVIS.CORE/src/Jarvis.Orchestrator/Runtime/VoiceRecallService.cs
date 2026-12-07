@@ -20,59 +20,86 @@ public sealed class VoiceRecallService(IRuntimeStore store, ISessionReader sessi
         var source = session.Messages?.LastOrDefault(m => m.Role == ChatRoles.User);
         if (action != "current") Guard.Require(source is not null && !source.Restricted && source.RequestId == sourceId, 409, "Use the latest unrestricted captured user speech for that review action.");
         // ADR 0063 slice 3a: every action except rate reads its cards through the narrow ports before the write, so it never hydrates
-        // every card. The recall rows it needs are cold state. A card that changes between this read and the write is caught by the
-        // recall fingerprint when the card is rated (under the store lock).
+        // every card. Rate (slice 3b) still decides from the authoritative card under the store lock, with no pre-read.
+        if (action == "rate") return (await AttemptAsync(sessionId, action, sourceId, rating, source, null, ct)).View;
+        // VRLP-M1: the recall rows can change between the pre-read and the write (a concurrent start, stop or reveal). The write
+        // detects a pre-read that no longer matches and changes nothing; the read then repeats, a bounded number of times.
         var startKey = VoicePracticeService.Operation("recall-start", sessionId, sourceId);
-        var needed = await store.ReadAsync(s =>
+        for (var pass = 1; pass <= MaximumPasses; pass++)
         {
-            var active = Active(s, sessionId);
-            var replay = s.VoiceRecalls.GetValueOrDefault(startKey);
-            var rated = s.VoiceRecalls.Values.FirstOrDefault(r => r.SessionId == sessionId && r.RatingUtteranceId == sourceId);
-            return (Ids: new[] { active?.CardId, replay?.CardId, rated?.CardId }.OfType<Guid>().ToArray(),
-                NeedsNext: action == "start" && active is null && replay is null);
-        }, ct);
-        var next = needed.NeedsNext ? (await LearningContextReads.DueGeneralAsync(store, clock.GetUtcNow(), 1, ct)).FirstOrDefault() : null;
-        var cards = needed.Ids.Length == 0 && next is null ? new Dictionary<Guid, LearningItem>()
-            : (await store.ReadLearningItemsByIdsAsync(needed.Ids.Append(next?.Id ?? Guid.Empty).Where(id => id != Guid.Empty).ToArray(), ct)).ToDictionary(c => c.Id);
-        return await store.UpdateAsync(s =>
+            var needed = await store.ReadAsync(s =>
+            {
+                var active = Active(s, sessionId);
+                var replay = s.VoiceRecalls.GetValueOrDefault(startKey);
+                return (Ids: new[] { active?.CardId, replay?.CardId }.OfType<Guid>().ToArray(),
+                    NeedsNext: action == "start" && active is null && replay is null);
+            }, ct);
+            // VRLP-L1: a new start uses the card the paged due read returned; it isn't read twice.
+            var next = needed.NeedsNext ? (await LearningContextReads.DueGeneralAsync(store, clock.GetUtcNow(), 1, ct)).FirstOrDefault() : null;
+            var cards = needed.Ids.Length == 0 ? new Dictionary<Guid, LearningItem>()
+                : (await store.ReadLearningItemsByIdsAsync(needed.Ids, ct)).ToDictionary(c => c.Id);
+            if (next is not null) cards[next.Id] = next;
+            var outcome = await AttemptAsync(sessionId, action, sourceId, rating, source, new PreRead(needed.Ids.ToHashSet(), needed.NeedsNext, next, cards), ct);
+            if (!outcome.Stale) return outcome.View;
+        }
+        throw new DomainException(409, "The review changed while it was being read. Try again.");
+    }
+
+    public const int MaximumPasses = 3;
+    private sealed record PreRead(IReadOnlySet<Guid> Queried, bool NeedsNext, LearningItem? Next, IReadOnlyDictionary<Guid, LearningItem> Cards);
+    private sealed record Outcome(bool Stale, VoiceRecallView? View);
+    private static readonly Outcome Stale = new(true, null);
+
+    private Task<Outcome> AttemptAsync(Guid sessionId, string action, Guid sourceId, string rating, ChatMessage? source,
+        PreRead? pre, CancellationToken ct)
+    {
+        return store.UpdateAsync<Outcome>(s =>
         {
-            // Rate decides its write from the card under the lock; every other action uses the cards read above.
-            Func<Guid, LearningItem?> lookup = action == "rate" ? id => s.Learning.GetValueOrDefault(id) : id => cards.GetValueOrDefault(id);
+            // Rate decides its write from the card under the lock; every other action uses the cards read before the write.
+            Func<Guid, LearningItem?> lookup = pre is null ? id => s.Learning.GetValueOrDefault(id) : id => pre.Cards.GetValueOrDefault(id);
+            Outcome Done(VoiceRecallView? view) => new(false, view);
             Guard.Require(!s.RetiredSessions.Contains(sessionId), 409, "This conversation was retired.");
             var now = clock.GetUtcNow(); var active = Active(s, sessionId);
             var startId = VoicePracticeService.Operation("recall-start", sessionId, sourceId);
             // Completed operations replay without advancing another card or scheduling twice.
-            if (action == "start" && s.VoiceRecalls.TryGetValue(startId, out var started)) return View(s, started, lookup);
+            if (pre is not null) {
+                // The pre-read must still describe the recall rows; otherwise change nothing and read again.
+                var replay = s.VoiceRecalls.GetValueOrDefault(startId);
+                if (active is not null && !pre.Queried.Contains(active.CardId)) return Stale;
+                if (action == "start" && replay is not null && !pre.Queried.Contains(replay.CardId)) return Stale;
+                if (action == "start" && active is null && replay is null && !pre.NeedsNext) return Stale;
+            }
+            if (action == "start" && s.VoiceRecalls.TryGetValue(startId, out var started)) return Done(View(s, started, lookup));
             if (action == "rate" && s.VoiceRecalls.Values.FirstOrDefault(r => r.SessionId == sessionId && r.RatingUtteranceId == sourceId) is { } rated)
             {
                 Guard.Require(rated.Rating?.ToString() == rating, 409, "That utterance already recorded a different rating.");
-                return View(s, rated, lookup);
+                return Done(View(s, rated, lookup));
             }
-            if (action == "current") return active is null ? null : View(s, active, lookup);
+            if (action == "current") return Done(active is null ? null : View(s, active, lookup));
             if (action == "start")
             {
-                if (active is not null) return View(s, active, lookup);
+                if (active is not null) return Done(View(s, active, lookup));
                 Guard.Require(s.VoiceRecalls.Count < 1000, 409, "Voice recall history is full; apply retention before starting more.");
-                // The earliest general (not Lab, not private) due card, chosen by the paged read above.
-                var card = next is null ? null : cards.GetValueOrDefault(next.Id);
-                if (card is null) return null;
+                // The earliest general (not Lab, not private) due card, as the paged due read returned it; rechecked here.
+                var card = pre!.Next;
+                if (card is null || !LearningOverviewBuilder.General(card) || card.DueAt > now) return Done(null);
                 var recall = new VoiceRecall(startId, sessionId, card.Id, Fingerprint(card), "Question", sourceId, now, now);
-                s.VoiceRecalls.Add(recall.Id, recall); return View(s, recall, lookup);
+                s.VoiceRecalls.Add(recall.Id, recall); return Done(View(s, recall, lookup));
             }
             if (action == "stop")
             {
-                if (active is null) return null;
-                var stopped = active with { Status = "Cancelled", UpdatedAt = now }; s.VoiceRecalls[stopped.Id] = stopped; return View(s, stopped, lookup);
+                if (active is null) return Done(null);
+                var stopped = active with { Status = "Cancelled", UpdatedAt = now }; s.VoiceRecalls[stopped.Id] = stopped; return Done(View(s, stopped, lookup));
             }
             Guard.Require(active is not null, 409, "Start a due-card review first.");
             var item = Card(lookup, active);
             if (action == "reveal")
             {
-                if (active.Status == "Rating" && active.AnswerUtteranceId == sourceId) return View(s, active, lookup);
+                if (active.Status == "Rating" && active.AnswerUtteranceId == sourceId) return Done(View(s, active, lookup));
                 Guard.Require(active.Status == "Question" && sourceId != active.StartUtteranceId && source!.At >= active.CreatedAt,
                     409, "Wait for the user to attempt the question before revealing its reference.");
                 var revealed = active with { Status = "Rating", AnswerUtteranceId = sourceId, UpdatedAt = now };
-                s.VoiceRecalls[revealed.Id] = revealed; return View(s, revealed, lookup);
+                s.VoiceRecalls[revealed.Id] = revealed; return Done(View(s, revealed, lookup));
             }
             Guard.Require(active.Status == "Rating" && sourceId != active.AnswerUtteranceId && source!.At >= active.UpdatedAt,
                 409, "Reveal the reference, then ask the user for Again, Hard, Good or Easy.");
@@ -83,7 +110,7 @@ public sealed class VoiceRecallService(IRuntimeStore store, ISessionReader sessi
             var chosen = Enum.Parse<ReviewRating>(rating);
             LearningService.Apply(s, item.Id, new(VoicePracticeService.Operation("recall-rate", sessionId, sourceId), chosen, 0), now, "not_measured");
             var complete = active with { Status = "Completed", RatingUtteranceId = sourceId, Rating = chosen, UpdatedAt = now };
-            s.VoiceRecalls[complete.Id] = complete; return View(s, complete, lookup);
+            s.VoiceRecalls[complete.Id] = complete; return Done(View(s, complete, lookup));
         }, ct);
     }
     private static LearningItem Card(Func<Guid, LearningItem?> lookup, VoiceRecall recall)

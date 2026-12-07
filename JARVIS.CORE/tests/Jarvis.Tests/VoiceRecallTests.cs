@@ -76,15 +76,56 @@ public sealed class VoiceRecallTests
 
     // Forwards to the real store, but any callback that reaches for s.Learning or s.Reviews fails the test. The narrow ports are
     // answered by the real store, as PostgreSQL answers them from rows.
+    // VRLP-M1: a concurrent start lands between current's pre-read and its write; current must return that recall, not a false
+    // "card changed" refusal.
+    [Fact]
+    public async Task A_concurrent_start_between_the_pre_read_and_the_write_is_read_again()
+    {
+        using var host = new ProviderFactory(_ => throw new InvalidOperationException()); var services = host.Services;
+        var (session, card) = await Setup(services);
+        var store = services.GetRequiredService<IRuntimeStore>(); var sessionReader = services.GetRequiredService<ISessionReader>();
+        var other = new VoiceRecallService(store, sessionReader, TimeProvider.System);
+        var guarded = new NoHydrationStore(store);
+        var start = await Say(services, session, "Review my cards");
+        guarded.BeforeFirstUpdate = () => other.RunAsync(session, "start", start, "None", default);
+        var current = await new VoiceRecallService(guarded, sessionReader, TimeProvider.System).RunAsync(session, "current", Guid.Empty, "None", default);
+        Assert.Equal(card, current!.CardId); Assert.Equal("Question", current.Status);
+        Assert.True(guarded.Updates >= 2);
+    }
+
+    // VRLP-M1: a concurrent stop lands between start's pre-read (which saw an active recall) and its write; start must begin a
+    // fresh recall on the due card, not report that nothing is due.
+    [Fact]
+    public async Task A_concurrent_stop_between_the_pre_read_and_the_write_still_starts()
+    {
+        using var host = new ProviderFactory(_ => throw new InvalidOperationException()); var services = host.Services;
+        var (session, card) = await Setup(services);
+        var store = services.GetRequiredService<IRuntimeStore>(); var sessionReader = services.GetRequiredService<ISessionReader>();
+        var other = new VoiceRecallService(store, sessionReader, TimeProvider.System);
+        await other.RunAsync(session, "start", await Say(services, session, "Review"), "None", default);
+        var again = await Say(services, session, "Start a review");
+        var guarded = new NoHydrationStore(store);
+        guarded.BeforeFirstUpdate = () => other.RunAsync(session, "stop", again, "None", default);
+        var started = await new VoiceRecallService(guarded, sessionReader, TimeProvider.System).RunAsync(session, "start", again, "None", default);
+        Assert.NotNull(started); Assert.Equal(card, started!.CardId); Assert.Equal("Question", started.Status);
+    }
+
     private sealed class NoHydrationStore(IRuntimeStore inner) : IRuntimeStore
     {
         public int Guarded { get; private set; }
+        public int Updates { get; private set; }
+        public Func<Task>? BeforeFirstUpdate { get; set; }
         private Func<RuntimeState, T> Guard<T>(Func<RuntimeState, T> f) => s => {
             Guarded++; s.DeferLearningProperties(() => throw new InvalidOperationException("hydration not allowed in this path"));
             // The in-memory store serialises the state after the callback; lift the guard (a no-op loader) once the callback is done.
             var result = f(s); s.DeferLearningProperties(() => { }); return result; };
         public Task<T> ReadAsync<T>(Func<RuntimeState, T> read, CancellationToken ct = default) => inner.ReadAsync(Guard(read), ct);
-        public Task<T> UpdateAsync<T>(Func<RuntimeState, T> update, CancellationToken ct = default) => inner.UpdateAsync(Guard(update), ct);
+        public async Task<T> UpdateAsync<T>(Func<RuntimeState, T> update, CancellationToken ct = default)
+        {
+            Updates++;
+            if (BeforeFirstUpdate is { } hook) { BeforeFirstUpdate = null; await hook(); }
+            return await inner.UpdateAsync(Guard(update), ct);
+        }
         public Task<LearningDuePage> ReadDueLearningPageAsync(DateTimeOffset cutoff, int size = 50, LearningDueCursor? after = null, CancellationToken ct = default) =>
             inner.ReadDueLearningPageAsync(cutoff, size, after, ct);
         public Task<IReadOnlyList<LearningItem>> ReadLearningItemsByIdsAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default) =>
