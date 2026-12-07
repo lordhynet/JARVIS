@@ -47,6 +47,9 @@ public sealed record ProgrammeCheckIn(Guid Id, int Week, string Note, DateTimeOf
 public sealed record ImprovementProgramme(Guid Id, string LocalStartDate, string TimeZone, int Revision, DateTimeOffset CreatedAt, IReadOnlyList<ProgrammeCheckIn> CheckIns, DateTimeOffset? DeletedAt = null);
 public sealed record ProgrammeView(ImprovementProgramme? Programme, int CurrentWeek, IReadOnlyList<ProgrammeWeek> Weeks, string ProgressSource);
 public sealed record ProductModule(string Id, string Title, string Status, IReadOnlyList<string> Available, IReadOnlyList<string> Remaining);
+/// <summary>ADR 0074: the post-session summary for the paired phone. A private session carries counts and pace only.</summary>
+public sealed record SessionSummary(Guid SessionId, bool Private, int QuestionsAttempted, IReadOnlyList<string> Questions,
+    IReadOnlyList<string> WeakTopics, double? WordsPerMinute, string? PaceLabel, string Pacing, string? NextDrill, string Spoken);
 public sealed record SessionReview(Guid SessionId, string Title, string Fingerprint, int TechnicalAttempts, int SkippedQuestions,
     int CoachingAttempts, int UserMessages, IReadOnlyList<string> Questions, IReadOnlyList<WeakDomain> SelfRatedDomains,
     IReadOnlyList<TextObservation> TextObservations, IReadOnlyList<string> NextDrills, string AssessmentSource);

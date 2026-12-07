@@ -40,6 +40,10 @@ public static class CoreRoutes
     public static IReadOnlyList<string> CompanionPost { get; } =
         Array.AsReadOnly(new[] { Devices, VoicePrepare, VoiceWakeCandidates, VoiceTickets, VoiceLocalRelease, DeviceHeartbeat, Jarvis.Contracts.RecordingProtocol.Capture, VoiceHandoff });
 
+    // ADR 0074: the post-session summary, for a paired device holding that session's audio lease. Companion credentials only.
+    public const string DeviceSessionSummary = "/api/device/sessions/{id:guid}/summary";
+    public static IReadOnlyList<string> CompanionSummaryGet { get; } = Array.AsReadOnly(new[] { DeviceSessionSummary });
+
     // Command executors use paired credentials. This contract is separate from the Android audio client.
     public static IReadOnlyList<string> CompanionCommandPost { get; } = Array.AsReadOnly(new[] { DeviceCommandClaim, DeviceCommandReceipts });
 }

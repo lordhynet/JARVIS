@@ -57,7 +57,8 @@ public sealed class CqrsArchitectureTests
             .Where(endpoint => endpoint.Metadata.GetOrderedMetadata<IAuthorizeData>().Any(policy => policy.Policy == CorePolicies.Companion))
             .SelectMany(endpoint => (endpoint.Metadata.GetMetadata<HttpMethodMetadata>()?.HttpMethods ?? [])
                 .Select(method => method + " /" + endpoint.RoutePattern.RawText!.Trim('/')));
-        Assert.Equal(CoreRoutes.CompanionCommandPost.Select(path => "POST " + path).Order(),
+        // ADR 0074: the session summary is the one companion-only GET.
+        Assert.Equal(CoreRoutes.CompanionCommandPost.Select(path => "POST " + path).Concat(CoreRoutes.CompanionSummaryGet.Select(path => "GET " + path)).Order(),
             commandRoutes.Order());
 
         var bootstrap = Assert.Single(endpoints, endpoint =>
