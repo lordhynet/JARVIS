@@ -28,7 +28,8 @@ public static class LabExplanationCatalog
             new("Protect the business action", "An idempotency key and an atomic check with the business write can make repeated processing safe. This diagram does not execute payments.",
                 "Use a stable idempotency key and an atomic business write to handle repeats safely. This is an illustration, not a payment simulation.", ["Worker", "Key + write", "Recorded result"], 0, 1, 10, false)
         ])),
-        WithLimits(new("web-request", 1, "What happens when you open a page", "web.request",
+        // Version 2 (ADR 0060): a practice link added; playback and export are unchanged from version 1.
+        WithLimits(new("web-request", 2, "What happens when you open a page", "web.request",
             "A restaurant analogy simplifies the journey. Networks add DNS, secure connections, many services and failure cases; one response may lead to more requests.",
         [
             new("Start with an order", "A diner asks a waiter for a meal. The waiter carries the request to the kitchen.",
@@ -62,7 +63,7 @@ public static class LabExplanationCatalog
     ];
 
     // ADR 0060: hand-chosen links from a lesson version to existing question versions. No inference, tags or model. Changing a
-    // link means a new lesson version. Web requests has none until an authored question covers it.
+    // link means a new lesson version.
     private static readonly IReadOnlyDictionary<(string Id, int Version), (Guid Question, int Version)[]> PracticeLinks =
         new Dictionary<(string, int), (Guid, int)[]>
         {
@@ -72,6 +73,7 @@ public static class LabExplanationCatalog
                 (Guid.Parse("735a3100-44bf-4f9b-8db5-000000000045"), 1),   // A queue between services
                 (Guid.Parse("735a3100-44bf-4f9b-8db5-000000000008"), 1),   // Idempotent command contract
             ],
+            [("web-request", 2)] = [(Guid.Parse("735a3100-44bf-4f9b-8db5-000000000065"), 1)],   // From address bar to page
             [("cache", 2)] = [(Guid.Parse("735a3100-44bf-4f9b-8db5-000000000030"), 1)],   // A cache that doesn't lie
         };
 
