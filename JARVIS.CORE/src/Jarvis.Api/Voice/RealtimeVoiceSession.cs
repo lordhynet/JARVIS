@@ -38,6 +38,7 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
     private UsageReservation reservation = null!;
     private string model = "";
     private string instructions = "";
+    private IReadOnlyList<Guid> windowTimers = [];   // ADR 0072 R3: timers carried by the current instructions
     private string persona = "";
     private int reservedPromptBytes;
     private bool dispatched;
@@ -137,6 +138,7 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
 
     private async Task<string> ReadInstructionsAsync(CancellationToken ct)
     {
+        windowTimers = [];
         if (windowLocked || await runtime.ReadAsync(s => VoiceAccessRules.Restricted(s, lease.SessionId), ct))
         {
             sessionId = lease.SessionId;
@@ -146,6 +148,9 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
         }
         var travel = await tools.TravelContextAsync(ct);
         var travelText = travel.Length == 0 ? "" : "\n" + travel;
+        // ADR 0072 R3: due timers ride this window (never a locked one); their bytes come out of the same budget as travel.
+        var due = await tools.DueTimersAsync(ct);
+        travelText += Jarvis.Orchestrator.Workflows.Timers.VoiceText(due);
         var session = await sessions.GetAsync(lease.SessionId, ct);
         Guard.Require(session is not null, 404, "Session not found.");
         if (!ReferenceEquals(VoiceConversationMemory.RefreshSummary(session), session))
@@ -165,7 +170,8 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
             s.TrainingDrills.Values.Where(item => item.SessionId == session.Id && item.Status == "Active")
                 .OrderByDescending(item => item.CreatedAt).ThenBy(item => item.Id).FirstOrDefault()?.Mode), ct);
         // Lineage of what this window shows the model (off by default). Saved travel context has no checkable version.
-        await tools.RecordWindowContextAsync(session.Id, practice, ct, unverifiable: travel.Length > 0);
+        await tools.RecordWindowContextAsync(session.Id, practice, ct, unverifiable: travel.Length > 0 || due.Count > 0);
+        windowTimers = due.Select(t => t.Id).ToArray();
         recommendedMode = VoiceModePolicy.Recommend(session.Activity, drill);
         return RealtimeVoicePrompt.Build(persona, contextText, JsonSerializer.Serialize(practice), continuing: number > 1 || client.LocalGreeting) + travelText;
     }
@@ -316,6 +322,8 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
             if (downstream.IsCompleted) return await StopBeforeDispatchAsync(downstream);
             dispatched = true;
             await ConfigureProviderAsync(model, instructions);
+            // ADR 0072 R3: marked announced only once a window carrying the timers is configured; a discarded prepared window marks nothing.
+            if (windowTimers.Count > 0) await tools.MarkTimersAnnouncedAsync(windowTimers, timeout.Token);
             started = clock.GetTimestamp();
             timeout.CancelAfter(TimeSpan.FromSeconds(window.Seconds + 5));
 

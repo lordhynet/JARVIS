@@ -31,6 +31,9 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
     public const string DebriefName = "core_interview_debrief";
     public const string DebriefGuidance = "To debrief an interview privately, open the Interviews tab in the browser, choose the interview (or add it), tick the cloud voice consent and press Debrief by voice. JARVIS then asks for each question you remember and your answer in its own private conversation. Nothing is recorded in this conversation.";
     public Task<string> TravelContextAsync(CancellationToken ct) => travel?.PublicContextAsync(ct) ?? Task.FromResult("");
+    // ADR 0072 R3: due, unannounced timers for an unlocked window's instructions, and marking them once that window is configured.
+    public async Task<IReadOnlyList<AgentNotification>> DueTimersAsync(CancellationToken ct) => timers is null ? [] : await timers.DueForVoiceAsync(ct);
+    public Task MarkTimersAnnouncedAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct) => timers?.MarkAnnouncedAsync(ids, ct) ?? Task.CompletedTask;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static object Schema(Dictionary<string, object> properties) => new {
         type = "object", properties, required = properties.Keys.ToArray(), additionalProperties = false
