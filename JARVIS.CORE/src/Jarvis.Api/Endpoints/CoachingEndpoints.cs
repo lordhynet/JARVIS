@@ -12,6 +12,8 @@ public static class CoachingEndpoints
         app.MapGet("/api/modules", () => ProductModules.All).RequireAuthorization(Jarvis.Api.Security.CorePolicies.Owner);
         var group = app.MapGroup("/api/coaching").WithTags("Coaching").RequireAuthorization(Jarvis.Api.Security.CorePolicies.Owner);
         group.MapGet("/exercises", () => CoachingCatalog.Exercises);
+        // ADR 0071 (CPT-M1): the practice-guide table the delivery labels compare against, with its version.
+        group.MapGet("/pace-guides", () => new { version = PaceTargets.Version, guides = PaceTargets.Guides.Values.OrderBy(g => g.Context, StringComparer.Ordinal).ToArray() });
         group.MapGet("/delivery", (Guid? sessionId, IQueryHandler<GetSpeechDelivery, IReadOnlyList<SpeechDeliverySession>> handler, CancellationToken ct) => handler.HandleAsync(new(sessionId), ct));
         group.MapGet("/scenarios", (IQueryHandler<ListCoachingScenarios, IReadOnlyList<ScenarioAvailability>> handler, CancellationToken ct) => handler.HandleAsync(new(), ct));
         group.MapGet("/sessions/{id:guid}/scenario-debriefs", (Guid id, IQueryHandler<GetScenarioDebriefs, IReadOnlyList<CoachingScenarioDebrief>> handler, CancellationToken ct) => handler.HandleAsync(new(id), ct));

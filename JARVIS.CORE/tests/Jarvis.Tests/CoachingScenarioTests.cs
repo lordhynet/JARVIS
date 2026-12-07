@@ -62,6 +62,10 @@ public sealed class CoachingScenarioTests
         var scenario = question.GetProperty("result").GetProperty("scenario"); Assert.Equal(3, scenario.GetProperty("answers").GetInt32());
         Assert.Equal(3, scenario.GetProperty("evidence").GetArrayLength()); Assert.Contains("not an independent competence grade", scenario.GetProperty("assessmentKind").GetString());
         Assert.Equal(3, scenario.GetProperty("delivery")[0].GetProperty("turns").GetInt32());
+        // ADR 0071 (CPT-M2): the debrief's delivery carries the scenario's practice-guide context.
+        Assert.Equal(PaceTargets.Scenarios[key], scenario.GetProperty("delivery")[0].GetProperty("paceContext").GetString());
+        Assert.Equal(PaceTargets.Version, scenario.GetProperty("delivery")[0].GetProperty("paceGuideVersion").GetString());
+        Assert.False(string.IsNullOrEmpty(scenario.GetProperty("delivery")[0].GetProperty("paceLabel").GetString()));
         Assert.Empty(await services.GetRequiredService<IRuntimeStore>().ReadAsync(s => s.UsageReservations));
         Assert.Equal(3, await services.GetRequiredService<IRuntimeStore>().ReadAsync(s => s.CoachingAttempts.Count));
         using var owner = host.CreateClient(); owner.DefaultRequestHeaders.Add("X-Jarvis-Key", JarvisApiFactory.TestKey);

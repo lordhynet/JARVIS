@@ -93,20 +93,29 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
       debrief.scores.forEach(s => el('p', s.dimension + ': ' + s.score + '/' + s.maximum + ' · ' + s.basis, row));
       debrief.followUps.forEach(f => el('p', 'Next: ' + f, row));
       debrief.evidence.forEach(e => { const item = el('small', 'Saved answer ' + e.attemptId + ' · revision ' + e.revision + (e.voiceTurnId ? ' · captured speech linked' : ' · speech timing unavailable'), row); item.style.overflowWrap = 'anywhere'; });
-      for (const delivery of debrief.delivery) el('p', 'Answer pace: ' + (delivery.wordsPerMinute == null ? 'unavailable' : delivery.wordsPerMinute + ' words/min') + ' · fillers ' + delivery.fillers + ' · I ' + delivery.firstPersonSingular + ' / we ' + delivery.firstPersonPlural, row);
+      for (const delivery of debrief.delivery) el('p', 'Answer pace: ' + (delivery.wordsPerMinute == null ? 'unavailable' : delivery.wordsPerMinute + ' words/min') + ' · fillers ' + delivery.fillers + ' · I ' + delivery.firstPersonSingular + ' / we ' + delivery.firstPersonPlural + paceText(delivery), row);
     }
   }
+  // ADR 0071: a practice-guide comparison, shown only when Core labelled the turn or session (never for unlinked or mixed ones).
+  let paceGuides = null;
+  function paceText(x) {
+    if (!x || !x.paceContext) return '';
+    const guide = paceGuides?.guides?.find(g => g.context === x.paceContext);
+    const range = guide ? ' ' + guide.minimumWordsPerMinute + '–' + guide.maximumWordsPerMinute + ' words/min' : '';
+    return ' · ' + x.paceContext + ' guide' + range + ': ' + x.paceLabel + (x.quietLabel ? ', ' + x.quietLabel : '') + ' (' + x.paceGuideVersion + ', guidance only)';
+  }
   async function loadDelivery() {
+    paceGuides = await api('/coaching/pace-guides').catch(() => null);
     const sessions = await api('/coaching/delivery'); deliveryBox.replaceChildren(); el('h3', 'Speech delivery', deliveryBox);
     el('p', 'Unrestricted user speech only. Pace uses captured duration. Fillers and the point-first opening score (0–2) are English text heuristics. Pause ratio uses quiet intervals within captured speech, not time between speakers.', deliveryBox, 'muted');
     if (!sessions.length) el('p', 'No eligible voice turns yet. Timing is never inferred for typed answers.', deliveryBox);
     for (const session of sessions) {
       const entry = el('details', '', deliveryBox, 'list-item');
       el('summary', 'Session ' + session.sessionId.slice(0, 8) + ' · ' + session.turns + ' turns · ' + session.words + ' words', entry);
-      el('p', 'Pace: ' + (session.wordsPerMinute == null ? 'unavailable' : session.wordsPerMinute + ' words/min') + ' · Filler candidates: ' + session.fillers + ' · I: ' + session.firstPersonSingular + ' · We: ' + session.firstPersonPlural, entry);
+      el('p', 'Pace: ' + (session.wordsPerMinute == null ? 'unavailable' : session.wordsPerMinute + ' words/min') + ' · Filler candidates: ' + session.fillers + ' · I: ' + session.firstPersonSingular + ' · We: ' + session.firstPersonPlural + paceText(session), entry);
       el('p', 'Pause ratio: ' + (session.pauseRatio == null ? 'unavailable' : Math.round(session.pauseRatio * 100) + '% (quiet-audio heuristic)') + ' · Opening score: ' + session.openingScore + '/2', entry);
       const trend = el('ol', '', entry);
-      for (const turn of session.trend) el('li', new Date(turn.at).toLocaleTimeString() + ' · ' + turn.words + ' words · ' + (turn.wordsPerMinute == null ? 'pace unavailable' : turn.wordsPerMinute + ' words/min') + ' · fillers ' + turn.fillers + ' · opening ' + turn.openingScore + '/2', trend);
+      for (const turn of session.trend) el('li', new Date(turn.at).toLocaleTimeString() + ' · ' + turn.words + ' words · ' + (turn.wordsPerMinute == null ? 'pace unavailable' : turn.wordsPerMinute + ' words/min') + ' · fillers ' + turn.fillers + ' · opening ' + turn.openingScore + '/2' + paceText(turn), trend);
     }
   }
   action(coaching, 'Review current session', async () => {

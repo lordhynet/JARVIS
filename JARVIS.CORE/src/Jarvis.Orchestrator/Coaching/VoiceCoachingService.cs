@@ -215,6 +215,6 @@ public sealed class VoiceCoachingService(IRuntimeStore store, ISessionReader ses
         var scoped = new RuntimeState { VoiceTurns = state.VoiceTurns.Where(p => answers.Contains(p.Key)).ToDictionary(), RetiredSessions = state.RetiredSessions };
         return new(scenario.Key, scenario.Title, practice.Status, attempts.Length, scores,
             scores.Where(s => s.Score < s.Maximum).Take(3).Select(s => scenario.Rubric.Single(r => r.Dimension == s.Dimension).Description).ToArray(),
-            attempts.Select((a, i) => new ScenarioEvidence(a.Id, a.Revision, VoiceFor(i), a.StoryId, a.StoryVersion)).ToArray(), SpeechDelivery.Sessions(scoped));
+            attempts.Select((a, i) => new ScenarioEvidence(a.Id, a.Revision, VoiceFor(i), a.StoryId, a.StoryVersion)).ToArray(), SpeechDelivery.Sessions(scoped, contextOf: _ => PaceTargets.ForCoaching(practice)));
     }
 }
