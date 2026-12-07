@@ -46,6 +46,51 @@ public sealed class VoiceRecallTests
         Assert.Equal("not_measured", saved.Event.TimingSource); Assert.Equal(TimeSpan.Zero, saved.Event.ResponseTime);
         Assert.Equal(card, saved.Event.LearningItemId); Assert.True(saved.Result.DueAt > DateTimeOffset.UtcNow);
     }
+    // ADR 0063 slice 3a: start, current, reveal and stop never touch the whole learning store; cards come from the narrow ports,
+    // and private or Lab cards due first are skipped by paging. Rate (slice 3b) still decides under the store lock.
+    [Fact]
+    public async Task Recall_start_current_reveal_and_stop_read_cards_through_the_ports()
+    {
+        using var host = new ProviderFactory(_ => throw new InvalidOperationException()); var services = host.Services;
+        var (session, card) = await Setup(services);
+        var store = services.GetRequiredService<IRuntimeStore>();
+        var early = DateTimeOffset.UtcNow.AddDays(-30);
+        await store.UpdateAsync(s => {
+            for (var i = 0; i < 60; i++) {
+                var hidden = new LearningItem(Guid.NewGuid(), LearningDomain.Databases, "PRIVATE_PROMPT", "PRIVATE_ANSWER", 1, 5, early.AddMinutes(i), early,
+                    InterviewRecordId: i % 2 == 0 ? Guid.NewGuid() : null,
+                    LabProvenance: i % 2 == 1 ? new LabProvenance(Guid.NewGuid(), "s", "a", "CC BY 4.0", false) : null);
+                s.Learning[hidden.Id] = hidden;
+            }
+            s.Learning[card] = s.Learning[card] with { DueAt = DateTimeOffset.UtcNow.AddMinutes(-1) }; return true; });
+        var guarded = new NoHydrationStore(store);
+        var recall = new VoiceRecallService(guarded, services.GetRequiredService<ISessionReader>(), TimeProvider.System);
+        var question = await recall.RunAsync(session, "start", await Say(services, session, "Review my cards"), "None", default);
+        Assert.Equal(card, question!.CardId); Assert.DoesNotContain("PRIVATE", question.Prompt);
+        Assert.Equal(question.RecallId, (await recall.RunAsync(session, "current", Guid.Empty, "None", default))!.RecallId);
+        var revealed = await recall.RunAsync(session, "reveal", await Say(services, session, "Bonjour"), "None", default);
+        Assert.Equal("Bonjour", revealed!.Reference);
+        Assert.Equal("Cancelled", (await recall.RunAsync(session, "stop", await Say(services, session, "Stop"), "None", default))!.Status);
+        Assert.True(guarded.Guarded > 0);
+    }
+
+    // Forwards to the real store, but any callback that reaches for s.Learning or s.Reviews fails the test. The narrow ports are
+    // answered by the real store, as PostgreSQL answers them from rows.
+    private sealed class NoHydrationStore(IRuntimeStore inner) : IRuntimeStore
+    {
+        public int Guarded { get; private set; }
+        private Func<RuntimeState, T> Guard<T>(Func<RuntimeState, T> f) => s => {
+            Guarded++; s.DeferLearningProperties(() => throw new InvalidOperationException("hydration not allowed in this path"));
+            // The in-memory store serialises the state after the callback; lift the guard (a no-op loader) once the callback is done.
+            var result = f(s); s.DeferLearningProperties(() => { }); return result; };
+        public Task<T> ReadAsync<T>(Func<RuntimeState, T> read, CancellationToken ct = default) => inner.ReadAsync(Guard(read), ct);
+        public Task<T> UpdateAsync<T>(Func<RuntimeState, T> update, CancellationToken ct = default) => inner.UpdateAsync(Guard(update), ct);
+        public Task<LearningDuePage> ReadDueLearningPageAsync(DateTimeOffset cutoff, int size = 50, LearningDueCursor? after = null, CancellationToken ct = default) =>
+            inner.ReadDueLearningPageAsync(cutoff, size, after, ct);
+        public Task<IReadOnlyList<LearningItem>> ReadLearningItemsByIdsAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default) =>
+            inner.ReadLearningItemsByIdsAsync(ids, ct);
+    }
+
     [Theory]
     [InlineData("I don't think that was good", "Good")]
     [InlineData("Good or hard?", "Good")]
