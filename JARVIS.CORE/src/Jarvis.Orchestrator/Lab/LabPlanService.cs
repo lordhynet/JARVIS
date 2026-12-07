@@ -25,7 +25,9 @@ public sealed record LabRecallQueueView(int Minutes, IReadOnlyList<LearningDomai
 /// be the latest revision (a stale base is a 409), and the order comes from the evidence in that same transaction. Nothing is generated
 /// or paid; only topic keys and counts are stored.
 /// </summary>
-public sealed class LabPlanService(ICoreTransaction transaction, TimeProvider clock)
+// ADR 0063 §5: each operation reads every Lab card and its reviews through the narrow Lab read before its unit of work, and uses only
+// those rows inside it, never the whole learning store. A review between the read and the write moves evidence by that one review.
+public sealed class LabPlanService(ICoreTransaction transaction, TimeProvider clock, IRuntimeReader runtime)
 {
     public const string OwnerScope = LabNotebookService.OwnerScope;
     public const int HistoryShown = 20;
@@ -47,7 +49,14 @@ public sealed class LabPlanService(ICoreTransaction transaction, TimeProvider cl
         var pins = Topics(request.Pins, "Pinned topics"); var skips = Topics(request.Skips, "Skipped topics");
         Guard.Require(!pins.Intersect(skips).Any(), 400, "A topic can't be both pinned and skipped.");
         var hash = InputHash(request, pins, skips);
-        return transaction.ExecuteAsync(async w =>
+        return ReplanCoreAsync(request, pins, skips, hash, ct);
+    }
+
+    private async Task<LabPlanRevisionRecord> ReplanCoreAsync(LabPlanRequest request, IReadOnlyList<LearningDomain> pins,
+        IReadOnlyList<LearningDomain> skips, string hash, CancellationToken ct)
+    {
+        var lab = await runtime.ReadLabLearningAsync(ct);
+        return await transaction.ExecuteAsync(async w =>
         {
             if (await w.ReadLabPlanRevisionByRequestAsync(OwnerScope, request.RequestId) is { } earlier)
             {
@@ -57,7 +66,7 @@ public sealed class LabPlanService(ICoreTransaction transaction, TimeProvider cl
             var latest = await w.ReadLatestLabPlanRevisionAsync(OwnerScope);
             Guard.Require((latest?.Revision ?? 0) == request.BaseRevision, 409, "The plan changed. Reload it and try again.");
             var now = clock.GetUtcNow();
-            var evidence = LabRecall.Evidence(w.Runtime, now);
+            var evidence = LabRecall.Evidence(lab, now);
             var revision = new LabPlanRevisionRecord(OwnerScope, request.BaseRevision + 1, request.RequestId, hash, now,
                 LabRecall.Order(evidence, pins, skips), pins, skips, JsonSerializer.Serialize(evidence));
             await w.AddLabPlanRevisionAsync(revision);
@@ -73,17 +82,23 @@ public sealed class LabPlanService(ICoreTransaction transaction, TimeProvider cl
     public Task<LabDiagnosticView> DiagnosticAsync(LabDiagnosticRequest request, CancellationToken ct = default)
     {
         Guard.Require(request.RequestId != Guid.Empty && Enum.IsDefined(request.Topic), 400, "A request ID and a known topic are required.");
-        return transaction.ExecuteAsync(async w =>
+        return DiagnosticCoreAsync(request, ct);
+    }
+
+    private async Task<LabDiagnosticView> DiagnosticCoreAsync(LabDiagnosticRequest request, CancellationToken ct)
+    {
+        var lab = await runtime.ReadLabLearningAsync(ct);
+        var cards = lab.Cards.ToDictionary(c => c.Id);
+        return await transaction.ExecuteAsync(async w =>
         {
-            var state = w.Runtime;
             if (await w.ReadLabDiagnosticAsync(OwnerScope, request.RequestId) is { } earlier)
             {
                 Guard.Require(earlier.Topic == request.Topic, 409, "That diagnostic request was already used for another topic.");
                 return new LabDiagnosticView(request.RequestId, earlier.Topic,
-                    earlier.CardIds.Select(id => state.Learning.GetValueOrDefault(id)).OfType<LearningItem>().Where(c => c.LabProvenance is not null).ToArray());
+                    earlier.CardIds.Select(id => cards.GetValueOrDefault(id)).OfType<LearningItem>().Where(c => c.LabProvenance is not null).ToArray());
             }
-            var lastReview = state.Reviews.Values.GroupBy(r => r.Event.LearningItemId).ToDictionary(g => g.Key, g => g.Max(r => r.Event.ReviewedAt));
-            var chosen = state.Learning.Values.Where(c => c.LabProvenance is not null && c.Domain == request.Topic)
+            var lastReview = lab.Reviews.GroupBy(r => r.Event.LearningItemId).ToDictionary(g => g.Key, g => g.Max(r => r.Event.ReviewedAt));
+            var chosen = lab.Cards.Where(c => c.LabProvenance is not null && c.Domain == request.Topic)
                 .OrderBy(c => lastReview.ContainsKey(c.Id)).ThenBy(c => lastReview.GetValueOrDefault(c.Id)).ThenBy(c => c.Id)
                 .Take(LabDiagnosticLimits.Cards).ToArray();
             await w.AddLabDiagnosticAsync(new(OwnerScope, request.RequestId, request.Topic, chosen.Select(c => c.Id).ToArray(), clock.GetUtcNow()));
@@ -91,20 +106,28 @@ public sealed class LabPlanService(ICoreTransaction transaction, TimeProvider cl
         }, ct);
     }
 
-    public Task<LabPlanView> ReadAsync(CancellationToken ct = default) => transaction.ExecuteAsync(async w =>
+    public async Task<LabPlanView> ReadAsync(CancellationToken ct = default)
+    {
+        var lab = await runtime.ReadLabLearningAsync(ct);
+        return await transaction.ExecuteAsync(async w =>
     {
         var latest = await w.ReadLatestLabPlanRevisionAsync(OwnerScope);
-        var evidence = LabRecall.Evidence(w.Runtime, clock.GetUtcNow());
+        var evidence = LabRecall.Evidence(lab, clock.GetUtcNow());
         return new LabPlanView(latest, await w.ListLabPlanRevisionsAsync(OwnerScope, HistoryShown),
             LabRecall.Order(evidence, latest?.Pins, latest?.Skips), evidence, latest is not null);
     }, ct);
+    }
 
     /// <summary>The queue for a session: the latest saved pins and skips applied to the evidence as of now.</summary>
-    public Task<LabRecallQueueView> QueueAsync(int minutes, CancellationToken ct = default) => transaction.ExecuteAsync(async w =>
+    public async Task<LabRecallQueueView> QueueAsync(int minutes, CancellationToken ct = default)
     {
-        var latest = await w.ReadLatestLabPlanRevisionAsync(OwnerScope);
-        var now = clock.GetUtcNow();
-        var order = LabRecall.Order(LabRecall.Evidence(w.Runtime, now), latest?.Pins, latest?.Skips);
-        return new LabRecallQueueView(minutes, order, LabRecall.Queue(w.Runtime, now, minutes, order), latest is not null);
-    }, ct);
+        var lab = await runtime.ReadLabLearningAsync(ct);
+        return await transaction.ExecuteAsync(async w =>
+        {
+            var latest = await w.ReadLatestLabPlanRevisionAsync(OwnerScope);
+            var now = clock.GetUtcNow();
+            var order = LabRecall.Order(LabRecall.Evidence(lab, now), latest?.Pins, latest?.Skips);
+            return new LabRecallQueueView(minutes, order, LabRecall.Queue(lab, now, minutes, order), latest is not null);
+        }, ct);
+    }
 }
