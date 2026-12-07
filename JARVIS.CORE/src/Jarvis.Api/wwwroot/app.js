@@ -166,6 +166,7 @@ document.querySelectorAll('[data-tab]').forEach(tab => tab.addEventListener('cli
 }));
 on('connect-form', 'submit', async () => {
   connectionGeneration++;
+  const generation = connectionGeneration;
   clearBrowserAccess();
   state.key = $('api-key').value.trim();
   try {
@@ -179,7 +180,20 @@ on('connect-form', 'submit', async () => {
   catch (error) { state.key = ''; throw error; }
   $('api-key').value = ''; $('login').hidden = true; $('workspace').hidden = false; $('connection').textContent = 'Connected'; notice('Connected. Your saved sessions are ready.');
   await liveVoice.refresh();
+  // TQP-M1: only for the connection this submit made; a disconnect or newer connect in between applies nothing.
+  if (generation === connectionGeneration && state.key) openLinkedQuestion();
 });
+// ADR 0060: a link from a worked explanation (?question=<id>) opens Technical practice with that question selected. It is used once
+// and removed from the address, and it only selects: nothing is started or saved.
+function openLinkedQuestion() {
+  const id = new URLSearchParams(location.search).get('question');
+  if (!id || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return;
+  // TQP-L1: remove only this parameter; keep anything else in the address.
+  const url = new URL(location.href); url.searchParams.delete('question');
+  history.replaceState(null, '', url.pathname + url.search + url.hash);
+  extraModules.preselectQuestion(id.toLowerCase());
+  document.querySelector('[data-tab="training"]')?.click();
+}
 on('disconnect', 'click', () => { connectionGeneration++; learningLoadEpoch++; $('learning-overview')?.replaceChildren(); $('learning-list').replaceChildren(); stopAudio(); clearBrowserAccess(true); document.getElementById('verify-device')?.remove(); liveVoice.clear(); intelligence.clear(); extraModules.clear(); planning.clear(); travel.clear(); forgeToday.clear(); sources.clear(); recall.clear(); labs.clear(); careers.clear(); interviews.clear(); recordings.clear(); imports.clear(); notifications.clear(); privacy.clear(); state.key = ''; $('owner-key').value = ''; state.session = null; state.registered = false; $('workspace').hidden = true; $('login').hidden = false; $('connection').textContent = 'Disconnected'; $('notice').hidden = true; });
 function renderBrowserAccess() {
   if (!$('browser-access-status')) return;
