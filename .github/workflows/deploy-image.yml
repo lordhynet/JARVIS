@@ -1,0 +1,56 @@
+name: Deploy image
+
+# Builds the Core API image on GitHub's runners, so a deploy never needs the owner's laptop to compile it. Every push to
+# development (each merge) produces `jarvis-api:dev-<short sha>`, saved as a gzip'd `docker save` archive with its SHA-256.
+# The owner's machine downloads it with `gh run download`, checks the hash and runs `docker load`. This workflow builds and
+# stores only: it never deploys, holds no secret and needs no registry login. The image contains public source and the
+# example settings only (the real appsettings.json is excluded by .dockerignore and mounted at run time).
+on:
+  push:
+    branches: [development]
+  # A change to how the image is built is proven on its own pull request.
+  pull_request:
+    paths: ['.github/workflows/deploy-image.yml', 'JARVIS.CORE/Dockerfile', 'JARVIS.CORE/.dockerignore']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build the API image
+        shell: bash
+        run: |
+          tag="dev-${GITHUB_SHA::7}"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "jarvis-api:$tag" JARVIS.CORE
+      - name: Smoke-check the image
+        shell: bash
+        run: |
+          docker image inspect "jarvis-api:$TAG" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' | grep -qx "$GITHUB_SHA"
+          # The app is present, and no settings file in the image carries a non-empty key, token, password or private key.
+          docker run --rm --entrypoint sh "jarvis-api:$TAG" -c 'test -f /app/Jarvis.Api.dll && ! grep -rEq "\"(ApiKey|Token|AppKey|Password|OwnerKey|PrivateKey|AccessToken)\": *\"[^\"]+\"" /app --include="appsettings*.json"'
+      - name: Save the image with its hash
+        shell: bash
+        run: |
+          mkdir -p out
+          docker save "jarvis-api:$TAG" | gzip -1 > "out/jarvis-api-$TAG.tar.gz"
+          (cd out && sha256sum "jarvis-api-$TAG.tar.gz" > "jarvis-api-$TAG.tar.gz.sha256")
+          ls -l out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: jarvis-api-${{ env.TAG }}
+          path: out/
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
