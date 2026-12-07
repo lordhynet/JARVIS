@@ -74,12 +74,43 @@ export function initForgeToday({ api, node, button }) {
     for (const item of tomorrow.top) list.append(node('li', `${item.label} · ${item.minutes} min · ${item.why}`, 'list-item'));
     target.append(list);
   }
+  // ADR 0064: the skill map, read on request (the route reads training history). Scores summarise existing assessments with
+  // their provenance; null stays "not measured" or "no evidence", never zero. Readiness is a suggestion; nothing is locked.
+  const percent = value => value === null || value === undefined ? 'no evidence' : `${Math.round(value * 100)}%`;
+  function drawSkills(map, target) {
+    if (!map || !Array.isArray(map.skills)) throw new Error('Unexpected skill map');
+    target.replaceChildren(node('h3', 'Skill map'));
+    target.append(node('p', 'Summaries of your existing assessed answers and review cards, labelled with where each score came from. Suggestions only; nothing is locked.', 'muted'));
+    const list = node('ul', '', 'list');
+    for (const s of map.skills) {
+      const parts = [s.title];
+      if (s.confidence === 'not started') parts.push('not started');
+      else {
+        parts.push(s.accuracy === null || s.accuracy === undefined ? 'accuracy: no assessed answer'
+          : `accuracy ${s.accuracy.toFixed(1)} of 4 (${s.accuracyProvenance})`);
+        parts.push(`independence ${percent(s.independence)}`, `confidence ${s.confidence}`);
+      }
+      parts.push(s.retention === null || s.retention === undefined ? 'retention: no cards' : `retention ${percent(s.retention)}`);
+      parts.push(s.readiness === 'ready' ? 'ready' : 'ahead of its prerequisites');
+      list.append(node('li', parts.join(' · '), 'list-item'));
+    }
+    target.append(list);
+  }
+  async function loadSkills(token, target, trigger) {
+    if (token !== generation) return;
+    trigger.disabled = true; target.replaceChildren(node('p', 'Loading the skill map…', 'muted'));
+    try { const map = await api('/forge/skills'); if (token === generation) drawSkills(map, target); }
+    catch { if (token === generation) target.replaceChildren(node('p', 'Skill map is unavailable. Try again.', 'muted')); }
+    finally { if (token === generation) trigger.disabled = false; }
+  }
   async function load() {
     const token = ++generation;
     try {
       const today = await api('/forge/today');
       if (token !== generation) return; draw(today);
-      const week = node('section'), evening = node('section'); card.append(week, evening);
+      const week = node('section'), evening = node('section'), skills = node('section');
+      const skillButton = button('Show skill map', () => loadSkills(token, skills, skillButton));
+      card.append(week, evening, skillButton, skills);
       const optional = async (path, target, render, failure) => {
         try { const value = await api(path); if (token === generation) render(value, target); }
         catch { if (token === generation) target.replaceChildren(node('p', failure, 'muted')); }
