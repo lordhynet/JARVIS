@@ -12,3 +12,22 @@ test('speech delivery shows measured pace, honest pause labels and a session tre
   await expect(panel).toContainText('I: 2 · We: 1'); await expect(panel).toContainText('not time between speakers');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
 });
+
+test('speech delivery shows the practice-guide labels only where Core set them (ADR 0071)', async ({ page }) => {
+  await page.route('**/api/coaching/pace-guides', route => route.fulfill({ json: { version: 'pace-targets-v1', guides: [
+    { context: 'recruiter', minimumWordsPerMinute: 140, maximumWordsPerMinute: 170, minimumQuietShare: 0.1, maximumQuietShare: 0.25, note: 'Concise.' }] } }));
+  await page.route('**/api/coaching/delivery', route => route.fulfill({ json: [{ sessionId: '12345678-1111-4111-8111-111111111111', turns: 2, words: 160, timedTurns: 2, wordsPerMinute: 160,
+    fillers: 0, firstPersonSingular: 2, firstPersonPlural: 0, pauseRatio: 0.2, openingScore: 2,
+    paceContext: 'recruiter', paceLabel: 'within the guide', quietLabel: 'pauses within the guide', paceGuideVersion: 'pace-targets-v1',
+    trend: [{ at: '2026-11-18T12:00:00Z', words: 80, wordsPerMinute: 160, fillers: 0, openingScore: 2,
+      paceContext: 'recruiter', paceLabel: 'within the guide', quietLabel: null, paceGuideVersion: 'pace-targets-v1' },
+      { at: '2026-11-18T12:01:00Z', words: 80, wordsPerMinute: 160, fillers: 0, openingScore: 1 }] }] }));
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill('browser-test-only-key');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click(); await page.getByRole('button', { name: 'Coaching', exact: true }).click();
+  const panel = page.locator('[data-panel=coaching]');
+  await panel.getByText('Session 12345678 · 2 turns · 160 words', { exact: true }).click();
+  await expect(panel).toContainText('recruiter guide 140–170 words/min: within the guide, pauses within the guide (pace-targets-v1, guidance only)');
+  const items = panel.locator('details ol li');
+  await expect(items.nth(0)).toContainText('recruiter guide 140–170 words/min: within the guide (pace-targets-v1');
+  await expect(items.nth(1)).not.toContainText('guide');
+});

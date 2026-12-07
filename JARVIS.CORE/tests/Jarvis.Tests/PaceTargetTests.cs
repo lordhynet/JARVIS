@@ -1,6 +1,10 @@
 using Jarvis.Contracts;
 using Jarvis.Orchestrator.Coaching;
 using Jarvis.Orchestrator.Runtime;
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Jarvis.Tests;
 
@@ -28,7 +32,56 @@ public sealed class PaceTargetTests
     [InlineData(119.9, PaceTargets.Slower)] [InlineData(150.1, PaceTargets.Faster)]
     public void Boundaries_are_inclusive(double wpm, string label) => Assert.Equal(label, PaceTargets.Compare(wpm, 120, 150));
 
-    private static VoiceTurn Turn(Guid session, string text, double? seconds, int minute) => new(Guid.NewGuid(), session, ChatRoles.User, text, seconds, At.AddMinutes(minute));
+    private static VoiceTurn Turn(Guid session, string text, double? seconds, int minute, double? quiet = null) =>
+        new(Guid.NewGuid(), session, ChatRoles.User, text, seconds, At.AddMinutes(minute),
+            Timing: quiet is double q && seconds is double secs ? new SpeechTiming(secs, q, SpeechDelivery.PcmQuietMethod) : null);
+
+    // CPT-M2: quiet-share comparisons, inclusive, and only with Core PCM timing.
+    [Theory]
+    [InlineData(.10, "pauses within the guide")] [InlineData(.25, "pauses within the guide")]
+    [InlineData(.09, "fewer pauses than the guide")] [InlineData(.26, "more pauses than the guide")]
+    public void Quiet_share_boundaries_are_inclusive(double quiet, string label) => Assert.Equal(label, PaceTargets.CompareQuiet(quiet, .10, .25));
+
+    [Fact]
+    public void A_quiet_label_needs_core_pcm_timing()
+    {
+        var s = new RuntimeState(); var session = Guid.NewGuid(); var words = string.Join(' ', Enumerable.Repeat("word", 80));
+        var timed = Turn(session, words, 30, 0, quiet: 6); var vadOnly = Turn(session, words, 30, 1);
+        s.VoiceTurns[timed.Id] = timed; s.VoiceTurns[vadOnly.Id] = vadOnly;
+        var p = Practice(session, "scenario-recruiter", timed.Id, "scenario-recruiter") with { ScenarioAnswers = [timed.Id, vadOnly.Id] };
+        s.VoiceCoachings[p.Id] = p;
+        var delivery = Assert.Single(SpeechDelivery.Sessions(s, session)); var byId = delivery.Trend.ToDictionary(t => t.TurnId);
+        Assert.Equal("pauses within the guide", byId[timed.Id].QuietLabel);   // 6 / 30 = 0.20
+        Assert.Null(byId[vadOnly.Id].QuietLabel);
+        Assert.Equal(PaceTargets.Recruiter, delivery.PaceContext); Assert.Equal("pauses within the guide", delivery.QuietLabel);
+    }
+
+    // CPT-M2: through GET /api/coaching/delivery, linked turns carry their labels; unlinked and recorded-interview ones don't.
+    [Fact]
+    public async Task The_delivery_route_serialises_labels_only_for_linked_authored_practice()
+    {
+        using var host = new JarvisApiFactory(); using var owner = host.CreateAuthorisedClient();
+        var store = host.Services.GetRequiredService<IRuntimeStore>(); var session = Guid.NewGuid(); var words = string.Join(' ', Enumerable.Repeat("word", 80));
+        var linked = Turn(session, words, 30, 0); var unlinked = Turn(session, words, 30, 1);
+        var recording = Turn(session, words, 30, 2); var remembered = Turn(session, words, 30, 3);
+        await store.UpdateAsync(st => {
+            foreach (var t in new[] { linked, unlinked, recording, remembered }) st.VoiceTurns[t.Id] = t;
+            foreach (var pr in new[] { Practice(session, "recruiter", linked.Id), Practice(session, "recruiter", recording.Id, recording: Guid.NewGuid()),
+                Practice(session, "recruiter", remembered.Id) with { InterviewRecordId = Guid.NewGuid() } }) st.VoiceCoachings[pr.Id] = pr;
+            return true; });
+        var json = await owner.GetFromJsonAsync<JsonElement>($"/api/coaching/delivery?sessionId={session}");
+        var turns = json[0].GetProperty("trend").EnumerateArray().ToDictionary(t => t.GetProperty("turnId").GetGuid());
+        Assert.Equal("recruiter", turns[linked.Id].GetProperty("paceContext").GetString());
+        Assert.Equal(PaceTargets.Version, turns[linked.Id].GetProperty("paceGuideVersion").GetString());
+        foreach (var id in new[] { unlinked.Id, recording.Id, remembered.Id })
+            Assert.Equal(JsonValueKind.Null, turns[id].GetProperty("paceContext").ValueKind);
+        Assert.Equal(JsonValueKind.Null, json[0].GetProperty("paceContext").ValueKind);   // mixed: no session label
+        using var anonymous = host.CreateClient();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync("/api/coaching/pace-guides")).StatusCode);
+        var guides = await owner.GetFromJsonAsync<JsonElement>("/api/coaching/pace-guides");
+        Assert.Equal(PaceTargets.Version, guides.GetProperty("version").GetString());
+        Assert.Equal(5, guides.GetProperty("guides").GetArrayLength());
+    }
     private static VoiceCoaching Practice(Guid session, string exercise, Guid answer, string? scenario = null, Guid? recording = null) =>
         new(Guid.NewGuid(), session, exercise, null, null, null, Guid.NewGuid(), At, AnswerUtteranceId: answer, ScenarioKey: scenario, SourceRecordingId: recording);
 
