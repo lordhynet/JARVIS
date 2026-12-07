@@ -1,5 +1,6 @@
 // Canonical browser feature modules. Package with scripts/sync-frontend.ps1 in Core.
 // All user/provider strings enter the DOM through textContent or value.
+import { initBudgetApproval } from './budget-approval.js';
 export function initModules({ api, notice, node, button, on, selectedSession, ensureSession }) {
   const panels = new Map(); const pending = new Map(); const drafts = new Map(); let contextId = null;
   // ADR 0060: a question a worked-explanation link asked for, applied once when the training tab next loads.
@@ -470,12 +471,17 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
 
   const workflows = panel('workflows', 'AI workflows', 'Provider keys stay on Core. Paid drafts require explicit per-run consent and server budget readiness.');
   const workBody = el('div', '', workflows, 'list');
+  const ceiling = initBudgetApproval({ api, node, button });   // ADR 0067
+  let workflowsLoadEpoch = 0;   // BAC-M1: a load that finishes after a newer load or clear() renders nothing
   action(workflows, 'Refresh workflows', loadWorkflows);
   async function loadWorkflows() {
+    const epoch = ++workflowsLoadEpoch;
     const [paid, runs, budget, voice] = await Promise.all([
       api('/workflows/paid-ai'), api('/workflows'), api('/budget/status').catch(() => null),
       api('/voice/modes').catch(() => null)
-    ]); workBody.replaceChildren();
+    ]);
+    if (epoch !== workflowsLoadEpoch) return;
+    workBody.replaceChildren();
     el('p', paid.detail, workBody); el('p', `Today committed: $${paid.todayCommittedUsd} / $${paid.dailyLimitUsd}`, workBody);
     if (voice || budget?.voiceUsage?.length) {
       const money = new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' });
@@ -507,6 +513,7 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
       if (refresh?.lastError) el('p', `Last automatic refresh failed. ${refresh.lastError}`, exchange);
       if (refresh?.manualQuoteIgnored) el('p', 'Core ignored the malformed manual exchange rate.', exchange);
     } else el('p', 'Budget exchange rate is unavailable.', exchange);
+    ceiling.render(el('div', '', workBody, 'list-item'), budget, loadWorkflows);
     action(workBody, 'Build unpaid practice plan', async () => { const body = { notBefore: null }; await api('/workflows/practice-plans', request('practice-plan', body)); notice('Plan accepted. Refresh to check its status.'); await loadWorkflows(); pending.delete('practice-plan' + JSON.stringify(body)); });
     const consent = field(workBody, 'I allow Claude to process selected saved story facts and due-card prompts for this brief.', 'input', { type: 'checkbox' });
     const generate = action(workBody, 'Generate paid interview brief', async () => { if (!consent.checked) throw Error('Approve cloud processing for this brief first.'); const body = { allowCloudProcessing: true }; await api('/workflows/interview-briefs', request('paid-brief', body)); notice('Brief accepted. Refresh to check its status before creating another.'); await loadWorkflows(); pending.delete('paid-brief' + JSON.stringify(body)); }); generate.disabled = !paid.ready;
@@ -545,6 +552,6 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
       if (tab === 'training') { const epoch = ++trainingLoadEpoch; const loaded = await api('/training/questions'); if (epoch !== trainingLoadEpoch) return; questions = loaded; const old = questionInput.value; questionInput.replaceChildren(); questions.forEach(x => option(questionInput, `${x.domain} · ${x.title}`, x.id)); if (questions.some(x => x.id === old)) questionInput.value = old; applyPendingQuestion(); questionBox.textContent = questions.find(x => x.id === questionInput.value)?.prompt || ''; const modes = await api('/training/modes'); if (epoch !== trainingLoadEpoch) return; modeCatalog = modes; const selectedMode = guideMode.value; guideMode.replaceChildren(); modeCatalog.forEach(x => option(guideMode, x.title, x.mode)); if (modeCatalog.some(x => x.mode === selectedMode)) guideMode.value = selectedMode; guideDescription.textContent = modeCatalog.find(x => x.mode === guideMode.value)?.description || ''; await loadGuidedHistory(); }
       if (tab === 'programme') await loadProgramme(); if (tab === 'workflows') await loadWorkflows(); if (tab === 'modules') await loadModules();
     },
-    clear() { trainingLoadEpoch++; pendingQuestion = null; storyLoadEpoch++; guideEpoch++; attackPlan = null; attack.replaceChildren(); guided = null; guideDrafts.clear(); guideBody.replaceChildren(); guideHistory.replaceChildren(); guideMode.replaceChildren(); modeCatalog = []; guideDescription.textContent = ""; pending.clear(); drafts.clear(); contextId = null; exercises = []; stories = []; questions = []; prompt = coach = drill = report = programme = editStory = null; coachingForm.reset(); answerForm.reset(); storyForm.reset(); drillForm.reset(); [exerciseInput, storyInput, claimInput, questionInput, promptBox, feedback, history, reportBox, deliveryBox, scenarioBox, storyList, questionBox, drillResult, programmeBody, workBody, moduleList].forEach(x => x.replaceChildren()); promptBox.hidden = answerForm.hidden = true; }
+    clear() { workflowsLoadEpoch++; ceiling.clear(); trainingLoadEpoch++; pendingQuestion = null; storyLoadEpoch++; guideEpoch++; attackPlan = null; attack.replaceChildren(); guided = null; guideDrafts.clear(); guideBody.replaceChildren(); guideHistory.replaceChildren(); guideMode.replaceChildren(); modeCatalog = []; guideDescription.textContent = ""; pending.clear(); drafts.clear(); contextId = null; exercises = []; stories = []; questions = []; prompt = coach = drill = report = programme = editStory = null; coachingForm.reset(); answerForm.reset(); storyForm.reset(); drillForm.reset(); [exerciseInput, storyInput, claimInput, questionInput, promptBox, feedback, history, reportBox, deliveryBox, scenarioBox, storyList, questionBox, drillResult, programmeBody, workBody, moduleList].forEach(x => x.replaceChildren()); promptBox.hidden = answerForm.hidden = true; }
   };
 }

@@ -33,18 +33,20 @@ function clearBrowserAccess(forget = false) {
   if (forget) { $('owner-key').value = ''; try { sessionStorage.removeItem(browserCredentialStorage); } catch { /* Memory is cleared regardless. */ } }
   renderBrowserAccess();
 }
+// BAC-M3: a locked or unavailable owner elevation is tagged, so a caller can show its unlock guidance without printing error text.
+function ownerAccessError(message, status) { const error = new Error(message); error.ownerAccess = true; if (status) error.status = status; return error; }
 async function elevateOwner() {
-  if (!browserAccess?.enrolled) throw new Error('Enroll this browser before unlocking temporary owner access.');
+  if (!browserAccess?.enrolled) throw ownerAccessError('Enroll this browser before unlocking temporary owner access.');
   if (ownerElevation && Date.parse(ownerElevation.expiresAt) > Date.now() + 1000) return ownerElevation;
   if (elevationPending) return elevationPending;
   const generation = connectionGeneration;
   const secret = $('browser-owner-key')?.value || $('owner-key').value;
-  if (!secret) throw new Error('Owner access expired. Enter the owner key under Connections and unlock temporary access.');
+  if (!secret) throw ownerAccessError('Owner access expired. Enter the owner key under Connections and unlock temporary access.');
   elevationPending = (async () => {
     const response = await fetch('/api/browser/elevation', { method: 'POST', headers: { 'X-Jarvis-Key': state.key, 'X-Jarvis-Owner-Key': secret, 'Content-Type': 'application/json' }, body: JSON.stringify({ scopes: browserAccess.scopes }) });
     const result = await response.json().catch(() => ({}));
     if (generation !== connectionGeneration) throw new Error('The Core connection changed while unlocking owner access.');
-    if (!response.ok) throw new Error(result.error || 'Owner access could not be unlocked.');
+    if (!response.ok) throw ownerAccessError(result.error || 'Owner access could not be unlocked.', response.status);
     ownerElevation = result; $('owner-key').value = ''; if ($('browser-owner-key')) $('browser-owner-key').value = '';
     renderBrowserAccess(); return result;
   })();
