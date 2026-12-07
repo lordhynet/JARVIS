@@ -190,4 +190,52 @@ public sealed class GoalVoiceTests
             await Assert.ThrowsAsync<DomainException>(() => f.Voice.VoiceAsync("list", f.Session, Guid.Empty, _ => Task.FromResult(true), default));
         Assert.Equal((GoalStatus.Active, goal.Revision), ((await f.Read(goal.Id)).Status, (await f.Read(goal.Id)).Revision));
     }
+    // VGT-L1: through the voice tools' real dispatch, which only lets a change use the latest captured utterance of the window.
+    [Fact]
+    public async Task The_voice_tools_dispatch_lists_and_changes_only_with_the_latest_captured_utterance()
+    {
+        using var f = await Fixture.Create();
+        var goal = await f.Goal("Dispatch goal");
+        var tools = f.Host.Services.GetRequiredService<Jarvis.Api.Voice.CoreVoiceTools>();
+        async Task<JsonElement> Run(string action, Guid source, Guid latest)
+        {
+            using var voice = CoreInvocationContext.Enter(InvocationOrigin.Voice);
+            var json = await tools.ExecuteAsync("core_goal", JsonSerializer.Serialize(new { action, utterance_id = source == Guid.Empty ? "" : source.ToString() }),
+                f.Session, new HashSet<Guid> { latest }, default, latest, _ => Task.FromResult(true));
+            using var document = JsonDocument.Parse(json); return document.RootElement.Clone();
+        }
+        var listed = await Run("list", Guid.Empty, Guid.NewGuid());
+        Assert.Contains("Dispatch goal", listed.GetRawText());
+
+        var older = await f.Say("pause goal one"); var latest = await f.Say("thanks");
+        var refused = await Run("change", older, latest);                              // not the latest captured utterance
+        Assert.False(refused.GetProperty("ok").GetBoolean());
+        Assert.Equal(GoalStatus.Active, (await f.Read(goal.Id)).Status);
+
+        var said = await f.Say("pause goal one");
+        var done = await Run("change", said, said);
+        Assert.Contains("paused", done.GetRawText());
+        Assert.Equal(GoalStatus.Paused, (await f.Read(goal.Id)).Status);
+    }
+
+    [Fact]
+    public async Task Complete_works_from_active_or_paused_and_resuming_an_overdue_goal_says_its_workflow_may_run()
+    {
+        using var f = await Fixture.Create();
+        var active = await f.Goal("Finish the course", reviewDays: 1);
+        var paused = await f.Goal("Old habit", reviewDays: 2, status: GoalStatus.Paused);
+        await f.List();
+        await f.Change(await f.Say("complete goal one"));
+        Assert.Equal(GoalStatus.Completed, (await f.Read(active.Id)).Status);
+        await f.List();                                                                 // completed goals drop out of the list
+        await f.Change(await f.Say("complete goal one"));
+        Assert.Equal(GoalStatus.Completed, (await f.Read(paused.Id)).Status);
+
+        var overdue = await f.Goal("Overdue paused", reviewDays: 1, status: GoalStatus.Paused);
+        await f.Store.UpdateAsync(s => { s.Goals[overdue.Id] = s.Goals[overdue.Id] with { NextReviewAt = f.Now.AddDays(-2) }; return true; });
+        await f.List();
+        var resumed = await f.Change(await f.Say("resume goal one"));
+        Assert.Equal(GoalStatus.Active, (await f.Read(overdue.Id)).Status);
+        Assert.Contains("next planning pass", resumed.GetProperty("note").GetString());
+    }
 }

@@ -1,6 +1,8 @@
 # ADR 0062: changing a goal's status or review date by voice
 
-Status: **proposed, revision 2** (7 December 2026). R2 answers design review ADR62-M1 (Core-parsed confirmation),
+Status: **built** (7 December 2026). Design approved and merged in #282; slices 1 and 2 merged after review in #283 (slice 2,
+the voice guidance, is the tool's own description); follow-up tests in this change. Not deployed. Design history: proposed,
+revision 2 (7 December 2026). R2 answers design review ADR62-M1 (Core-parsed confirmation),
 ADR62-M2 (snooze anchor and deadline) and ADR62-L1 (scheduling effects and snapshot expiry). Answers the Career & personal planning module's remaining item "Voice goal editing",
 narrowly. Not built. Each implementation slice needs its own exact-source review.
 
