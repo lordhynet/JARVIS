@@ -1,6 +1,7 @@
 # ADR 0068: Forge opportunity and evidence registers, and the financing gate (F8)
 
-Status: **proposed** (7 December 2026). Forge stage F8 (`docs/forge/F0_INVENTORY.md`: "Opportunity and evidence registers, and the
+Status: **proposed, revision 2** (7 December 2026). R2 answers ADR68-M1 (stage table, gate integrity) and ADR68-M2 (storage,
+bounds, the agent-research boundary). Forge stage F8 (`docs/forge/F0_INVENTORY.md`: "Opportunity and evidence registers, and the
 financing gate"; requirements in the Forge master addendum §16–17 and the architecture guide §12.5, §13, §14). **Design only; not
 buildable until its prerequisites hold.** Each implementation slice needs its own exact-source review.
 
@@ -27,8 +28,14 @@ buildable until its prerequisites hold.** Each implementation slice needs its ow
 
 ## Decision (proposed)
 
-1. **Two protected record kinds** in ADR 0032 revision storage, owner-scoped, revisioned, idempotent by request id, in protected
-   export and erasure, with **no plaintext columns** beyond the existing envelope metadata:
+1. **Two protected record kinds**, each with its own dedicated ADR 0032 revision table keyed by
+   `(ownerScope, programmeId, recordId, revision)`, **programme-scoped** (purged with the programme and by full Core erasure),
+   idempotent by request id, in protected export, with **no plaintext columns** beyond the existing envelope metadata. Each revision's
+   encrypted JSON stays inside `ForgeProtectedJson`'s 64 KiB ceiling, enforced by these bounds: at most **200 opportunities** and
+   **2,000 evidence records** per programme; text fields at most 2,000 characters (titles 200); at most 20 evidence links per
+   opportunity check and 50 links per evidence record; `stageHistory` at most 100 entries (older entries beyond that are refused, not
+   silently dropped). Reads use a new bounded **latest-revision list** per kind (at most the caps above), decrypted in memory for the
+   owner's view; there is no plaintext index to filter by.
    - `ForgeOpportunity`: the addendum's fields as a typed payload (text bounded, amounts as decimal plus ISO currency, dates as
      `DateOnly`), plus `stage`, `stageHistory` (from, to, at, owner note) and `decision`.
    - `ForgeEvidence`: **metadata only** (no documents until the F10 vault): title, kind (`buyer`, `supplier`, `price`, `regulation`,
@@ -36,15 +43,22 @@ buildable until its prerequisites hold.** Each implementation slice needs its ow
      `agent-research`), an `estimate` flag, and links to opportunities or goals.
 2. **Everything is protected** (proposed): business plans, prices, capital and buyer identities reveal wealth and intent as much as a
    balance does. A record's existence is visible only as an opaque id in the protected store.
-3. **Stage moves are owner commands only**, under owner step-up: the next stage, a pause or a rejection (with a note); no skipping
-   forward. Moving to `Validated` requires at least one evidence record of kind `buyer` recorded by the owner (agent-recorded
-   evidence alone never validates). No agent, workflow or model may change a stage.
-4. **The financing gate** is a per-opportunity checklist of the eight checks above, each set only by the owner with a link to
-   supporting evidence. The gate is **open only when all eight are true and the opportunity is at least `PilotApproved`**; otherwise
-   it shows which checks are missing. Opening it does nothing: it is a statement for the owner. **JARVIS never applies for, borrows,
+3. **Stage moves are owner commands only**, under owner step-up, each with an expected revision and a note. The full table:
+   - **Forward one step** along `Research → BuyerDiscovery → Validated → PilotApproved → Pilot → Repeatable → ScaleReview`; no skipping.
+   - **Pause** from any active stage, recording `pausedFromStage`; **Resume** from `Paused` back to `pausedFromStage` only.
+   - **Reject** from any active stage or from `Paused`; `Rejected` is terminal.
+   - Moving to `Validated` requires at least one live evidence record of kind `buyer`, recorded by the owner and not an estimate.
+   No agent, workflow or model may change a stage.
+4. **The financing gate** is a per-opportunity checklist of the eight checks above. The owner sets or **unsets** each check by an
+   explicit command, linking supporting evidence. The gate is **open only when** the opportunity is at an **active** stage at or after
+   `PilotApproved` (never `Paused` or `Rejected`) **and** all eight checks are set **and** every linked evidence record still
+   exists, was recorded by the owner and is not an estimate. Evaluation fails closed: a missing, agent-recorded or estimate link makes
+   that check count as unmet. Otherwise it shows which checks are missing and why. Opening it does nothing: it is a statement for the owner. **JARVIS never applies for, borrows,
    pays, transfers or contacts anyone**, and no tool or workflow gains such an ability from this ADR.
-5. **Agent research (later slice, paid):** an agent may add `ForgeEvidence` with `agent-research` and `estimate` flags, dated primary
-   sources only, through the existing reasoning seam and budget. It never edits opportunities, stages or the gate.
+5. **Agent research (later slice, paid, needs its own narrow ADR 0032 amendment and review first):** a run may only **write** new
+   `ForgeEvidence` records flagged `agent-research` and `estimate`, from dated primary sources, through the existing reasoning seam and
+   budget. It never reads or decrypts existing opportunity or evidence records into model context, and never edits opportunities,
+   stages or the gate.
 6. **Surfaces:** owner-only browser views behind `Forge.Enabled`; nothing in the spoken briefing, model context, Android or any
    unattended display (architecture guide §18: no private debt or immigration details on unattended screens).
 7. **No provider call, money movement or external contact** in slices 1–3.
@@ -52,9 +66,14 @@ buildable until its prerequisites hold.** Each implementation slice needs its ow
 ## Checks the slices must carry
 
 - No plaintext column or log line holds any opportunity or evidence field; export and erasure include both kinds.
-- Stage rules: owner only, one step at a time, pause and reject from any stage, `Validated` needs owner-recorded buyer evidence,
-  replay by request id, stale revision is a 409.
-- Gate: closed with fewer than eight checks or before `PilotApproved`; lists missing checks; opening it changes nothing else.
+- Stage rules: owner only; one step forward; Pause then Resume returns to the prior stage; `Rejected` is terminal; `Validated` needs
+  owner-recorded, non-estimate buyer evidence; replay by request id; stale revision is a 409.
+- Gate: closed with fewer than eight checks, before `PilotApproved`, or while `Paused` or `Rejected` even with all eight set; a check
+  linked only to agent-recorded or estimate evidence counts as unmet, as does one whose evidence was deleted; unsetting a check
+  re-closes it; opening it changes nothing else.
+- Bounds: record caps, field sizes and history length refuse beyond the limits; every revision fits the 64 KiB ceiling; deleting the
+  programme purges both tables.
+- Agent research (slice 4): runs never decrypt existing protected rows.
 - Nothing reaches `core_briefing`, agent context, Android or display snapshots.
 
 ## Slices (after the prerequisites)
