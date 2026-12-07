@@ -38,8 +38,13 @@ public sealed partial class PostgresRuntimeStore
                 _ = LearningCard(baseline);   // the canonical baseline identity check
                 control = await db.RuntimeLearningState.SingleAsync(x => x.Id == 1, ct);
             }
-            var unit = new LearningCardUnit(cardId, card, replay, control?.NextTrainingSequence);
+            var unit = new LearningCardUnit(cardId, reviewRequestId, card, replay, control?.NextTrainingSequence);
+            // VRRS-M1: the whole learning store stays unloaded for this write. Any access fails closed (and aborts the transaction),
+            // so the learning diff saved after the callback can never overwrite the card, review or sequence written below.
+            Guard.Require(!state.AreLearningPropertiesLoaded, 500, "Learning state was loaded before the card write.");
+            LearningCardGuard.Close(state);
             var result = update(state, unit);
+            Guard.Require(!state.AreLearningPropertiesLoaded, 500, "Learning state was loaded during the card write.");
             if (unit.Change is { AddedReview: { } added } change) {
                 Guard.Require(cardRow is not null, 404, "Learning item not found.");
                 cardRow!.Json = JsonSerializer.Serialize(change.Result);

@@ -51,9 +51,9 @@ public sealed partial class PostgresSessionTests
         Assert.Equal(other, (await store.ReadLearningItemsByIdsAsync([other.Id])).Single());   // untouched
 
         // A missing card: the unit has no card, and reviewing it is a 404 that writes nothing.
-        var missing = Guid.NewGuid();
-        Assert.Equal(404, (await Assert.ThrowsAsync<DomainException>(() => store.UpdateWithLearningCardAsync(missing, Guid.NewGuid(),
-            (s, unit) => unit.Review(new(Guid.NewGuid(), ReviewRating.Good, 0), now, "not_measured")))).StatusCode);
+        var missing = Guid.NewGuid(); var missingRequest = Guid.NewGuid();
+        Assert.Equal(404, (await Assert.ThrowsAsync<DomainException>(() => store.UpdateWithLearningCardAsync(missing, missingRequest,
+            (s, unit) => unit.Review(new(missingRequest, ReviewRating.Good, 0), now, "not_measured")))).StatusCode);
         Assert.Equal(2, (await store.ReadAsync(s => s.Reviews.Count)));
     }
 
@@ -79,5 +79,32 @@ public sealed partial class PostgresSessionTests
         var memoryState = await memory.ReadAsync(s => s);
         Assert.Equal(memoryState.TrainingManualSequences[request.RequestId], state.TrainingManualSequences[request.RequestId]);
         Assert.Equal(memoryState.NextTrainingSequence, state.NextTrainingSequence);
+    }
+
+    // VRRS-M1: reaching for the whole learning store inside the write fails closed and changes nothing, so the store's learning diff
+    // can't overwrite the sequence. VRRS-M2: a review under another request id than the one locked is refused.
+    [PostgresFact]
+    public async Task The_one_card_operation_fails_closed_on_learning_access_or_another_request()
+    {
+        await using var database = await TestDatabase.CreateAsync(); var fixture = LearningFixture(); var id = fixture.Learning.Keys.Single();
+        var now = fixture.Learning[id].CreatedAt.AddDays(1); var request = new ReviewLearningRequest(Guid.NewGuid(), ReviewRating.Hard, 0);
+        using var original = new PostgresApiFactory(database.ConnectionString, manualAgents: true);
+        using var host = original.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.RemoveAll<IHostedService>()));
+        var store = host.Services.GetRequiredService<IRuntimeStore>(); await SeedReviewFixture(store, fixture);
+        IRuntimeStore memory = new InMemoryRuntimeStore(); await SeedReviewFixture(memory, fixture);
+        foreach (var target in new[] { store, memory })
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => target.UpdateWithLearningCardAsync(id, request.RequestId, (s, unit) => {
+                unit.Review(request, now, "not_measured"); return s.Reviews.Count; }));
+            Assert.Equal(LearningCardGuard.Message, error.Message);
+            Assert.Equal(409, (await Assert.ThrowsAsync<DomainException>(() => target.UpdateWithLearningCardAsync(id, request.RequestId,
+                (s, unit) => unit.Review(request with { RequestId = Guid.NewGuid() }, now, "not_measured")))).StatusCode);
+            var state = await target.ReadAsync(s => s);
+            Assert.Equal(43, state.NextTrainingSequence);   // nothing written by either refused write
+            Assert.False(state.Reviews.ContainsKey(request.RequestId)); Assert.Equal(fixture.Learning[id], state.Learning[id]);
+        }
+        // The guarded write still succeeds when the callback uses only the unit, and advances the sequence once.
+        await store.UpdateWithLearningCardAsync(id, request.RequestId, (s, unit) => unit.Review(request, now, "not_measured"));
+        Assert.Equal(44, await store.ReadAsync(s => s.NextTrainingSequence));
     }
 }

@@ -225,9 +225,13 @@ public interface IRuntimeStore : IRuntimeReader
     Task<T> UpdateWithLearningCardAsync<T>(Guid cardId, Guid reviewRequestId, Func<RuntimeState, LearningCardUnit, T> update, CancellationToken ct = default) =>
         UpdateAsync(s =>
         {
-            var unit = new LearningCardUnit(cardId, s.Learning.GetValueOrDefault(cardId), s.Reviews.GetValueOrDefault(reviewRequestId),
+            var unit = new LearningCardUnit(cardId, reviewRequestId, s.Learning.GetValueOrDefault(cardId), s.Reviews.GetValueOrDefault(reviewRequestId),
                 s.TrainingBaselines.ContainsKey(cardId) ? s.NextTrainingSequence : null);
-            var result = update(s, unit);
+            // VRRS-M1 parity with PostgreSQL: the callback may use only the unit.
+            LearningCardGuard.Close(s);
+            T result;
+            try { result = update(s, unit); }
+            finally { s.DeferLearningProperties(() => { }); s.LoadLearningProperties(); }
             if (unit.Change is { AddedReview: { } added } change)
             {
                 if (change.ManualSequence is long sequence) { s.TrainingManualSequences.Add(added.RequestId, sequence); s.NextTrainingSequence = change.NextSequence!.Value; }

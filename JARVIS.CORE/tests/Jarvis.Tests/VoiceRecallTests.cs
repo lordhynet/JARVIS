@@ -74,6 +74,33 @@ public sealed class VoiceRecallTests
         Assert.True(guarded.Guarded > 0);
     }
 
+    // VRRS-L1: the recall the rating's pre-read named is replaced before the write (stopped, and a new one started on another card);
+    // the write sees a different card, writes nothing and reads again, and then refuses for the real reason (the new recall hasn't
+    // been revealed), never with a false "card changed".
+    [Fact]
+    public async Task A_rating_whose_recall_changed_before_the_write_reads_again()
+    {
+        using var host = new ProviderFactory(_ => throw new InvalidOperationException()); var services = host.Services;
+        var (session, first) = await Setup(services);
+        var store = services.GetRequiredService<IRuntimeStore>();
+        var second = await services.GetRequiredService<LearningService>().CreateAsync(new(LearningDomain.French, "Say thank you", "Merci"), default);
+        await store.UpdateAsync(s => { s.Learning[first] = s.Learning[first] with { DueAt = DateTimeOffset.UtcNow.AddMinutes(-10) }; return true; });
+        var sessionReader = services.GetRequiredService<ISessionReader>(); var other = new VoiceRecallService(store, sessionReader, TimeProvider.System);
+        var guarded = new NoHydrationStore(store); var recall = new VoiceRecallService(guarded, sessionReader, TimeProvider.System);
+        Assert.Equal(first, (await recall.RunAsync(session, "start", await Say(services, session, "Review"), "None", default))!.CardId);
+        await recall.RunAsync(session, "reveal", await Say(services, session, "Bonjour"), "None", default);
+        var rating = await Say(services, session, "Good");
+        guarded.BeforeFirstCardOperation = async () => {
+            await other.RunAsync(session, "stop", rating, "None", default);
+            await store.UpdateAsync(s => { s.Learning[first] = s.Learning[first] with { DueAt = DateTimeOffset.UtcNow.AddDays(5) }; return true; });
+            Assert.Equal(second.Id, (await other.RunAsync(session, "start", rating, "None", default))!.CardId);
+        };
+        var error = await Assert.ThrowsAsync<DomainException>(() => recall.RunAsync(session, "rate", rating, "Good", default));
+        Assert.Contains("Reveal the reference", error.Message);
+        Assert.Equal(2, guarded.CardOperations);
+        Assert.Empty(await store.ReadAsync(s => s.Reviews.Values.ToArray()));
+    }
+
     // ADR 0063 slice 3b: rating decides from the one locked card, records the review and the completed recall together, and replays
     // without scheduling twice, all without the decision touching the whole learning store.
     [Fact]
@@ -157,10 +184,12 @@ public sealed class VoiceRecallTests
         // The one-card operation: the inner store supplies the card's rows (as PostgreSQL does from rows); the service's own decision
         // runs guarded, so it may use only the unit, never s.Learning or s.Reviews.
         public int CardOperations { get; private set; }
-        public Task<T> UpdateWithLearningCardAsync<T>(Guid cardId, Guid reviewRequestId, Func<RuntimeState, LearningCardUnit, T> update, CancellationToken ct = default)
+        public Func<Task>? BeforeFirstCardOperation { get; set; }
+        public async Task<T> UpdateWithLearningCardAsync<T>(Guid cardId, Guid reviewRequestId, Func<RuntimeState, LearningCardUnit, T> update, CancellationToken ct = default)
         {
             CardOperations++;
-            return inner.UpdateWithLearningCardAsync(cardId, reviewRequestId, (s, unit) => Guard<T>(state => update(state, unit))(s), ct);
+            if (BeforeFirstCardOperation is { } hook) { BeforeFirstCardOperation = null; await hook(); }
+            return await inner.UpdateWithLearningCardAsync(cardId, reviewRequestId, update, ct);
         }
     }
 

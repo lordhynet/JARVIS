@@ -95,7 +95,7 @@ public sealed class VoiceRecallService(IRuntimeStore store, ISessionReader sessi
             if (action == "rate" && s.VoiceRecalls.Values.FirstOrDefault(r => r.SessionId == sessionId && r.RatingUtteranceId == sourceId) is { } rated)
             {
                 Guard.Require(rated.Rating?.ToString() == rating, 409, "That utterance already recorded a different rating.");
-                return Done(View(s, rated, lookup, unit?.Replay?.Result.DueAt));
+                return Done(View(s, rated, lookup, unit?.Replay?.Result.DueAt, readReviews: unit is null));
             }
             if (action == "current") return Done(active is null ? null : View(s, active, lookup));
             if (action == "start")
@@ -132,7 +132,7 @@ public sealed class VoiceRecallService(IRuntimeStore store, ISessionReader sessi
             var chosen = Enum.Parse<ReviewRating>(rating);
             var scheduled = unit!.Review(new(VoicePracticeService.Operation("recall-rate", sessionId, sourceId), chosen, 0), now, "not_measured");
             var complete = active with { Status = "Completed", RatingUtteranceId = sourceId, Rating = chosen, UpdatedAt = now };
-            s.VoiceRecalls[complete.Id] = complete; return Done(View(s, complete, lookup, scheduled.DueAt));
+            s.VoiceRecalls[complete.Id] = complete; return Done(View(s, complete, lookup, scheduled.DueAt, readReviews: false));
         }
     }
     private static LearningItem Card(Func<Guid, LearningItem?> lookup, VoiceRecall recall)
@@ -142,12 +142,14 @@ public sealed class VoiceRecallService(IRuntimeStore store, ISessionReader sessi
             409, "This card changed or was reviewed elsewhere. Stop this recall and start a fresh one.");
         return card!;
     }
-    private static VoiceRecallView View(RuntimeState s, VoiceRecall recall, Func<Guid, LearningItem?> lookup, DateTimeOffset? knownDue = null)
+    // VRRS-M1: the rate path (readReviews false) never falls back to the review store; its due time comes from the locked unit.
+    private static VoiceRecallView View(RuntimeState s, VoiceRecall recall, Func<Guid, LearningItem?> lookup, DateTimeOffset? knownDue = null,
+        bool readReviews = true)
     {
         var finished = recall.Status is "Completed" or "Cancelled";
         var card = finished ? lookup(recall.CardId) : Card(lookup, recall);
         // Only a rated recall reads its review (to show the next due time); that replay path still reads the review history.
-        var due = knownDue ?? (recall.RatingUtteranceId is Guid rated ? s.Reviews.GetValueOrDefault(VoicePracticeService.Operation("recall-rate", recall.SessionId, rated))?.Result.DueAt : null);
+        var due = knownDue ?? (readReviews && recall.RatingUtteranceId is Guid rated ? s.Reviews.GetValueOrDefault(VoicePracticeService.Operation("recall-rate", recall.SessionId, rated))?.Result.DueAt : null);
         return new(recall.Id, recall.CardId, recall.Status, card?.Domain.ToString(), finished ? null : card?.Prompt,
             // ADR 0052: a card whose question is open in an exam never reveals its answer by voice.
             recall.Status == "Rating" && card is not null ? Jarvis.Orchestrator.Training.ExamPolicy.Project(card, Jarvis.Orchestrator.Training.ExamPolicy.Withheld(s)).Answer : null,
