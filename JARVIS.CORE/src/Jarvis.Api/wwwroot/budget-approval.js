@@ -26,9 +26,17 @@ export function ceilingAmount(text) {
 
 export function initBudgetApproval({ api, node, button }) {
   let generation = 0;
+  // BAC-M2: the outcome of an approve or revoke survives the panel reload it triggers, shown once in the re-rendered card.
+  let carried = '';
   const money = value => new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' }).format(Number(value ?? 0));
   const refusal = (error, fallback) => error?.status === 409 ? 'The budget changed. The latest status is shown; review it and try again.'
-    : error?.status === 403 ? 'Unlock owner access for budget management in Connections first.' : fallback;
+    : error?.status === 403 || error?.ownerAccess === true ? 'Unlock owner access for budget management in Connections first.' : fallback;
+  // Shows a message now and keeps it for the card the reload renders.
+  async function settle(token, message, text, reload) {
+    if (token !== generation) return;
+    message.textContent = text; carried = text;
+    await reload();
+  }
 
   // Renders the card into `target` from `status` (GET /api/budget/status, or null). `reload` refreshes the panel after a change.
   function render(target, status, reload) {
@@ -36,6 +44,7 @@ export function initBudgetApproval({ api, node, button }) {
     target.replaceChildren(node('h3', 'Monthly AI ceiling'));
     if (!status || status.conversionBasis?.enabled !== true) { target.append(node('p', 'Budget approval is unavailable.', 'muted')); return; }
     const message = node('p', '', 'muted'); message.setAttribute('role', 'status'); message.setAttribute('aria-live', 'polite');
+    message.textContent = carried; carried = '';
     target.append(node('p', `${status.month} · ceiling ${money(status.ceilingGbp)} · committed ${money(status.committedGbp)}`));
     if (status.ready === false) target.append(node('p', status.detail, 'muted'));
     const active = activeApprovals(status);
@@ -46,10 +55,11 @@ export function initBudgetApproval({ api, node, button }) {
       row.append(phrase, button('Revoke this approval', async () => {
         try {
           await api(`/budget/approvals/${approval.id}/revoke`, { requestId: crypto.randomUUID(), expectedRevision: status.revision, confirmation: phrase.value });
-          if (token !== generation) return; message.textContent = 'Approval revoked.'; await reload();
+          await settle(token, message, 'Approval revoked.', reload);
         } catch (error) {
-          if (token !== generation) return; message.textContent = refusal(error, 'The revocation wasn’t accepted.');
-          if (error?.status === 409) await reload();
+          if (token !== generation) return;
+          if (error?.status === 409) await settle(token, message, refusal(error, ''), reload);
+          else message.textContent = refusal(error, 'The revocation wasn’t accepted.');
         }
       }));
       target.append(row);
@@ -69,13 +79,14 @@ export function initBudgetApproval({ api, node, button }) {
         try {
           await api('/budget/approvals', { requestId: crypto.randomUUID(), policyHash: status.policyHash, month: status.month, ceilingGbp: ceiling,
             expiresAt: expires, expectedRevision: status.revision, confirmation: phrase.value });
-          if (token !== generation) return; message.textContent = `Approved ${money(ceiling)} for ${status.month}.`; await reload();
+          await settle(token, message, `Approved ${money(ceiling)} for ${status.month}.`, reload);
         } catch (error) {
-          if (token !== generation) return; message.textContent = refusal(error, 'The approval wasn’t accepted.');
-          if (error?.status === 409) await reload();
+          if (token !== generation) return;
+          if (error?.status === 409) await settle(token, message, refusal(error, ''), reload);
+          else message.textContent = refusal(error, 'The approval wasn’t accepted.');
         }
       }),
       message);
   }
-  return { render, clear() { generation++; } };
+  return { render, clear() { generation++; carried = ''; } };
 }

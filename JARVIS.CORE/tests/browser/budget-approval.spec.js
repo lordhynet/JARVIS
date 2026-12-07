@@ -12,12 +12,14 @@ async function mount(page, status, responses = {}) {
     const api = async (path, body) => {
       sent.push({ path, body });
       const reply = responses[path] ?? responses['*'];
-      if (reply?.status) { const error = new Error('PRIVATE_CORE_DETAIL'); error.status = reply.status; throw error; }
+      if (reply?.status || reply?.ownerAccess) { const error = new Error('PRIVATE_CORE_DETAIL'); error.status = reply.status; error.ownerAccess = reply.ownerAccess; throw error; }
       return reply ?? {};
     };
     const card = initBudgetApproval({ api, node, button });
     window.budgetFixture = { card, target, sent, reloads, status };
-    card.render(target, status, async () => { reloads.push(1); });
+    // Like the real panel, a reload renders the card again (BAC-M2: the outcome must survive it).
+    const reload = async () => { reloads.push(1); card.render(target, status, reload); };
+    card.render(target, status, reload);
   }, { status, responses });
 }
 const later = new Date(Date.now() + 86400000).toISOString(), earlier = new Date(Date.now() - 86400000).toISOString();
@@ -85,6 +87,13 @@ test('409 reloads and asks again; 403 explains unlocking; the error detail is ne
   await expect(page.locator('section')).toContainText('Unlock owner access for budget management in Connections first.');
   await expect(page.locator('section')).not.toContainText('PRIVATE_CORE_DETAIL');
   expect((await page.evaluate(() => window.budgetFixture.reloads)).length).toBe(0);
+});
+
+test('a locked owner elevation shows the unlock guidance, not the error text (BAC-M3)', async ({ page }) => {
+  await mount(page, production(), { '/budget/approvals': { ownerAccess: true } });
+  await page.getByRole('button', { name: 'Approve this month’s ceiling' }).click();
+  await expect(page.locator('section')).toContainText('Unlock owner access for budget management in Connections first.');
+  await expect(page.locator('section')).not.toContainText('PRIVATE_CORE_DETAIL');
 });
 
 test('only live approvals are listed, each with its own revoke', async ({ page }) => {

@@ -39,6 +39,35 @@ test('AI workflows show voice mode estimates and actual model usage', async ({ p
   await expect(card).toContainText('Serious voice is disabled.');
   await expect(card).toContainText('Everyday · gpt-realtime-2.1-mini · £0.03 accounted');
 });
+// ADR 0067 / BAC-M2 in the real panel: a 409 reloads the workflows panel and its explanation is still shown in the new card.
+const ceilingStatus = { ready: true, detail: 'Ready', environment: 'Production', month: '2026-12', policyHash: 'P1', revision: 3,
+  ceilingGbp: 100, committedGbp: 100, conversionBasis: { enabled: true }, approvals: [] };
+test('the monthly AI ceiling card keeps its outcome across the panel reload', async ({ page }) => {
+  await page.route('**/api/budget/status', route => route.fulfill({ json: ceilingStatus }));
+  let posts = 0;
+  await page.route('**/api/budget/approvals', route => { posts++; return route.fulfill({ status: 409, json: { error: 'PRIVATE_CORE_DETAIL' } }); });
+  await connect(page);
+  await page.getByRole('button', { name: 'AI workflows', exact: true }).click();
+  const card = page.locator('[data-panel=workflows] .list-item').filter({ has: page.getByRole('heading', { name: 'Monthly AI ceiling' }) });
+  await card.getByLabel('Type APPROVE MONTHLY AI CEILING to approve').fill('APPROVE MONTHLY AI CEILING');
+  await card.getByRole('button', { name: 'Approve this month’s ceiling' }).click();
+  await expect(card).toContainText('The budget changed.');
+  await expect(card).not.toContainText('PRIVATE_CORE_DETAIL');
+  expect(posts).toBe(1);
+});
+
+// BAC-M1: disconnecting while the workflows panel is still loading leaves nothing rendered when the late reply arrives.
+test('a workflows load that finishes after disconnect renders nothing', async ({ page }) => {
+  let release; const held = new Promise(r => { release = r; });
+  await page.route('**/api/budget/status', async route => { await held; await route.fulfill({ json: ceilingStatus }).catch(() => {}); });
+  await connect(page);
+  await page.getByRole('button', { name: 'AI workflows', exact: true }).click();
+  await page.locator('#disconnect').evaluate(button => button.click());
+  release();
+  await page.waitForTimeout(300);
+  await expect(page.locator('[data-panel=workflows]')).not.toContainText('Monthly AI ceiling');
+});
+
 test('shows the last FX quote and refresh failure in AI workflows', async ({ page }) => {
   await page.route('**/api/budget/status', route => route.fulfill({ json: {
     detail: 'A current quote is required.',
