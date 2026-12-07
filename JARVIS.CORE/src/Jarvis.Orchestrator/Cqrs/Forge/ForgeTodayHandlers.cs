@@ -48,3 +48,16 @@ public sealed class ForgeEveningQueries(ForgeTodayService today, IForgeAvailabil
         return evening!;
     }
 }
+
+public sealed record GetForgeSkills : IQuery<ForgeSkillMap>;
+
+/// <summary>ADR 0064 slice 2: the owner's skill map with scores computed on request; read-only.</summary>
+public sealed class ForgeSkillQueries(ForgeSkillService skills, IForgeAvailability feature, TimeProvider clock) :
+    IQueryHandler<GetForgeSkills, ForgeSkillMap>
+{
+    public async Task<ForgeSkillMap> HandleAsync(GetForgeSkills query, CancellationToken ct = default)
+    {
+        ForgeProgrammePolicy.RequireEnabled(feature);
+        return (await skills.BuildAsync(clock.GetUtcNow(), ct))!;
+    }
+}
