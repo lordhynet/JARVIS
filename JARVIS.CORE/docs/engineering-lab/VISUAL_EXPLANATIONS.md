@@ -16,8 +16,8 @@ must not remove important technical qualifications or imply that an illustration
 Core #261 and the phone #263, both reviewed and merged on 6 December 2026, replacing old draft #89. Nothing is deployed.
 
 - **Core:** `GET /api/lab/v1/explanations` supplies original public lessons: message queues, web requests
-  and caches (#261), then database indexes, rate limiters and circuit breakers (#274); six in all, within the phone's saved-copy
-  bounds. The existing Lab grant, current credential and explicit unlock protect the route. No new privilege is created.
+  and caches (#261), then database indexes, rate limiters and circuit breakers (#274), then idempotency keys, deadlocks and the outbox
+  (#276); nine in all, within the phone's saved-copy bounds (at most 12 lessons and 32 KiB, tested). The existing Lab grant, current credential and explicit unlock protect the route. No new privilege is created.
 - **Phone, Lab mode only:** an Explanations section **below** the canvas, AI notes and sources. The route is added to the
   Lab's allowed routes, never in place of them; the audio-only mode is unchanged. It offers selectable lessons, shared vector
   drawing, play and pause, previous, next and restart, speed, reduced motion, prediction stops, captions, a transcript,
