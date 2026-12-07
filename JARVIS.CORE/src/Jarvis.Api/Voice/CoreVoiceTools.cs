@@ -14,7 +14,7 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
     Jarvis.Orchestrator.Travel.TravelService? travel = null, CoreHandoffVoiceTool? handoff = null, VoiceBriefingService? briefing = null,
     IRuntimeStore? lineageStore = null, PracticeGenerationOptions? generation = null, GeneratedPracticeService? generatedPractice = null,
     Jarvis.Orchestrator.Forge.ForgePracticeStart? forgeStart = null, Jarvis.Orchestrator.Forge.ForgeDrillWrites? forgeWrites = null,
-    Jarvis.Orchestrator.Workflows.GoalVoiceService? goals = null)
+    Jarvis.Orchestrator.Workflows.GoalVoiceService? goals = null, Jarvis.Orchestrator.Workflows.TimerService? timers = null)
 {
     public const string BriefingName = "core_briefing";
     public static IReadOnlyList<Jarvis.Orchestrator.Domains.CapabilityDescriptor> Capabilities => CapabilitiesFor(generation: false);
@@ -53,6 +53,13 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
         // ADR 0062: the owner says the change; Core reads the goal number, the operation and the period from that captured speech.
         Tool("core_goal", "List the owner's goals, or change one that the owner names. Use list first, with an empty utterance_id. For change, wait for the owner to say it (pause, resume, complete, or snooze for a day, three days, a week or two weeks, with the goal's number from the list) and pass that latest captured utterance_id; never pick a goal or an operation yourself. Titles, briefs, workflows, consent, deadlines and deleting stay in the browser.", new() {
             ["action"] = new { type = "string", @enum = new[] { "list", "change" } }, ["utterance_id"] = Utterance
+        }),
+        // ADR 0072 slice 2a: owner timers. They only notify; they never control a device.
+        Tool(Jarvis.Orchestrator.Workflows.TimerService.VoiceToolName, "Set, list or cancel the owner's timers. Use list first when cancelling, with an empty utterance_id and null seconds, label and timer_id. For set, wait for the owner to ask and pass the latest captured utterance_id, the duration they said in seconds (10 to 86400) and their short label, or an empty label; timer_id must be null. For cancel, pass the latest captured utterance_id and the timer_id from the list; seconds must be null. Never set or cancel a timer the owner didn't ask for. A timer only notifies; it never turns anything on or off.", new() {
+            ["action"] = new { type = "string", @enum = new[] { "set", "list", "cancel" } }, ["utterance_id"] = Utterance,
+            ["seconds"] = new { type = new[] { "integer", "null" }, minimum = 10, maximum = 86400 },
+            ["label"] = new { type = new[] { "string", "null" }, maxLength = 80 },
+            ["timer_id"] = new { type = new[] { "string", "null" }, description = "A timer id from the latest list, for cancel only." }
         }),
         Tool(CoreHomeVoiceTool.Name, "Use for explicit spoken requests about granted lights, switches, scenes, thermostat targets, covers, locks and alarms. Covers, locks and alarms only propose for manual owner approval. Never ask for a PIN or read command IDs aloud. For list use an empty utterance_id. For changes use the latest captured utterance_id. Ask which entity if ambiguous. Report success only for status succeeded.", new() {
             ["action"] = new { type = "string", @enum = new[] { "list", "turn", "light_set", "scene", "climate_set", "cover", "lock", "alarm" } }, ["utterance_id"] = Utterance
@@ -231,6 +238,7 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
                 TravelName => ["action", "route", "line", "stop"],
                 "core_runs" => ["action", "utterance_id"],
                 "core_goal" => ["action", "utterance_id"],
+                Jarvis.Orchestrator.Workflows.TimerService.VoiceToolName => ["action", "utterance_id", "seconds", "label", "timer_id"],
                 CoreHandoffVoiceTool.Name => ["utterance_id"],
                 CoreHomeVoiceTool.Name or CoreWindowsVoiceTool.Name => ["action", "utterance_id"],
                 "core_domain_propose" => ["utterance_id"],
@@ -250,7 +258,7 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
             Guard.Require(properties.Length == fields.Length && fields.All(f => properties.Count(p => p == f) == 1), 400, "Tool arguments do not match the Core schema.");
             Guid source = Guid.Empty;
             if (fields.Contains("utterance_id") && !((name is "core_recall" or "core_coaching") && args.GetProperty("action").GetString() == "current") &&
-                !((name is CoreHomeVoiceTool.Name or CoreWindowsVoiceTool.Name or "core_runs" or "core_goal") && args.GetProperty("action").GetString() == "list"))
+                !((name is CoreHomeVoiceTool.Name or CoreWindowsVoiceTool.Name or "core_runs" or "core_goal" or Jarvis.Orchestrator.Workflows.TimerService.VoiceToolName) && args.GetProperty("action").GetString() == "list"))
             {
                 source = args.GetProperty("utterance_id").GetGuid();
                 Guard.Require(windowUtterances.Contains(source), 409, "Wait for Core to capture the latest user speech before requesting that action.");
@@ -274,6 +282,14 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
                     Guard.Require(runs is not null, 503, "Agent actions are unavailable.");
                     Guard.Require(args.GetProperty("action").GetString() == "list" || source != Guid.Empty && source == latestUtterance, 409, "Use the latest captured spoken request.");
                     result = await runs.VoiceAsync(args.GetProperty("action").GetString()!, sessionId, source, currentAudio, ct); break;
+                case Jarvis.Orchestrator.Workflows.TimerService.VoiceToolName:
+                    Guard.Require(timers is not null, 503, "Timers by voice are unavailable.");
+                    var timerAction = args.GetProperty("action").GetString()!;
+                    Guard.Require(timerAction == "list" || source != Guid.Empty && source == latestUtterance, 409, "Use the latest captured spoken request.");
+                    int? timerSeconds = args.GetProperty("seconds").ValueKind == JsonValueKind.Null ? null : args.GetProperty("seconds").GetInt32();
+                    string? timerLabel = args.GetProperty("label").ValueKind == JsonValueKind.Null ? null : args.GetProperty("label").GetString();
+                    Guid? timerId = args.GetProperty("timer_id").ValueKind == JsonValueKind.Null ? null : args.GetProperty("timer_id").GetGuid();
+                    result = await timers.VoiceAsync(timerAction, sessionId, source, timerSeconds, timerLabel, timerId, currentAudio, ct); break;
                 case "core_goal":
                     Guard.Require(goals is not null, 503, "Goals by voice are unavailable.");
                     Guard.Require(args.GetProperty("action").GetString() == "list" || source != Guid.Empty && source == latestUtterance, 409, "Use the latest captured spoken request.");

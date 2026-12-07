@@ -68,6 +68,46 @@ public static class Timers
 
 public sealed class TimerService(IRuntimeStore store, TimeProvider clock)
 {
+    public const string VoiceToolName = "core_timer";
+
+    /// <summary>
+    /// ADR 0072 slice 2a: the voice tool. It needs a voice invocation with a live, unlocked audio window. Set and cancel are tied to the
+    /// latest captured utterance (checked by the caller): a timer set by voice takes its request id from the session and utterance, so a
+    /// repeated call for the same speech returns the same timer. It never controls a device.
+    /// </summary>
+    public async Task<object> VoiceAsync(string action, Guid session, Guid source, int? seconds, string? label, Guid? timerId,
+        Func<CancellationToken, Task<bool>>? audio, CancellationToken ct)
+    {
+        Guard.Require(action is "set" or "list" or "cancel", 400, "Unsupported timer action.");
+        Guard.Require(CoreInvocationContext.Origin == InvocationOrigin.Voice && audio is not null && await audio(ct), 403, "A live audio window is required.");
+        // TVT-M1: every state check happens inside the one read or write that acts on it.
+        if (action == "list") return await store.ReadAsync<object>(s =>
+        {
+            var now = clock.GetUtcNow(); RequireVoice(s, session, now);
+            return new { timers = Timers.List(s, now) };
+        }, ct);
+        if (action == "set") Guard.Require(seconds is not null && timerId is null, 400, "A timer needs its duration in seconds, and no timer_id.");
+        else Guard.Require(timerId is not null && seconds is null, 400, "Cancel needs the timer_id from the list, and no duration.");
+        return await store.UpdateAsync<object>(s =>
+        {
+            var now = clock.GetUtcNow(); RequireVoice(s, session, now); RequireCapturedRequest(s, session, source, now);
+            return action == "set"
+                ? Timers.Set(s, new(AgentRuntime.StableId($"timer-voice-v1:{session}:{source}"), seconds!.Value, label), now)
+                : Timers.Cancel(s, timerId!.Value, now);
+        }, ct);
+    }
+
+    public static readonly TimeSpan TurnLifetime = TimeSpan.FromSeconds(90);
+
+    private static void RequireVoice(RuntimeState s, Guid session, DateTimeOffset now) =>
+        Guard.Require(!VoiceAccessRules.ToolRestricted(s, session) && s.AudioLease is { } lease && lease.ExpiresAt > now && !s.RetiredSessions.Contains(session),
+            403, "Timers by voice need current unlocked audio.");
+
+    // The request must be the owner's own fresh, unrestricted captured speech in this session.
+    private static void RequireCapturedRequest(RuntimeState s, Guid session, Guid source, DateTimeOffset now) =>
+        Guard.Require(source != Guid.Empty && s.VoiceTurns.TryGetValue(source, out var turn) && turn.SessionId == session && turn.Role == ChatRoles.User &&
+            !turn.Restricted && turn.At >= now - TurnLifetime, 409, "Use the latest captured spoken request.");
+
     public Task<TimerView> SetAsync(SetTimerRequest request, CancellationToken ct = default) => store.UpdateAsync(s => Timers.Set(s, request, clock.GetUtcNow()), ct);
     public Task<TimerView> CancelAsync(Guid id, CancellationToken ct = default) => store.UpdateAsync(s => Timers.Cancel(s, id, clock.GetUtcNow()), ct);
     public Task<IReadOnlyList<TimerView>> ListAsync(CancellationToken ct = default) => store.ReadAsync(s => Timers.List(s, clock.GetUtcNow()), ct);
