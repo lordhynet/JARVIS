@@ -74,6 +74,30 @@ public sealed class VoiceRecallTests
         Assert.True(guarded.Guarded > 0);
     }
 
+    // ADR 0063 slice 3b: rating decides from the one locked card, records the review and the completed recall together, and replays
+    // without scheduling twice, all without the decision touching the whole learning store.
+    [Fact]
+    public async Task Recall_rating_uses_the_one_card_operation_and_replays_once()
+    {
+        using var host = new ProviderFactory(_ => throw new InvalidOperationException()); var services = host.Services;
+        var (session, card) = await Setup(services);
+        var store = services.GetRequiredService<IRuntimeStore>(); var guarded = new NoHydrationStore(store);
+        var recall = new VoiceRecallService(guarded, services.GetRequiredService<ISessionReader>(), TimeProvider.System);
+        await recall.RunAsync(session, "start", await Say(services, session, "Review my cards"), "None", default);
+        await recall.RunAsync(session, "reveal", await Say(services, session, "Bonjour"), "None", default);
+        var rating = await Say(services, session, "Good");
+        var done = await recall.RunAsync(session, "rate", rating, "Good", default);
+        Assert.Equal("Completed", done!.Status); Assert.Equal("Good", done.Rating); Assert.NotNull(done.NextDueAt);
+        var replay = await recall.RunAsync(session, "rate", rating, "Good", default);
+        Assert.Equal(done, replay);
+        Assert.Equal(2, guarded.CardOperations);
+        var reviews = await store.ReadAsync(s => s.Reviews.Values.ToArray());
+        var saved = Assert.Single(reviews);
+        Assert.Equal(card, saved.Event.LearningItemId); Assert.Equal(done.NextDueAt, saved.Result.DueAt);
+        Assert.Equal(saved.Result, await store.ReadAsync(s => s.Learning[card]));
+        await Assert.ThrowsAsync<DomainException>(() => recall.RunAsync(session, "rate", rating, "Easy", default));   // same utterance, other rating
+    }
+
     // Forwards to the real store, but any callback that reaches for s.Learning or s.Reviews fails the test. The narrow ports are
     // answered by the real store, as PostgreSQL answers them from rows.
     // VRLP-M1: a concurrent start lands between current's pre-read and its write; current must return that recall, not a false
@@ -130,6 +154,14 @@ public sealed class VoiceRecallTests
             inner.ReadDueLearningPageAsync(cutoff, size, after, ct);
         public Task<IReadOnlyList<LearningItem>> ReadLearningItemsByIdsAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default) =>
             inner.ReadLearningItemsByIdsAsync(ids, ct);
+        // The one-card operation: the inner store supplies the card's rows (as PostgreSQL does from rows); the service's own decision
+        // runs guarded, so it may use only the unit, never s.Learning or s.Reviews.
+        public int CardOperations { get; private set; }
+        public Task<T> UpdateWithLearningCardAsync<T>(Guid cardId, Guid reviewRequestId, Func<RuntimeState, LearningCardUnit, T> update, CancellationToken ct = default)
+        {
+            CardOperations++;
+            return inner.UpdateWithLearningCardAsync(cardId, reviewRequestId, (s, unit) => Guard<T>(state => update(state, unit))(s), ct);
+        }
     }
 
     [Theory]
