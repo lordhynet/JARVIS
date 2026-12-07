@@ -23,11 +23,16 @@ public sealed class LabDerivationPaidPathTests
     private sealed class Provider
     {
         public int Calls;
+        public int? MaxOutputTokens;
         public HttpStatusCode Status = HttpStatusCode.OK;
         public string Reply = LabDerivationServiceTests.Good();
         public Task<HttpResponseMessage> Handle(HttpRequestMessage request)
         {
             Calls++;
+            if (request.Content is not null) {
+                using var sent = JsonDocument.Parse(request.Content.ReadAsStringAsync().GetAwaiter().GetResult());
+                MaxOutputTokens = sent.RootElement.TryGetProperty("max_output_tokens", out var cap) ? cap.GetInt32() : null;
+            }
             var body = JsonSerializer.Serialize(new
             {
                 status = "completed", usage = new { input_tokens = 900, output_tokens = 400 },
@@ -45,7 +50,7 @@ public sealed class LabDerivationPaidPathTests
         public void Dispose() { Host.Dispose(); Root.Dispose(); }
     }
 
-    private static async Task<Lab> Build()
+    private static async Task<Lab> Build(Action<Microsoft.AspNetCore.Hosting.IWebHostBuilder>? extra = null)
     {
         var provider = new Provider();
         var root = new ProviderFactory(provider.Handle);
@@ -55,6 +60,7 @@ public sealed class LabDerivationPaidPathTests
             b.UseSetting("AI:LabDerivation:Model", "gpt-4.1-mini"); b.UseSetting("AI:LabDerivation:RateCardModel", "gpt-4.1-mini");
             b.UseSetting("AI:LabDerivation:RateCardDate", "2026-11-13");
             b.UseSetting("AI:LabDerivation:InputUsdPerMillion", "0.4"); b.UseSetting("AI:LabDerivation:OutputUsdPerMillion", "1.6");
+            extra?.Invoke(b);
         });
         var sources = host.Services.GetRequiredService<LabSourceService>();
         var book = (await sources.ListAsync(Owner)).Single(x => x.Key == Book);
@@ -73,6 +79,17 @@ public sealed class LabDerivationPaidPathTests
 
     private static async Task<string> Everything(Lab lab) =>
         JsonSerializer.Serialize(await lab.Export()) + JsonSerializer.Serialize(await lab.Runtime.ReadAsync(s => s.ProviderResults));
+
+    // GSG-M1: the lesson keeps its 2,000-token request by default, and an owner-reviewed profile cap (for a thinking model) governs.
+    [Theory]
+    [InlineData(null, 2000)]
+    [InlineData("16384", 16384)]
+    public async Task The_lesson_output_cap_is_the_reviewed_profile_cap_when_one_is_set(string? configured, int expected)
+    {
+        using var lab = await Build(b => { if (configured is not null) b.UseSetting("AI:LabDerivation:MaxOutputTokens", configured); });
+        await lab.Lessons.DeriveAsync(Owner, Guid.NewGuid(), Book, 1);
+        Assert.Equal(expected, lab.Provider.MaxOutputTokens);
+    }
 
     [Fact]
     public async Task A_stored_lesson_is_paid_from_its_settled_reservation_and_leaves_no_raw_reply_behind()

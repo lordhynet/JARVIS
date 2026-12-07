@@ -20,10 +20,21 @@ public static class LabRecall
 
     private static bool Recalled(ReviewRating r) => r is ReviewRating.Good or ReviewRating.Easy;
 
-    public static IReadOnlyList<LabTopicEvidence> Evidence(RuntimeState state, DateTimeOffset now)
+    /// <summary>The Lab cards and their reviews as the state holds them; the same shape ADR 0063's narrow Lab read returns.</summary>
+    public static LabLearningRead Read(RuntimeState state)
     {
-        var cards = state.Learning.Values.Where(c => c.LabProvenance is not null).ToArray();
-        var reviewsByCard = state.Reviews.Values.Where(r => r.Event.ReviewedAt <= now).GroupBy(r => r.Event.LearningItemId)
+        var cards = state.Learning.Values.Where(c => c.LabProvenance is not null).OrderBy(c => c.Id).ToArray();
+        var ids = cards.Select(c => c.Id).ToHashSet();
+        return new(cards, state.Reviews.Values.Where(r => ids.Contains(r.Event.LearningItemId)).OrderBy(r => r.RequestId).ToArray());
+    }
+
+    public static IReadOnlyList<LabTopicEvidence> Evidence(RuntimeState state, DateTimeOffset now) => Evidence(Read(state), now);
+
+    // ADR 0063 §5: evidence from the narrow Lab read only (every Lab card and its reviews), never the whole learning store.
+    public static IReadOnlyList<LabTopicEvidence> Evidence(LabLearningRead lab, DateTimeOffset now)
+    {
+        var cards = lab.Cards.Where(c => c.LabProvenance is not null).ToArray();
+        var reviewsByCard = lab.Reviews.Where(r => r.Event.ReviewedAt <= now).GroupBy(r => r.Event.LearningItemId)
             .ToDictionary(g => g.Key, g => g.OrderBy(r => r.Event.ReviewedAt).ThenBy(r => r.Event.Id).ToArray());
         return cards.GroupBy(c => c.Domain).OrderBy(g => g.Key.ToString(), StringComparer.Ordinal).Select(topic =>
         {
@@ -73,11 +84,14 @@ public static class LabRecall
     }
 
     /// <summary>Due Lab cards for a session of <paramref name="minutes"/>: minutes ÷ 2 cards (at most 60), by topic order, then due date and difficulty.</summary>
-    public static IReadOnlyList<LearningItem> Queue(RuntimeState state, DateTimeOffset now, int minutes, IReadOnlyList<LearningDomain> order)
+    public static IReadOnlyList<LearningItem> Queue(RuntimeState state, DateTimeOffset now, int minutes, IReadOnlyList<LearningDomain> order) =>
+        Queue(Read(state), now, minutes, order);
+
+    public static IReadOnlyList<LearningItem> Queue(LabLearningRead lab, DateTimeOffset now, int minutes, IReadOnlyList<LearningDomain> order)
     {
         Guard.Require(SessionMinutes.Contains(minutes), 400, "Choose a session of 15, 30, 60, 90 or 120 minutes.");
         var rank = order.Select((t, i) => (t, i)).ToDictionary(x => x.t, x => x.i);
-        return state.Learning.Values.Where(c => c.LabProvenance is not null && c.DueAt <= now && rank.ContainsKey(c.Domain))
+        return lab.Cards.Where(c => c.LabProvenance is not null && c.DueAt <= now && rank.ContainsKey(c.Domain))
             .OrderBy(c => rank[c.Domain]).ThenBy(c => c.DueAt).ThenByDescending(c => c.Difficulty).ThenBy(c => c.Id)
             .Take(Math.Min(MaxCards, minutes / 2)).ToArray();
     }

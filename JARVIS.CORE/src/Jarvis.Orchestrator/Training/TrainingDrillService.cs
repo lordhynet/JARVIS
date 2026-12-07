@@ -58,6 +58,7 @@ public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader ses
         var replay = await store.ReadAsync(s => Bound(s, request) is { } bound ? View(s, bound) : null, ct);
         if (replay is not null) return replay;
         Guard.Require(await sessions.GetAsync(request.SessionId, ct) is { Status: SessionStatus.Active }, 409, "Open an active session first.");
+        var selection = await ReadSelectionAsync(store, ct);
         return await store.UpdateAsync(s =>
         {
             Guard.Require(!s.RetiredSessions.Contains(request.SessionId), 409, "This session was retired by retention.");
@@ -84,7 +85,7 @@ public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader ses
                 s.TrainingDrills[active.Id] = bound;
                 return View(s, bound);
             }
-            var drill = Create(s, request, clock.GetUtcNow());
+            var drill = Create(s, request, clock.GetUtcNow(), selection);
             if (request.Exam == true)
             {
                 // ADR 0052: at most one open exam step per question version, so withholding has one clear end.
@@ -97,10 +98,29 @@ public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader ses
         }, ct);
     }
 
-    // Builds a new authored drill for a validated request from current state, without writing it. Shared by the authored start
-    // above and by callers that create the drill inside their own canonical transaction (Forge consumption).
-    internal static TrainingDrill Create(RuntimeState s, StartTrainingDrillRequest request, DateTimeOffset now)
+    /// <summary>
+    /// ADR 0063 §4: what drill selection needs to know about the authored questions (their cards and whether each has a live
+    /// attempt), read through the narrow ports before the write so selection never hydrates every card or attempt. A card that
+    /// changes between this read and the write changes priority at most; the write re-checks only what it writes.
+    /// </summary>
+    public sealed record DrillSelection(IReadOnlyDictionary<Guid, LearningItem> Cards, IReadOnlySet<Guid> Attempted);
+
+    public static async Task<DrillSelection> ReadSelectionAsync(IRuntimeReader reader, CancellationToken ct = default)
     {
+        var ids = QuestionBank.All.Select(q => q.Id).ToArray();
+        var cards = (await reader.ReadLearningItemsByIdsAsync(ids, ct)).ToDictionary(c => c.Id);
+        var attempted = await reader.ReadAttemptedQuestionIdsAsync(ids, ct);
+        return new(cards, attempted.ToHashSet());
+    }
+
+    // Builds a new authored drill for a validated request, without writing it. Shared by the authored start above and by callers
+    // that create the drill inside their own canonical transaction (Forge consumption). With a selection read beforehand, it uses
+    // only that; without one it reads the cards and attempts from state.
+    internal static TrainingDrill Create(RuntimeState s, StartTrainingDrillRequest request, DateTimeOffset now, DrillSelection? selection = null)
+    {
+            LearningItem? CardOf(Guid id) => selection is not null ? selection.Cards.GetValueOrDefault(id) : s.Learning.GetValueOrDefault(id);
+            bool Attempted(Guid id) => selection is not null ? selection.Attempted.Contains(id)
+                : s.TrainingAttempts.Values.Any(a => a.QuestionId == id && a.DeletedAt is null && !a.Skipped);
             Guard.Require(s.TrainingDrills.Count < MaximumDrills, 409, "Drill history is full.");
             // ADR 0055 plan slice 3: a lab exercise is reached only here, pinned, as an exam rapid drill with no topic, so its worked
             // solution is withheld by the exam rule from the moment the task exists. It gets no card and no ordinary drill.
@@ -112,7 +132,7 @@ public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader ses
             }
             // Topic filtering happens first, so priority, due ordering and shuffling only ever see that topic.
             var candidates = QuestionBank.All.Where(q => (request.Topic is null || q.Domain == request.Topic) && DrillCatalog.Supports(request.Mode, q)).ToList();
-            if (request.Mode == TrainingMode.SpacedReview) candidates = candidates.Where(q => s.Learning.TryGetValue(q.Id, out var card) && card.DueAt <= now).ToList();
+            if (request.Mode == TrainingMode.SpacedReview) candidates = candidates.Where(q => CardOf(q.Id) is { } card && card.DueAt <= now).ToList();
             if (request.QuestionId is Guid chosen)
             {
                 Guard.Require(request.Mode != TrainingMode.RandomMixedInterview, 400, "Mixed interviews choose multiple domains; do not pin a question.");
@@ -122,9 +142,9 @@ public sealed class TrainingDrillService(IRuntimeStore store, ISessionReader ses
                 ? request.Mode == TrainingMode.SpacedReview ? "No questions on that topic are due. Try another style for new practice on it."
                     : "That topic has no authored questions for this practice style. Try another style, such as a rapid drill."
                 : request.Mode == TrainingMode.SpacedReview ? "No matching technical questions are due. Use another mode for new practice." : "No authored scenario supports this question and mode.");
-            double Priority(TrainingQuestion q) => s.Learning.TryGetValue(q.Id, out var item) && item.MasteryScore is double score && score < 3 ? score - 10 :
-                s.Learning.TryGetValue(q.Id, out item) && item.DueAt <= now ? -1 : !s.TrainingAttempts.Values.Any(a => a.QuestionId == q.Id && a.DeletedAt is null && !a.Skipped) ? 0 : 1;
-            var ordered = candidates.OrderBy(Priority).ThenBy(q => s.Learning.GetValueOrDefault(q.Id)?.DueAt ?? DateTimeOffset.MinValue).ThenBy(q => q.Id).ToList();
+            double Priority(TrainingQuestion q) => CardOf(q.Id) is { MasteryScore: double score } && score < 3 ? score - 10 :
+                CardOf(q.Id) is { } item && item.DueAt <= now ? -1 : !Attempted(q.Id) ? 0 : 1;
+            var ordered = candidates.OrderBy(Priority).ThenBy(q => CardOf(q.Id)?.DueAt ?? DateTimeOffset.MinValue).ThenBy(q => q.Id).ToList();
             if (request.Mode == TrainingMode.RandomMixedInterview)
             {
                 var shuffled = ordered.ToArray(); Random.Shared.Shuffle(shuffled);

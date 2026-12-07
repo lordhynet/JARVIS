@@ -30,8 +30,11 @@ public sealed class LabDerivationService(ICoreTransaction transaction, IPrivacyR
     public const string DeriveScope = "lab.derive";
     public const string Profile = "LabDerivation";
     public const string OwnerScope = LabSourceService.OwnerScope;
-    // Within the default output cap of every reviewed text profile, so a default-configured route accepts it.
+    // Within the default output cap of every reviewed text profile, so a default-configured route accepts it. GSG-M1: when the owner
+    // reviews an explicit AI:LabDerivation:MaxOutputTokens (a thinking model needs room for thinking plus the lesson), that cap governs.
     public const int OutputLimit = 2_000;
+    public int? RequestedOutputLimit() =>
+        string.IsNullOrWhiteSpace(configuration[ConfigKeys.AiProfilePrefix(Profile) + ConfigKeys.MaxOutputTokens]) ? OutputLimit : null;
 
     private sealed record Start(LabDerivationRequestRecord Request, string? Text, SourceProvenance? Provenance);
 
@@ -78,7 +81,7 @@ public sealed class LabDerivationService(ICoreTransaction transaction, IPrivacyR
         try
         {
             result = await reasoning.ReasonAsync(new TextReasoningTask(requestId, requestId, Profile, TextCapability.JsonReasoning, ReasoningDataClass.Public,
-                AllowCloudProcessing: true, prompt.Instruction, [new ReasoningMessage(ChatRoles.User, prompt.FramedPage)], UsageLane.Background, OutputLimit,
+                AllowCloudProcessing: true, prompt.Instruction, [new ReasoningMessage(ChatRoles.User, prompt.FramedPage)], UsageLane.Background, RequestedOutputLimit(),
                 DoNotCacheResult: true), ct);   // the reply is checked here and kept only as a lesson that passed (LDERIV2)
         }
         catch (DomainException refused)

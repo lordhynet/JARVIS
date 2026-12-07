@@ -225,6 +225,49 @@ Every text attempt enters a shared durable reservation before adapter dispatch. 
 
 Source deletion fences subsequent publication, clears cached text and removes the attempt's content fingerprint. The content-free route/charge record remains alongside the existing financial ledger. Full Core erasure removes attempt records while retaining the separately defined financial commitments. Attempt fingerprints also expire with the seven-day disposable-cache policy. Hardware, private configuration and paid-provider acceptance remain separate operator steps.
 
+### Gemini text routing (ADR 0066)
+
+A third text codec, `gemini` (Gemini `generateContent`), is installed for conversation and JSON reasoning only. It takes no images, grounded search, fallbacks, prompt caching or tools. **Nothing routes to it by default.** The owner's first choice (7 December 2026) is a **Gemini Pro** model for **AI-written private lessons**, the `LabDerivation` profile.
+
+**Before you start:**
+- **Use only a key from a paid-tier billing account,** such as the "Gemini Project" account with Developer Program credits. Google's unpaid-tier terms allow prompts to be used to improve its products. Create the key in Google AI Studio, under that project.
+- **Credits pay Google, but they don't change JARVIS's budget.** Every call is reserved and settled at the reviewed rates below, whoever pays, under the same development (£10 a month) and production (£100 a month target, up to £200 with explicit approval) limits.
+- **Optionally,** set a budget alert on the Cloud billing account. The account's tier cap is a ceiling, not a budget.
+
+**Settings to add to the private `appsettings.json`** (never commit them, and never paste the key anywhere else):
+
+```json
+{
+  "Providers": { "gemini": { "ApiKey": "" } },
+  "AI": {
+    "LabDerivation": {
+      "Provider": "gemini",
+      "Model": "",
+      "RateCardModel": "",
+      "RateCardDate": "",
+      "InputUsdPerMillion": null,
+      "OutputUsdPerMillion": null,
+      "MaxOutputTokens": 16384,
+      "AllowedDataClasses": ["Public"]
+    }
+  }
+}
+```
+
+- **`Model` and `RateCardModel`:** the same exact Pro model id. Lower-case letters, digits, dots and hyphens only. Use the **pinned version id Gemini reports back** (the response's `modelVersion`), not a moving alias such as a `-latest` name: the adapter refuses any response whose `modelVersion` differs from the configured id and marks that charge for reconciliation, so an alias that resolves to another version stops paid work until it's fixed.
+- **The rates:** `InputUsdPerMillion` and `OutputUsdPerMillion` come from Google's current Gemini API price page for that model, and `RateCardDate` is the day you checked it (no more than 90 days old).
+  - If the page has a higher price tier for long prompts, use the higher input and output prices. Lessons are far below the threshold, so this only over-reserves.
+  - Thinking tokens are billed at the output rate, and JARVIS charges them that way.
+- **`MaxOutputTokens`:** this caps thinking **plus** the answer. Pro models think by default. Without it, lessons request 2,000 tokens (inside the non-Anthropic default of 2,048), which is too small for both. When you set it, lessons use your reviewed cap instead; 16,384 leaves room. A higher cap reserves more per call, so fewer calls fit in a month.
+- **`AllowedDataClasses`:** lesson derivation sends `Public` data, the approved source's stored text. Nothing private goes on this route.
+- **Then turn lessons on:** set `Lab:Derivation:Enabled` to `true` and approve the source. Both are the existing ADR 0048 gates.
+
+**What happens on errors:**
+- A truncated (`MAX_TOKENS`) or refused answer is charged for the tokens it used and returns an error. No partial lesson is stored.
+- Rate limits (429) record a cool-down; JARVIS never retries a paid call automatically.
+- Missing or unexpected usage figures mark the charge for reconciliation and stop further paid work on that reservation until it's reviewed.
+- To switch Gemini off, turn `Lab:Derivation:Enabled` off, or replace the whole `AI:LabDerivation` block with a reviewed OpenAI block. Removing only `Provider` leaves Gemini's model and rates in place, which an OpenAI route refuses.
+
 ### Anthropic adaptive output, caching and refusal fallback
 
 The LegacyInterview example now selects `claude-sonnet-5-5`; its prices and review date are unset until reviewed for that model. Existing private settings are never rewritten. Routing Coach to Sonnet or deep tasks to Opus remains an owner configuration decision, with explicit `AllowedDataClasses` for each new destination. Research and realtime voice keep their existing codecs.

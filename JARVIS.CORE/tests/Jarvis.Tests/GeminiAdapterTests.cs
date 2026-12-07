@@ -149,6 +149,15 @@ public sealed class GeminiAdapterTests
         Assert.Equal(0, run.Calls());
     }
 
+    // GA-L1: malformed candidates or parts are a clean 502, never an unhandled exception.
+    [Theory]
+    [InlineData("{\"candidates\":[null]}")]
+    [InlineData("{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":null}]}")]
+    [InlineData("{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[null,{\"text\":5}]}}]}")]
+    [InlineData("{\"candidates\":[{\"finishReason\":7}]}")]
+    public void Malformed_candidates_fail_with_502(string json) =>
+        Assert.Equal(502, Assert.Throws<DomainException>(() => GeminiGenerateContentAdapter.Answer(JsonSerializer.Deserialize<JsonElement>(json))).StatusCode);
+
     [Theory]
     [InlineData("gemini-2.5-pro", true)]
     [InlineData("gemini-3-pro-preview", true)]

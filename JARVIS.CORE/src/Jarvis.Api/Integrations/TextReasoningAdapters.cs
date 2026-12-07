@@ -330,15 +330,20 @@ public sealed class GeminiGenerateContentAdapter(IHttpClientFactory clients, IRu
         Guard.Require(result.TryGetProperty("candidates", out var candidates) && candidates.ValueKind == JsonValueKind.Array &&
             candidates.GetArrayLength() > 0, 502, "Provider response was incomplete.");
         var candidate = candidates[0];
-        var finish = candidate.TryGetProperty("finishReason", out var reason) ? reason.GetString() : null;
+        // GA-L1: a malformed candidate, content or part list fails with 502 like every other malformed reply.
+        Guard.Require(candidate.ValueKind == JsonValueKind.Object, 502, "Provider response was incomplete.");
+        var finish = candidate.TryGetProperty("finishReason", out var reason) && reason.ValueKind == JsonValueKind.String ? reason.GetString() : null;
         Guard.Require(finish != "MAX_TOKENS", 502, "Provider exhausted the output cap, including thinking tokens. The response is incomplete.");
         Guard.Require(finish is not ("SAFETY" or "RECITATION" or "BLOCKLIST" or "PROHIBITED_CONTENT" or "SPII"), 502, "Provider refused the request. The response is incomplete.");
         Guard.Require(finish == "STOP", 502, "Provider response was incomplete.");
-        var parts = candidate.TryGetProperty("content", out var content) && content.TryGetProperty("parts", out var list) && list.ValueKind == JsonValueKind.Array
-            ? list.EnumerateArray().ToArray() : [];
-        var text = string.Concat(parts.Where(p => !(p.TryGetProperty("thought", out var thought) && thought.ValueKind == JsonValueKind.True) &&
-            p.TryGetProperty("text", out _)).Select(p => p.GetProperty("text").GetString()));
-        return Guard.Text(text, "Provider text", MaximumTextCharacters);
+        var parts = candidate.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Object &&
+            content.TryGetProperty("parts", out var list) && list.ValueKind == JsonValueKind.Array ? list.EnumerateArray().ToArray() : [];
+        var text = string.Concat(parts.Where(p => p.ValueKind == JsonValueKind.Object &&
+            !(p.TryGetProperty("thought", out var thought) && thought.ValueKind == JsonValueKind.True) &&
+            p.TryGetProperty("text", out var value) && value.ValueKind == JsonValueKind.String).Select(p => p.GetProperty("text").GetString()));
+        // An empty or oversized answer is the provider's fault (502), not a bad request.
+        Guard.Require(!string.IsNullOrWhiteSpace(text) && text.Trim().Length <= MaximumTextCharacters, 502, "Provider response was incomplete.");
+        return text.Trim();
     }
 
     /// <summary>
