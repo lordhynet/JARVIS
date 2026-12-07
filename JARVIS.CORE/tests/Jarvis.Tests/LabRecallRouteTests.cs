@@ -4,6 +4,7 @@ using Jarvis.Api.Endpoints;
 using Jarvis.Contracts;
 using Jarvis.Orchestrator.Lab;
 using Jarvis.Orchestrator.Runtime;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Jarvis.Tests;
@@ -37,6 +38,28 @@ public sealed class LabRecallRouteTests
         var topic = Assert.Single(evidence);
         Assert.Equal((LearningDomain.Databases, 2, true), (topic.Topic, topic.Cards, topic.TooFewToSay));
         Assert.DoesNotContain("percent", (await owner.GetStringAsync(Recall + "/evidence")).ToLowerInvariant());
+    }
+
+    // LRLP-L1: the evidence route answers from the narrow Lab read only. The fixture card exists only in that read, and any other
+    // runtime read fails, so a route still reading the whole learning store would fail or find nothing.
+    [Fact]
+    public async Task The_evidence_route_reads_only_the_lab_rows()
+    {
+        var card = Card(LearningDomain.Databases, DateTimeOffset.UtcNow.AddDays(-1));
+        var reader = new LabOnlyReader(new([card], []));
+        using var root = new JarvisApiFactory();
+        using var host = root.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.AddSingleton<IRuntimeReader>(reader)));
+        using var owner = host.CreateClient(); owner.DefaultRequestHeaders.Add("X-Jarvis-Key", JarvisApiFactory.TestKey); TestOwnerManagement.Authorize(owner);
+        var evidence = (await owner.GetFromJsonAsync<LabTopicEvidence[]>(Recall + "/evidence", LifeScenarioTests.Json))!;
+        Assert.Equal((LearningDomain.Databases, 1), (Assert.Single(evidence).Topic, evidence[0].Cards));
+        Assert.Equal(1, reader.Reads);
+    }
+
+    private sealed class LabOnlyReader(LabLearningRead lab) : IRuntimeReader
+    {
+        public int Reads { get; private set; }
+        public Task<T> ReadAsync<T>(Func<RuntimeState, T> read, CancellationToken ct = default) => throw new InvalidOperationException("Only the Lab read is allowed.");
+        public Task<LabLearningRead> ReadLabLearningAsync(CancellationToken ct = default) { Reads++; return Task.FromResult(lab); }
     }
 
     [Fact]
