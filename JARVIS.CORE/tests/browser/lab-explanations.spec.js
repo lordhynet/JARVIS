@@ -98,3 +98,22 @@ test('a disconnect during the capacity estimate starts no later explanations rea
   await expect(section.getByLabel('Explanation', { exact: true }).locator('option')).toHaveCount(0);
   await expect(section.locator('[data-explanation-view]')).toHaveText('');
 });
+
+// BEX-M2: a lesson chosen while a reload of the list is in flight is kept when the reload lands.
+test('a lesson picked during a reload is kept when the reload lands', async ({ page }) => {
+  const section = await openLab(page);
+  const picker = section.getByLabel('Explanation', { exact: true });
+  await expect(picker.locator('option')).toHaveCount(9);
+  await picker.selectOption('cache');
+  let release; const held = new Promise(resolve => { release = resolve; }); let holding = true;
+  await page.route('**/api/lab/v1/explanations', async route => { if (holding) { holding = false; await held; } await route.continue(); });
+  await page.getByRole('button', { name: 'Technical practice', exact: true }).click();
+  await page.getByRole('button', { name: 'Lab calculators', exact: true }).click();   // reloads the list
+  await expect.poll(() => holding).toBe(false);
+  await picker.selectOption('web-request');
+  await section.getByRole('button', { name: 'Next', exact: true }).click();
+  release();
+  await page.waitForTimeout(500);
+  await expect(picker).toHaveValue('web-request');
+  await expect(section.locator('[data-step]')).toHaveText(/^Step 2 of /);
+});

@@ -60,11 +60,13 @@ export function initExplanations({ api, node, button, practise }) {
   return {
     card,
     async load() {
-      const mine = ++epoch; const kept = picker.value;
+      const mine = ++epoch;
       let loaded;
       try { loaded = await api('/lab/v1/explanations'); }
       catch { if (mine === epoch) view.replaceChildren(node('p', 'Worked explanations could not be loaded.')); return; }
       if (mine !== epoch) return;                                        // ADR61-L1: a load overtaken by a newer one or a clear applies nothing
+      // BEX-M2: read the choice after the reply, so a lesson the owner picked while this read was in flight is kept.
+      const kept = lesson?.id ?? picker.value;
       lessons = Array.isArray(loaded) ? loaded : [];
       picker.replaceChildren(); lessons.forEach(x => { const option = document.createElement('option'); option.value = x.id; option.textContent = x.title; picker.append(option); });
       if (lessons.some(x => x.id === kept)) picker.value = kept;
