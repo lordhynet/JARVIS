@@ -133,12 +133,13 @@ public sealed partial class AgentRuntime(IRuntimeStore store, TimeProvider clock
                 s.AgentOutbox.TryAdd(noticeId, new(noticeId, run.Id, run.Workflow + " is ready", now, now, now.AddHours(6)));
             }
         }
+        Timers.Release(s, now);   // ADR 0072: owner timers fire even in quiet hours or while agents are paused; cancelled ones never do
         if (!s.AgentControls.EffectiveAgentsPaused)
         {
             var local = TimeZoneInfo.ConvertTime(now, TrainingProjection.Zone(s.AgentControls.TimeZone)); var time = TimeOnly.FromDateTime(local.DateTime);
             var start = LocalTime(s.AgentControls.QuietStart); var end = LocalTime(s.AgentControls.QuietEnd);
             var quiet = start == end ? false : start < end ? time >= start && time < end : time >= start || time < end;
-            if (!quiet) foreach (var message in s.AgentOutbox.Values.Where(x => x.Category != NotificationCategories.Travel && !x.Delivered && x.DeliverAfter <= now && x.ExpiresAt > now).ToList())
+            if (!quiet) foreach (var message in s.AgentOutbox.Values.Where(x => x.Category != NotificationCategories.Travel && !Timers.IsTimer(x) && !x.Delivered && x.DeliverAfter <= now && x.ExpiresAt > now).ToList())
                 s.AgentOutbox[message.Id] = message with { Delivered = true };
         }
         return count;

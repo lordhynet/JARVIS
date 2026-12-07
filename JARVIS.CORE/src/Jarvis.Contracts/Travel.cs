@@ -20,4 +20,4 @@ public sealed record TravelSimulationRequest(Guid RequestId, string LineId, stri
 public sealed record TravelSimulationReceipt(string Hash, DateTimeOffset At, IReadOnlyList<Guid> NotificationIds);
 public sealed record TravelSimulationResult(bool Replayed, IReadOnlyList<Guid> NotificationIds);
 public sealed record TravelNoticeAuthority(Guid RouteId, int RouteRevision, string LineId, string Occurrence);
-public static class NotificationCategories { public const string Agent = "Agent", Travel = "Travel"; }
+public static class NotificationCategories { public const string Agent = "Agent", Travel = "Travel", Timer = "Timer"; }

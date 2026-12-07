@@ -20,9 +20,11 @@ public static class AgentEligibility
             (t.ExpiresAt <= now || !s.AgentControls.EffectiveAgentsPaused && t.Status == AgentTriggerStatus.Pending && t.DueAt <= now &&
              available.TryGetValue(t.Workflow, out var triggerWorkflow) && (!triggerWorkflow.RequiresCloud || t.AllowCloudProcessing) &&
              s.AgentControls.PausedWorkflows?.Contains(t.Workflow) != true))) return true;
+        // ADR 0072: a due timer is released regardless of quiet hours and the agent pause.
+        if (s.AgentOutbox.Values.Any(n => Timers.Releasable(n, now))) return true;
         if (!s.AgentControls.EffectiveAgentsPaused)
         {
-            if (!AgentRuntime.IsQuiet(s.AgentControls, now) && s.AgentOutbox.Values.Any(n => n.Category != NotificationCategories.Travel && !n.Delivered && n.DeliverAfter <= now && n.ExpiresAt > now)) return true;
+            if (!AgentRuntime.IsQuiet(s.AgentControls, now) && s.AgentOutbox.Values.Any(n => n.Category != NotificationCategories.Travel && !Timers.IsTimer(n) && !n.Delivered && n.DeliverAfter <= now && n.ExpiresAt > now)) return true;
             foreach (var schedule in s.AgentSchedules.Values)
             {
                 if (!schedule.Enabled || !available.ContainsKey(schedule.Workflow) || s.AgentControls.PausedWorkflows?.Contains(schedule.Workflow) == true) continue;

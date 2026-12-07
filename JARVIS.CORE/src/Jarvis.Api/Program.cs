@@ -196,6 +196,7 @@ builder.Services.AddSingleton<ITextReasoningAdapter, GeminiGenerateContentAdapte
 builder.Services.AddSingleton<AiCoach>();
 builder.Services.AddSingleton<Jarvis.Orchestrator.Cqrs.Coaching.IAiAssessmentService>(s => s.GetRequiredService<AiCoach>());
 builder.Services.AddSingleton<AgentRuntime>();
+builder.Services.AddSingleton<TimerService>();
 builder.Services.AddSingleton<UsageReconciler>();
 builder.Services.AddSingleton<IPushSender, WebPushSender>();
 builder.Services.AddSingleton<PushNotifications>();

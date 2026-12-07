@@ -54,6 +54,10 @@ public static class AgentEndpoints
         api.MapPost("/agents/runs/{id:guid}/cancel", (Guid id, ICommandHandler<CancelAgentRun, bool> handler, CancellationToken ct) => handler.HandleAsync(new(id, false), ct));
         api.MapDelete("/agents/runs/{id:guid}", (Guid id, ICommandHandler<CancelAgentRun, bool> handler, CancellationToken ct) => handler.HandleAsync(new(id, true), ct));
         api.MapGet("/agents/notifications", (IRuntimeReader s, TimeProvider clock, CancellationToken ct) => s.ReadAsync(x => x.AgentOutbox.Values.Where(y => y.Delivered && y.ExpiresAt > clock.GetUtcNow()).OrderByDescending(y => y.CreatedAt).Take(30).ToList(), ct));
+        // ADR 0072: owner timers (no device action, no model call).
+        api.MapGet("/timers", (TimerService timers, CancellationToken ct) => timers.ListAsync(ct));
+        api.MapPost("/timers", (SetTimerRequest request, TimerService timers, CancellationToken ct) => timers.SetAsync(request, ct));
+        api.MapPost("/timers/{id:guid}/cancel", (Guid id, TimerService timers, CancellationToken ct) => timers.CancelAsync(id, ct));
         api.MapPost("/agents/notifications/{id:guid}/read", (Guid id, ICommandHandler<MarkAgentNotificationRead, bool> handler, CancellationToken ct) => handler.HandleAsync(new(id), ct));
     }
 }

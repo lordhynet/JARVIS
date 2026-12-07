@@ -34,6 +34,8 @@ public static class PushEligibility
         // Core writes this authority only inside an opted-in window and bounds expiry to its end.
         // Route changes atomically expire it. Do not nest a travel-store read inside the runtime transaction.
         if (notice.Category == NotificationCategories.Travel) return PublicTravel(notice) && (!state.AgentControls.EffectiveAgentsPaused || travelWhenPaused);
+        // ADR 0072: an owner timer is pushed regardless of quiet hours and the agent pause, unless it was cancelled.
+        if (notice.Category == NotificationCategories.Timer) return notice.CancelledAt is null;
         return !state.AgentControls.EffectiveAgentsPaused && !AgentRuntime.IsQuiet(state.AgentControls, now);
     }
 
@@ -45,9 +47,13 @@ public static class PushEligibility
 public sealed class WebPushSender(IHttpClientFactory clients, IConfiguration config, TimeProvider clock) : IPushSender
 {
     public const string PrivateBody = "Open your private JARVIS inbox for a new update.";
+    public const string TimerBody = "A timer you set is done.";
     public static string Payload(Guid id, AgentNotification? notice = null)
     {
         var travel = notice is not null && PushEligibility.PublicTravel(notice);
+        // ADR 0072: a timer's push is content-free; its label stays in the authenticated inbox and the voice session.
+        if (notice?.Category == NotificationCategories.Timer)
+            return JsonSerializer.Serialize(new { title = "JARVIS timer", category = NotificationCategories.Timer, body = TimerBody, expiresAt = (DateTimeOffset?)null, tag = id.ToString() });
         return JsonSerializer.Serialize(new { title = travel ? "JARVIS travel" : "JARVIS update", category = travel ? NotificationCategories.Travel : NotificationCategories.Agent,
             body = travel ? notice!.PublicSummary : PrivateBody, expiresAt = travel ? notice!.ExpiresAt : (DateTimeOffset?)null, tag = id.ToString() });
     }
