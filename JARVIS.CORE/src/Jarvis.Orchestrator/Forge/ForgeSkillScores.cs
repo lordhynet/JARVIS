@@ -40,7 +40,7 @@ public static class ForgeSkillScores
     public static ForgeSkillMap Build(IReadOnlyList<ForgeSkill> skills, IEnumerable<TrainingAttempt> attempts,
         IReadOnlyDictionary<Guid, LearningItem> cards, DateTimeOffset now)
     {
-        var eligible = attempts.Where(Eligible).ToLookup(a => a.QuestionId);
+        var eligible = attempts.Where(Eligible).ToLookup(a => (a.QuestionId, a.QuestionVersion));
         var partial = skills.Select(skill => Score(skill, eligible, cards, now)).ToArray();
         var byKey = partial.ToDictionary(s => s.Key, StringComparer.Ordinal);
         // §5: readiness is a suggestion. Ready when every prerequisite has at least medium confidence and accuracy at or above 3 of 4.
@@ -51,11 +51,12 @@ public static class ForgeSkillScores
         }).ToArray()));
     }
 
-    private static ForgeSkillScore Score(ForgeSkill skill, ILookup<Guid, TrainingAttempt> eligible,
+    private static ForgeSkillScore Score(ForgeSkill skill, ILookup<(Guid, int), TrainingAttempt> eligible,
         IReadOnlyDictionary<Guid, LearningItem> cards, DateTimeOffset now)
     {
         var questions = skill.Questions.Select(q => q.QuestionId).ToArray();
-        var all = questions.SelectMany(q => eligible[q]).ToArray();
+        // FSS-L1: attempts count only at the question version the skill pins.
+        var all = skill.Questions.SelectMany(q => eligible[(q.QuestionId, q.QuestionVersion)]).ToArray();
         var unassisted = all.Where(a => a.Assisted != true).ToArray();
         var assessed = unassisted.Where(Assessed).ToArray();
         // Accuracy: per question, the latest eligible, unassisted, assessed attempt; the mean over questions that have one.
@@ -64,11 +65,11 @@ public static class ForgeSkillScores
         double? accuracy = latest.Length == 0 ? null : latest.Average(a => a.ContentScore!.Value);
         string? provenance = latest.Length == 0 ? null
             : latest.All(a => a.Source == "self") ? SelfRated
-            : latest.All(a => a.Source.StartsWith("ai:", StringComparison.Ordinal)) ? AiAssessed : Mixed;
+            : latest.All(a => a.Source?.StartsWith("ai:", StringComparison.Ordinal) == true) ? AiAssessed : Mixed;
         double? independence = all.Length == 0 ? null : (double)unassisted.Length / all.Length;
         // Retention over the skill's general cards only (not private, not Lab); null with no cards.
         var general = questions.Select(q => cards.GetValueOrDefault(q)).OfType<LearningItem>().Where(LearningOverviewBuilder.General).ToArray();
-        double? retention = general.Length == 0 ? null : (double)general.Count(c => c.DueAt >= now) / general.Length;
+        double? retention = general.Length == 0 ? null : (double)general.Count(c => c.DueAt > now) / general.Length;
         double? streak = general.Length == 0 ? null : general.Average(c => c.StrongStreak);
         var confidence = all.Length == 0 ? NotStarted : ConfidenceBand(assessed.Length);
         return new(skill.Key, skill.DivisionKey, skill.Version, skill.Title, skill.Prerequisites, questions.Length, all.Length,
@@ -85,10 +86,11 @@ public sealed class ForgeSkillService(IForgeAvailability feature, IRuntimeReader
     {
         if (!feature.Enabled) return null;
         var questions = ForgeSkills.All.SelectMany(s => s.Questions).Select(q => q.QuestionId).ToHashSet();
-        // One snapshot. Attempts in a private interview session never count (ADR 0021 / 0056 §1a).
-        return await runtime.ReadAsync(s => ForgeSkillScores.Build(ForgeSkills.All,
-            s.TrainingAttempts.Values.Where(a => questions.Contains(a.QuestionId) &&
-                !Recordings.RecordedPracticePrivacy.PrivateSession(s, a.SessionId)).ToArray(),
-            questions.Select(q => s.Learning.GetValueOrDefault(q)).OfType<LearningItem>().ToDictionary(c => c.Id), now), ct);
+        // FSS-M1: the catalogue cards come through the ADR 0063 id port, so the whole learning store is never hydrated. The attempts
+        // are a separate read; attempts in a private interview session never count (ADR 0021 / 0056 §1a).
+        var cards = (await runtime.ReadLearningItemsByIdsAsync(questions, ct)).ToDictionary(c => c.Id);
+        var attempts = await runtime.ReadAsync(s => s.TrainingAttempts.Values.Where(a => questions.Contains(a.QuestionId) &&
+            !Recordings.RecordedPracticePrivacy.PrivateSession(s, a.SessionId)).ToArray(), ct);
+        return ForgeSkillScores.Build(ForgeSkills.All, attempts, cards, now);
     }
 }

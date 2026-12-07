@@ -120,6 +120,38 @@ public sealed class ForgeSkillScoreTests
         Assert.Null(await new ForgeSkillService(new ForgeTodayReviewTests.AvailabilityFixture(false), new StateReader(state)).BuildAsync(Now));
     }
 
+    // FSS-M1: cards come from the id port; touching the learning store inside the snapshot read fails.
+    [Fact]
+    public async Task The_service_reads_cards_through_the_id_port_without_hydrating_learning()
+    {
+        var state = new Jarvis.Orchestrator.Runtime.RuntimeState();
+        var card = new LearningItem(Question(1), LearningDomain.CSharpDotNet, "p", "a", 1, 5, Now.AddDays(1), Now, StrongStreak: 2);
+        state.DeferLearningProperties(() => throw new InvalidOperationException("learning hydrated"));
+        var reader = new PortReader(state, [card]);
+        var map = await new ForgeSkillService(new ForgeTodayReviewTests.AvailabilityFixture(true), reader).BuildAsync(Now);
+        Assert.Equal(1, map!.Skills.Single(x => x.Key == "tech.async").Retention);
+        Assert.Equal(65, reader.RequestedIds);
+        Assert.False(state.AreLearningPropertiesLoaded);
+    }
+
+    [Fact]
+    public void Version_boundary_and_legacy_source_rules()
+    {
+        Assert.Equal(0, Score([Attempt(1, 4) with { QuestionVersion = 2 }]).EligibleAttempts);   // another version of the question
+        LearningItem DueNow() => new(Question(1), LearningDomain.CSharpDotNet, "p", "a", 1, 5, Now, Now);
+        Assert.Equal(0, Score([], DueNow()).Retention);                                          // due exactly now counts as due
+        var legacy = Attempt(1, 3); legacy = legacy with { Assessments = [legacy.Assessments[0] with { Source = null! }] };
+        Assert.Equal(ForgeSkillScores.Mixed, Score([legacy]).AccuracyProvenance);
+    }
+
+    private sealed class PortReader(Jarvis.Orchestrator.Runtime.RuntimeState state, LearningItem[] cards) : Jarvis.Orchestrator.Runtime.IRuntimeReader
+    {
+        public int RequestedIds { get; private set; }
+        public Task<T> ReadAsync<T>(Func<Jarvis.Orchestrator.Runtime.RuntimeState, T> read, CancellationToken ct = default) => Task.FromResult(read(state));
+        public Task<IReadOnlyList<LearningItem>> ReadLearningItemsByIdsAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default)
+        { RequestedIds = ids.Count; return Task.FromResult<IReadOnlyList<LearningItem>>(cards.Where(c => ids.Contains(c.Id)).ToArray()); }
+    }
+
     private sealed class StateReader(Jarvis.Orchestrator.Runtime.RuntimeState state) : Jarvis.Orchestrator.Runtime.IRuntimeReader
     {
         public Task<T> ReadAsync<T>(Func<Jarvis.Orchestrator.Runtime.RuntimeState, T> read, CancellationToken ct = default) => Task.FromResult(read(state));
