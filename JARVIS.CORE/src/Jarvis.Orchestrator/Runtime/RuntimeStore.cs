@@ -218,6 +218,28 @@ public interface IRuntimeStore : IRuntimeReader
         return UpdateAsync(s => LearningService.Apply(s, id, request, clock.GetUtcNow()), ct);
     }
     Task<T> UpdateAsync<T>(Func<RuntimeState, T> update, CancellationToken ct = default);
+    /// <summary>
+    /// ADR 0063 §3: a runtime change and at most one review of one card in one transaction. This default serves the in-memory store
+    /// from state; PostgreSQL locks and reads only that card's rows.
+    /// </summary>
+    Task<T> UpdateWithLearningCardAsync<T>(Guid cardId, Guid reviewRequestId, Func<RuntimeState, LearningCardUnit, T> update, CancellationToken ct = default) =>
+        UpdateAsync(s =>
+        {
+            var unit = new LearningCardUnit(cardId, reviewRequestId, s.Learning.GetValueOrDefault(cardId), s.Reviews.GetValueOrDefault(reviewRequestId),
+                s.TrainingBaselines.ContainsKey(cardId) ? s.NextTrainingSequence : null);
+            // VRRS-M1 parity with PostgreSQL: the callback may use only the unit.
+            LearningCardGuard.Close(s);
+            T result;
+            try { result = update(s, unit); }
+            finally { s.DeferLearningProperties(() => { }); s.LoadLearningProperties(); }
+            if (unit.Change is { AddedReview: { } added } change)
+            {
+                if (change.ManualSequence is long sequence) { s.TrainingManualSequences.Add(added.RequestId, sequence); s.NextTrainingSequence = change.NextSequence!.Value; }
+                s.Learning[cardId] = change.Result;
+                s.Reviews.Add(added.RequestId, added);
+            }
+            return result;
+        }, ct);
     Task<UsageReservation> SettleUsageAsync(Guid id, decimal actual, int input, int output, CancellationToken ct = default,
         DateTimeOffset? completedAt = null) =>
         UpdateAsync(s => Jarvis.Orchestrator.Workflows.UsageAccounting.Settle(s, id, actual, input, output, completedAt), ct);

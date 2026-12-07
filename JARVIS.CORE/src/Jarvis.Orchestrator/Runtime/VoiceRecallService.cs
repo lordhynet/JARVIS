@@ -20,8 +20,8 @@ public sealed class VoiceRecallService(IRuntimeStore store, ISessionReader sessi
         var source = session.Messages?.LastOrDefault(m => m.Role == ChatRoles.User);
         if (action != "current") Guard.Require(source is not null && !source.Restricted && source.RequestId == sourceId, 409, "Use the latest unrestricted captured user speech for that review action.");
         // ADR 0063 slice 3a: every action except rate reads its cards through the narrow ports before the write, so it never hydrates
-        // every card. Rate (slice 3b) still decides from the authoritative card under the store lock, with no pre-read.
-        if (action == "rate") return (await AttemptAsync(sessionId, action, sourceId, rating, source, null, ct)).View;
+        // every card. Slice 3b: rate decides and writes in one store operation that locks only the recalled card's rows.
+        if (action == "rate") return await RateAsync(sessionId, sourceId, rating, source, ct);
         // VRLP-M1: the recall rows can change between the pre-read and the write (a concurrent start, stop or reveal). The write
         // detects a pre-read that no longer matches and changes nothing; the read then repeats, a bounded number of times.
         var startKey = VoicePracticeService.Operation("recall-start", sessionId, sourceId);
@@ -51,12 +51,31 @@ public sealed class VoiceRecallService(IRuntimeStore store, ISessionReader sessi
     private static readonly Outcome Stale = new(true, null);
 
     private Task<Outcome> AttemptAsync(Guid sessionId, string action, Guid sourceId, string rating, ChatMessage? source,
-        PreRead? pre, CancellationToken ct)
+        PreRead pre, CancellationToken ct) =>
+        store.UpdateAsync(s => Decide(s, sessionId, action, sourceId, rating, source, pre, null, null), ct);
+
+    // ADR 0063 §3: the recall row names the card (cold state); the one-card operation then locks that card's rows, checks the recall
+    // fingerprint under that lock, schedules through the shared decision and records the review and the completed recall together.
+    private async Task<VoiceRecallView?> RateAsync(Guid sessionId, Guid sourceId, string rating, ChatMessage? source, CancellationToken ct)
     {
-        return store.UpdateAsync<Outcome>(s =>
+        var reviewId = VoicePracticeService.Operation("recall-rate", sessionId, sourceId);
+        for (var pass = 1; pass <= MaximumPasses; pass++)
         {
-            // Rate decides its write from the card under the lock; every other action uses the cards read before the write.
-            Func<Guid, LearningItem?> lookup = pre is null ? id => s.Learning.GetValueOrDefault(id) : id => pre.Cards.GetValueOrDefault(id);
+            var cardId = await store.ReadAsync(s => (s.VoiceRecalls.Values.FirstOrDefault(r => r.SessionId == sessionId && r.RatingUtteranceId == sourceId)
+                ?? Active(s, sessionId))?.CardId, ct);
+            var outcome = await store.UpdateWithLearningCardAsync(cardId ?? Guid.Empty, reviewId,
+                (s, unit) => Decide(s, sessionId, "rate", sourceId, rating, source, null, unit, cardId), ct);
+            if (!outcome.Stale) return outcome.View;
+        }
+        throw new DomainException(409, "The review changed while it was being read. Try again.");
+    }
+
+    private Outcome Decide(RuntimeState s, Guid sessionId, string action, Guid sourceId, string rating, ChatMessage? source,
+        PreRead? pre, LearningCardUnit? unit, Guid? expectedCard)
+    {
+        {
+            // Rate uses only the locked card; every other action uses the cards read before the write.
+            Func<Guid, LearningItem?> lookup = unit is not null ? id => id == expectedCard ? unit.Card : null : id => pre!.Cards.GetValueOrDefault(id);
             Outcome Done(VoiceRecallView? view) => new(false, view);
             Guard.Require(!s.RetiredSessions.Contains(sessionId), 409, "This conversation was retired.");
             var now = clock.GetUtcNow(); var active = Active(s, sessionId);
@@ -69,11 +88,14 @@ public sealed class VoiceRecallService(IRuntimeStore store, ISessionReader sessi
                 if (action == "start" && replay is not null && !pre.Queried.Contains(replay.CardId)) return Stale;
                 if (action == "start" && active is null && replay is null && !pre.NeedsNext) return Stale;
             }
+            // The recall the pre-read named must still be the one this rating applies to; otherwise write nothing and read again.
+            if (unit is not null && (s.VoiceRecalls.Values.FirstOrDefault(r => r.SessionId == sessionId && r.RatingUtteranceId == sourceId) ?? active)?.CardId != expectedCard)
+                return Stale;
             if (action == "start" && s.VoiceRecalls.TryGetValue(startId, out var started)) return Done(View(s, started, lookup));
             if (action == "rate" && s.VoiceRecalls.Values.FirstOrDefault(r => r.SessionId == sessionId && r.RatingUtteranceId == sourceId) is { } rated)
             {
                 Guard.Require(rated.Rating?.ToString() == rating, 409, "That utterance already recorded a different rating.");
-                return Done(View(s, rated, lookup));
+                return Done(View(s, rated, lookup, unit?.Replay?.Result.DueAt, readReviews: unit is null));
             }
             if (action == "current") return Done(active is null ? null : View(s, active, lookup));
             if (action == "start")
@@ -108,10 +130,10 @@ public sealed class VoiceRecallService(IRuntimeStore store, ISessionReader sessi
             Guard.Require(spoken.Success && Enum.TryParse<ReviewRating>(spoken.Groups[1].Value, true, out var parsed) && parsed.ToString() == rating,
                 400, "Ask for one explicit rating: Again, Hard, Good or Easy. Do not infer a rating from conversation.");
             var chosen = Enum.Parse<ReviewRating>(rating);
-            LearningService.Apply(s, item.Id, new(VoicePracticeService.Operation("recall-rate", sessionId, sourceId), chosen, 0), now, "not_measured");
+            var scheduled = unit!.Review(new(VoicePracticeService.Operation("recall-rate", sessionId, sourceId), chosen, 0), now, "not_measured");
             var complete = active with { Status = "Completed", RatingUtteranceId = sourceId, Rating = chosen, UpdatedAt = now };
-            s.VoiceRecalls[complete.Id] = complete; return Done(View(s, complete, lookup));
-        }, ct);
+            s.VoiceRecalls[complete.Id] = complete; return Done(View(s, complete, lookup, scheduled.DueAt, readReviews: false));
+        }
     }
     private static LearningItem Card(Func<Guid, LearningItem?> lookup, VoiceRecall recall)
     {
@@ -120,12 +142,14 @@ public sealed class VoiceRecallService(IRuntimeStore store, ISessionReader sessi
             409, "This card changed or was reviewed elsewhere. Stop this recall and start a fresh one.");
         return card!;
     }
-    private static VoiceRecallView View(RuntimeState s, VoiceRecall recall, Func<Guid, LearningItem?> lookup)
+    // VRRS-M1: the rate path (readReviews false) never falls back to the review store; its due time comes from the locked unit.
+    private static VoiceRecallView View(RuntimeState s, VoiceRecall recall, Func<Guid, LearningItem?> lookup, DateTimeOffset? knownDue = null,
+        bool readReviews = true)
     {
         var finished = recall.Status is "Completed" or "Cancelled";
         var card = finished ? lookup(recall.CardId) : Card(lookup, recall);
         // Only a rated recall reads its review (to show the next due time); that replay path still reads the review history.
-        var due = recall.RatingUtteranceId is Guid rated ? s.Reviews.GetValueOrDefault(VoicePracticeService.Operation("recall-rate", recall.SessionId, rated))?.Result.DueAt : null;
+        var due = knownDue ?? (readReviews && recall.RatingUtteranceId is Guid rated ? s.Reviews.GetValueOrDefault(VoicePracticeService.Operation("recall-rate", recall.SessionId, rated))?.Result.DueAt : null);
         return new(recall.Id, recall.CardId, recall.Status, card?.Domain.ToString(), finished ? null : card?.Prompt,
             // ADR 0052: a card whose question is open in an exam never reveals its answer by voice.
             recall.Status == "Rating" && card is not null ? Jarvis.Orchestrator.Training.ExamPolicy.Project(card, Jarvis.Orchestrator.Training.ExamPolicy.Withheld(s)).Answer : null,
