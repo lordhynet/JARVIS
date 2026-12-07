@@ -14,7 +14,7 @@ public sealed class LabExplanationTests
     public void Authored_examples_are_bounded_versioned_and_have_an_explicit_bridge_and_limit()
     {
         var lessons = LabExplanationCatalog.Build();
-        Assert.Equal(6, lessons.Count);
+        Assert.Equal(9, lessons.Count);
         Assert.Equal(lessons.Count, lessons.Select(x => x.Id).Distinct().Count());
         foreach (var lesson in lessons)
         {
@@ -64,7 +64,7 @@ public sealed class LabExplanationTests
         using var anonymous = host.CreateClient();
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(LabProtocol.ExplanationsRoute)).StatusCode);
         var ownerLessons = await owner.GetFromJsonAsync<LabExplanation[]>(LabProtocol.ExplanationsRoute, LifeScenarioTests.Json);
-        Assert.Equal(6, ownerLessons!.Length);
+        Assert.Equal(9, ownerLessons!.Length);
         var devices = host.Services.GetRequiredService<DeviceService>();
         const string deviceId = "explanations-phone";
         await devices.RegisterAsync(new(deviceId, "Explanation fixture", DeviceKind.AndroidCompanion, new(true, true, false, false, [])));

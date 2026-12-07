@@ -106,6 +106,51 @@ public static class LabExplanationCatalog
                 "After a pause, the breaker goes half-open and lets a few trial calls through. Success closes it; failure opens it again.", ["Open", "Half-open", "Closed"], 0, 1, 9, false),
             new("Retries make it worse", "Retrying every failed call multiplies load on a struggling service. Limit retries, add backoff with jitter, and let the breaker stop the flood.",
                 "Unlimited retries pile more load on a struggling service. Limit them, back off with random jitter, and let the breaker stop the flood.", ["Retries", "Circuit breaker", "Struggling service"], 0, 1, 10, false)
+        ])),
+        WithLimits(new("idempotency-key", 1, "How an idempotency key makes a retry safe", "reliability.idempotency",
+            "A cloakroom ticket matches one coat. A real idempotency key must be stored durably with its result, tied to its owner, and refused when reused for different input.",
+        [
+            new("Start with a cloakroom", "You hand in a coat and get a numbered ticket. Showing the same ticket twice gets the same coat, not a second one.",
+                "Imagine a cloakroom. Your numbered ticket always matches the same coat, however many times you show it.", ["Guest", "Ticket number", "One coat"], 0, 1, 8, true),
+            new("Did they take my coat?", "If you walk away before hearing back, showing the same ticket again is safe: it can only ever match one coat.",
+                "If you are unsure whether the attendant took your coat, asking again with the same ticket can't create a second coat.", ["Guest", "Ticket number", "One coat"], 1, 2, 8, true,
+                "What should happen if someone shows your ticket number with a different coat?"),
+            new("Now use the technical names", "A client sends a command with an idempotency key. The server stores the key with the result in the same durable write.",
+                "In software, the client sends a command with an idempotency key. The server stores the key and the result together, durably.", ["Client", "Idempotency key", "Stored result"], 0, 1, 9, false),
+            new("A retry returns the same result", "After a timeout, the client retries with the same key. The server finds it and returns the stored result instead of acting again.",
+                "A timeout doesn't say whether the command ran. Retrying with the same key returns the stored result instead of doing the work twice.", ["Retry", "Idempotency key", "Stored result"], 0, 2, 9, false),
+            new("Same key, different input", "Reusing a key with a different payload must be refused, not treated as a repeat. A cache in one process alone is lost on restart.",
+                "If the same key arrives with different details, refuse it. And keep keys in durable storage, not only in one process's memory.", ["Different payload", "Key check", "Refused"], 0, 1, 10, false)
+        ])),
+        WithLimits(new("deadlock", 1, "Why two transactions can deadlock", "storage.deadlock",
+            "Two people in a corridor can step aside. Databases instead detect the cycle and cancel one transaction, and real deadlocks can involve more than two transactions and many locks.",
+        [
+            new("Start with two keys", "Alice holds the shed key and needs the house key. Bob holds the house key and needs the shed key.",
+                "Imagine Alice holding the shed key and waiting for the house key, while Bob holds the house key and waits for the shed key.", ["Alice", "Shed + house keys", "Bob"], 0, 1, 8, true),
+            new("Neither can move", "Each waits for the other to let go first, so neither ever finishes.",
+                "Each is waiting for the other, so neither can finish. That circle of waiting is a deadlock.", ["Alice", "Shed + house keys", "Bob"], 2, 0, 7, true,
+                "How could they agree a rule so this never happens?"),
+            new("Now use the technical names", "Transaction A locks row 1 then wants row 2. Transaction B locks row 2 then wants row 1. Each waits on a lock the other holds.",
+                "In a database, transaction A locks row one and wants row two, while transaction B locks row two and wants row one.", ["Transaction A", "Row locks", "Transaction B"], 0, 1, 9, false),
+            new("The database picks a victim", "The database detects the cycle and cancels one transaction so the other can continue. The cancelled one should be retried.",
+                "The database notices the cycle and cancels one transaction. The application should retry the cancelled work.", ["Cycle found", "Cancel one", "Retry"], 0, 1, 9, false),
+            new("Prevent it", "Take locks in the same order everywhere, keep transactions short and touch as few rows as you can.",
+                "Take locks in the same order everywhere, keep transactions short, and touch as few rows as possible.", ["Same lock order", "Short transactions", "Fewer rows"], 0, 2, 9, false)
+        ])),
+        WithLimits(new("outbox", 1, "How an outbox closes the dual-write gap", "messaging.outbox",
+            "A letter tray is one desk. A real outbox shares the database transaction with the business change, and its relay can still send an event twice, so receivers must handle repeats.",
+        [
+            new("Start with a letter tray", "A clerk files an order and also has to post a letter about it. Posting straight away risks filing without posting if they are interrupted.",
+                "Imagine a clerk who must file an order and post a letter about it. If they're interrupted between the two, one can happen without the other.", ["Clerk", "Order file", "Post box"], 0, 1, 9, true),
+            new("Put the letter in the out-tray", "The clerk files the order and puts the letter in the out-tray at the same moment. A runner later posts everything in the tray.",
+                "Instead, the clerk files the order and drops the letter in the out-tray together. A runner posts whatever is in the tray.", ["Order + letter", "Out-tray", "Runner"], 0, 1, 9, true,
+                "What if the runner posts a letter but is interrupted before marking it sent?"),
+            new("Now use the technical names", "Saving to the database and publishing to a broker are two writes. A crash between them can lose the event or announce an order that wasn't saved.",
+                "In software, committing an order and publishing an event are two separate writes. A failure between them leaves the two out of step.", ["Service", "Database", "Broker"], 0, 1, 9, false),
+            new("One transaction, then relay", "Write the order and an outbox row in one database transaction. A relay reads the outbox and publishes each event to the broker.",
+                "Write the order and an outbox row in the same transaction. A separate relay reads the outbox and publishes the events.", ["Order + outbox row", "Relay", "Broker"], 0, 1, 9, false),
+            new("Repeats still happen", "If the relay publishes but fails before recording it, it publishes again. Consumers must be idempotent.",
+                "The relay can publish an event twice, so the services that receive events must handle repeats safely.", ["Relay", "Broker", "Idempotent consumer"], 1, 2, 9, false)
         ]))
     ];
 
@@ -132,6 +177,21 @@ public static class LabExplanationCatalog
             [
                 (Guid.Parse("735a3100-44bf-4f9b-8db5-000000000051"), 1),   // A circuit breaker
                 (Guid.Parse("735a3100-44bf-4f9b-8db5-000000000019"), 1),   // Retries that make it worse
+            ],
+            [("idempotency-key", 1)] =
+            [
+                (Guid.Parse("735a3100-44bf-4f9b-8db5-000000000008"), 1),    // Idempotent command contract
+                (Guid.Parse("735a3100-44bf-4f9b-8db5-000000000011"), 1),   // Timeout is not failure
+            ],
+            [("deadlock", 1)] =
+            [
+                (Guid.Parse("735a3100-44bf-4f9b-8db5-000000000038"), 1),   // Two transactions, one deadlock
+                (Guid.Parse("735a3100-44bf-4f9b-8db5-000000000005"), 1),    // Isolation under concurrency
+            ],
+            [("outbox", 1)] =
+            [
+                (Guid.Parse("735a3100-44bf-4f9b-8db5-000000000004"), 1),    // The dual-write gap
+                (Guid.Parse("735a3100-44bf-4f9b-8db5-000000000052"), 1),   // One order, three services
             ],
         };
 
