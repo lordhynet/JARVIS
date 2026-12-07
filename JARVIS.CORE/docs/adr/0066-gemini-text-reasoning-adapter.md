@@ -79,10 +79,16 @@ stays an owner configuration step.
 ## Owner questions
 
 1. Which features should use Gemini first? For example, AI feedback on practice answers (`Coach`) or AI-written private lessons.
-2. Which model (for example a Flash model for cost, or a Pro model for depth)? Prices are reviewed into the rate card at setup.
+2. ~~Which model?~~ Answered below.
 
 ## Rejected
 
 - **Treating credits as a separate, unlimited budget:** the budget policy counts spend at reviewed rates regardless of who pays.
 - **The unpaid (free) tier key:** its terms allow use of prompts to improve products.
 - **Silent cross-provider fallback:** the seam refuses rather than switching providers.
+
+## Owner decisions (7 December 2026)
+
+1. **Model: "Pro".** The first Gemini route uses a Gemini Pro model, chosen for depth. Pro models think by default, so the
+   slice 2 guide sets an explicit `MaxOutputTokens` large enough for thinking plus answer, and its reviewed prices go into the rate
+   card at setup. The global budget is unchanged; a Pro call reserves more, so fewer calls fit in the same monthly limit.
