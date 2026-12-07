@@ -5,6 +5,7 @@ using Jarvis.Contracts;
 using Jarvis.Orchestrator.Runtime;
 using Jarvis.Orchestrator.Workflows;
 using Jarvis.Orchestrator.Domains;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Jarvis.Tests;
 
@@ -71,6 +72,27 @@ public sealed class TimerTests
     {
         var json = System.Text.Json.JsonSerializer.Serialize(new AgentNotification(Guid.NewGuid(), Guid.NewGuid(), "x", Now, Now, Now.AddHours(1)));
         Assert.DoesNotContain("CancelledAt", json); Assert.DoesNotContain("VoiceAnnouncedAt", json);
+    }
+
+    // TIM-L1: the real agent tick releases a due timer while agents are paused, and leaves a cancelled one and an ordinary notice alone.
+    [Fact]
+    public async Task The_agent_tick_releases_a_due_timer_while_agents_are_paused()
+    {
+        using var host = new JarvisApiFactory();
+        var store = host.Services.GetRequiredService<IRuntimeStore>(); var timers = host.Services.GetRequiredService<TimerService>();
+        var due = await timers.SetAsync(new(Guid.NewGuid(), 60, "Due")); var cancelled = await timers.SetAsync(new(Guid.NewGuid(), 60, "Cancelled"));
+        await timers.CancelAsync(cancelled.Id);
+        var other = Guid.NewGuid();
+        await store.UpdateAsync(s => {
+            s.AgentControls = s.AgentControls with { Paused = true };
+            foreach (var id in new[] { due.Id, cancelled.Id }) s.AgentOutbox[id] = s.AgentOutbox[id] with { DeliverAfter = DateTimeOffset.UtcNow.AddSeconds(-1) };
+            s.AgentOutbox[other] = new(other, Guid.NewGuid(), "Workflow ready", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddSeconds(-1), DateTimeOffset.UtcNow.AddHours(1));
+            return true; });
+        await host.Services.GetRequiredService<AgentRuntime>().TickAsync(default);
+        var outbox = await store.ReadAsync(s => s.AgentOutbox);
+        Assert.True(outbox[due.Id].Delivered);
+        Assert.False(outbox[cancelled.Id].Delivered);
+        Assert.False(outbox[other].Delivered);
     }
 
     [Fact]

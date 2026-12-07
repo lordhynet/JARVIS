@@ -10,6 +10,9 @@ self.addEventListener('push', event => {
       if (!Number.isFinite(expires) || expires <= Date.now() || typeof payload.body !== 'string' || !payload.body.length ||
           new TextEncoder().encode(payload.body).length > 240 || /[\u0000-\u001f\u007f-\u009f]/.test(payload.body)) return;
       title = 'JARVIS travel'; body = payload.body;
+    } else if (payload?.category === 'Timer') {
+      // ADR 0072: a timer push is content-free; fixed text only, never anything from the payload.
+      title = 'JARVIS timer'; body = 'A timer you set is done.';
     }
   } catch { /* A payload is optional; personal content is never rendered. */ }
   event.waitUntil(self.registration.showNotification(title, {
