@@ -1,6 +1,7 @@
 # ADR 0064: the Forge skill map (F2), starting with TECH
 
-Status: **proposed** (7 December 2026). Forge stage F2 (`docs/forge/F0_INVENTORY.md`: "a skill graph with prerequisites, rubric
+Status: **proposed, revision 2** (7 December 2026). R2 answers design review ADR64-M1 (0–4 scale), ADR64-M2 (assessment
+provenance), ADR64-M3 (pinned eligibility and denominators) and ADR64-L1 (implementation notes). Forge stage F2 (`docs/forge/F0_INVENTORY.md`: "a skill graph with prerequisites, rubric
 version and evidence type" and "separate accuracy, fluency, independence and retention scores with confidence"). Not built. Each
 implementation slice needs its own exact-source review.
 
@@ -8,7 +9,7 @@ implementation slice needs its own exact-source review.
 
 Forge has divisions (`ForgeDivisions`, 16 keys such as `forge.tech`), a programme, check-ins and day planning, but no notion of a
 *skill*: what the owner is learning, in what order, and how far along they are. The evidence already exists in JARVIS's one learning
-history: canonical training attempts (with self-rated `TrainingAssessment`s, the `Assisted` flag from exam mode, the owner's stated
+history: canonical training attempts (with `TrainingAssessment`s from the owner's own rating (`self`) or AI feedback (`ai:…`), the `Assisted` flag from exam mode, the owner's stated
 `Confidence`) and the learning cards they feed (`MasteryScore`, `StrongStreak`, `DueAt`). F0 sketched a `ForgeSkills` table and said
 **no Forge attempt or review table**: attempts and reviews reuse the existing history.
 
@@ -24,18 +25,27 @@ history: canonical training attempts (with self-rated `TrainingAssessment`s, the
    *queues and delivery* → *idempotency* → *outbox and sagas*. Other divisions get skills later, one division per slice.
 3. **The graph is checked at build time:** keys unique, every prerequisite exists in the same division, no cycles, every mapped
    question exists at its version, each question maps to at most one skill.
-4. **Scores are a read model, computed on request from existing records, never stored:**
-   - **Accuracy:** the mean of the latest canonical assessment's content score over the skill's questions, **unassisted attempts
-     only**, labelled "self-rated".
-   - **Independence:** the share of the skill's attempts that were not assisted.
-   - **Retention:** from the skill's learning cards: the share not overdue and the mean strong streak.
+4. **Scores are a read model, computed on request from existing records, never stored.** Definitions, pinned:
+   - **Eligible attempts** for a skill: training attempts on the skill's questions that are not deleted, not skipped, not a voice
+     or language practice turn (`Practice` is null), not in a private session, not generated and not Lab. Nothing else counts
+     anywhere below.
+   - **Assessed:** an eligible attempt whose canonical assessment exists, has a `ContentScore`, and matches the attempt's current
+     text revision (the rule `TrainingProjection` already uses; a corrected answer is unassessed until re-rated).
+   - **Accuracy:** for each question, the latest eligible, **unassisted, assessed** attempt's `ContentScore` (scale **0–4**); the
+     mean over questions that have one. Null when there are none.
+   - **Accuracy provenance, from the sources actually used:** "self-rated" when every contributing assessment's source is the
+     owner's own rating, "AI-assessed" when every one is an `ai:` assessment, "mixed" otherwise. Never a hard-coded label.
+   - **Independence:** of the eligible attempts, assessed or not, the share that were not assisted. Null when there are none.
+   - **Retention:** over the skill's **general** learning cards (not private, no `LabProvenance`) for its questions: the share
+     not overdue, and the mean strong streak. Null when the skill has no such cards, never zero or a division by zero.
    - **Fluency:** **not measured for TECH** (null, shown as "not measured"); reserved for VOICE, where speech-delivery measurements
      exist, in a later slice.
-   - **Confidence:** from how much evidence there is, not from a model: *none* (0 unassisted attempts), *low* (1–2), *medium* (3–9),
-     *high* (10+). A skill with no evidence shows "not started", never a zero score.
-   No calibrated or AI score: these are honest summaries of the owner's own ratings, labelled as such.
-5. **Readiness, not gating:** a skill whose prerequisites all have at least *medium* confidence and accuracy at or above 3 of 5 is
-   "ready"; others are "ahead". It's a suggestion shown to the owner; nothing is locked.
+   - **Confidence:** from the number of **unassisted, assessed** eligible attempts: *none* (0), *low* (1–2), *medium* (3–9),
+     *high* (10+). A skill with no eligible attempts shows "not started", never a zero score.
+   No calibrated or model-made score is added: these summarise existing assessments, labelled with where they came from.
+5. **Readiness, not gating:** a skill whose prerequisites all have at least *medium* confidence and accuracy **at or above 3 of 4**
+   (the same "strong" threshold `TrainingProjection` uses) is "ready"; others are "ahead". It's a suggestion shown to the owner;
+   nothing is locked.
 6. **Surfaces:** an owner route `GET /api/forge/skills` (behind `Forge.Enabled`, like every Forge route) returning the graph with
    scores, and later a browser view in the Forge panel. Lab attempts stay diagnostic only (ADR 0055) and are excluded, as are
    private, generated and deleted attempts, matching the existing training-statistics rules.
@@ -44,10 +54,18 @@ history: canonical training attempts (with self-rated `TrainingAssessment`s, the
 ## Checks the slices must carry
 
 - The graph validation above, as a catalogue test that fails on a cycle, a missing prerequisite or a missing question version.
-- Score tests with fixture attempts: assisted attempts excluded from accuracy and counted against independence; deleted, private,
-  generated and Lab attempts excluded; confidence bands at 0, 1, 3 and 10 attempts; "not started" for no evidence.
-- The route returns 404 when `Forge.Enabled` is off and refuses non-owner callers.
-- The scores read existing rows without hydrating the whole learning set where ADR 0063's ports apply (cards read by id).
+- Score fixtures: assisted attempts excluded from accuracy and confidence and counted against independence; deleted, skipped,
+  practice-turn, private, generated and Lab attempts excluded everywhere; a corrected (unassessed) answer counts for independence
+  but not accuracy or confidence; confidence bands at 0, 1, 3 and 10; "not started" for no evidence; retention null with no cards;
+  provenance "self-rated", "AI-assessed" and "mixed" from `self` and `ai:` assessments.
+- The route: an authenticated owner gets 404 when `Forge.Enabled` is off; a non-owner or unauthenticated caller gets 401/403
+  first (the disabled Forge catch-all requires the owner policy before returning 404).
+
+## Implementation notes
+
+- Cards are read by id through ADR 0063's ports. Reading attempts through `s.TrainingAttempts` still loads the whole training
+  history (about 1.48 s p95 at 10,000 attempts); acceptable while this route is occasional. If it becomes hot, add a
+  question-scoped attempt read behind the same read model without changing these definitions.
 
 ## Slices
 
@@ -65,4 +83,4 @@ history: canonical training attempts (with self-rated `TrainingAssessment`s, the
 ## Questions for the owner
 
 1. Is TECH first right, or should CAREER (stories, CV claims) come first?
-2. Are the readiness thresholds (medium confidence, 3 of 5) sensible starting points?
+2. Are the readiness thresholds (medium confidence, accuracy at least 3 of 4) sensible starting points?
