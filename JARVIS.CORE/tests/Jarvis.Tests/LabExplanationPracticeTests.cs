@@ -44,6 +44,9 @@ public sealed class LabExplanationPracticeTests
         Assert.Equal([Question(30)], lessons["cache"].Practice!.Select(x => x.QuestionId));
         Assert.Equal(2, lessons["web-request"].Version);
         Assert.Equal([Question(65)], lessons["web-request"].Practice!.Select(x => x.QuestionId));
+        Assert.Equal([Question(6), Question(21)], lessons["database-index"].Practice!.Select(x => x.QuestionId));
+        Assert.Equal([Question(29)], lessons["rate-limiter"].Practice!.Select(x => x.QuestionId));
+        Assert.Equal([Question(51), Question(19)], lessons["circuit-breaker"].Practice!.Select(x => x.QuestionId));
     }
 
     [Fact]
@@ -56,7 +59,7 @@ public sealed class LabExplanationPracticeTests
         var lessons = (await response.Content.ReadFromJsonAsync<LabExplanation[]>(LifeScenarioTests.Json))!;
 
         var linked = lessons.SelectMany(x => x.Practice!).ToArray();
-        Assert.Equal(5, linked.Length);
+        Assert.Equal(10, linked.Length);
         foreach (var link in linked)
         {
             var question = QuestionBank.All.Single(q => q.Id == link.QuestionId);
