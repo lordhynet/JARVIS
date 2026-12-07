@@ -11,7 +11,7 @@ public sealed class DebriefPremarksTests
         var p = DebriefPremarks.For("I moved our settlement queue to RabbitMQ and cut p99 latency from 900 ms to 120 ms.", linkedStories: 1);
         Assert.False(p.SuggestWeak);
         Assert.Empty(p.Reasons);
-        Assert.Equal("text-coach-v1", p.Analysis.RuleVersion);
+        Assert.Equal(TextCoach.RuleVersion, p.Analysis.RuleVersion);   // ADR 0069: text-coach-v2
     }
 
     [Fact]
