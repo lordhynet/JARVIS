@@ -1,7 +1,7 @@
 # ADR 0061: worked explanations in the browser
 
-Status: **proposed** (7 December 2026). Extends ADR 0058 (worked explanations) and ADR 0060 (teach, then practise) to the
-browser. Not built. Each implementation slice needs its own exact-source review.
+Status: **built** (7 December 2026). Design approved and merged in #277; the slice merged after review in #279. Not deployed.
+Extends ADR 0058 (worked explanations) and ADR 0060 (teach, then practise) to the browser.
 
 ## Context
 
