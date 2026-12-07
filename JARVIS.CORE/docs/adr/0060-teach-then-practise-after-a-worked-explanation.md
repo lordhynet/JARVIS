@@ -1,7 +1,8 @@
 # ADR 0060: teach, then practise, after a worked explanation
 
-Status: **proposed** (6 December 2026). Item 4 of `engineering-lab/VISUAL_EXPLANATIONS.md` ("Teach → practise continuity").
-Not built. Each implementation slice needs its own exact-source review.
+Status: **built** (7 December 2026 status update). Design approved and merged in #269; slices merged after review: Core links
+#270, phone list #271, browser preselect #272; the web-request question that completes the links #273. Not deployed or tried
+on a device. Design history: proposed on 6 December 2026, item 4 of `engineering-lab/VISUAL_EXPLANATIONS.md` ("Teach → practise continuity").
 
 ## Context
 
