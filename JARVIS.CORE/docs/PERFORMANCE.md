@@ -106,12 +106,12 @@ The Lab review lookup uses `IX_RuntimeLearningRows_ReviewCard` (the lower-case c
 
 | Cards | core_context due p95 | Recall next card p95 | Recall rating p95 | Drill start p95 |
 |---|---|---|---|---|
-| 1,000 | 34.6 ms | 53.7 ms | 111.7 ms | 269.4 ms |
-| 2,000 | 31.4 ms | 36.3 ms | 67.6 ms | 188.7 ms |
-| 10,000 | 38.1 ms | 36.0 ms | 54.5 ms | 186.5 ms |
+| 1,000 | 37.7 ms | 42.2 ms | 79.7 ms | 201.8 ms |
+| 2,000 | 44.1 ms | 42.7 ms | 98.4 ms | 246.6 ms |
+| 10,000 | 34.3 ms | 32.9 ms | 57.0 ms | 209.3 ms |
 
-The target is p95 below 250 ms at 10,000 cards, and it holds for all four. The 1,000-card drill start (269.4 ms) is the first fixture
-after a cold start in the same run and isn't the target size; the larger fixtures are faster. Before ADR 0063 each of these paths hydrated the
+The drill start is a spaced-review drill over 65 due question cards (Databases). The target is p95 below 250 ms at 10,000 cards, and it
+holds for all four. The drill start is the closest to the target (246.6 ms at 2,000 in this run), so it is the path to watch. Before ADR 0063 each of these paths hydrated the
 whole learning store (1.75 s p95 at 10,000).
 
 Raw samples and plans: `claude-review/EVIDENCE_LEARNING_PERF_2026-12-07.json`, `EVIDENCE_LEARNING_PORTS_2026-12-07.json` and

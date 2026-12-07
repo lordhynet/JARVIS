@@ -16,7 +16,8 @@ namespace Jarvis.Tests;
 
 // ADR 0063 slice 5 evidence (opt-in, like the other measurement harnesses): the moved hot paths on PostgreSQL at 1,000/2,000/10,000
 // cards, target p95 below 250 ms at 10,000. Paths: core_context due (paged general due cards), voice recall's next card (the same paged
-// read, one card) and rating (the one-card store operation), and a technical drill start (selection through the ports, then the write).
+// read, one card) and rating (the one-card store operation), and a spaced-review drill start over due question cards (selection
+// through the ports, then the write).
 // Every card is due; every 100th is Lab and every 50th (not Lab) private, so paging must skip them. Synthetic data only.
 public sealed partial class PostgresSessionTests
 {
@@ -60,8 +61,15 @@ public sealed partial class PostgresSessionTests
                             jsonb_build_object('Id',md5('hot-attempt-'||n::text)::uuid,'QuestionId',({questions})[1 + (n % 65)],'Skipped',false,'DeletedAt','null'::jsonb)
                         FROM generate_series(1,{count}) n
                         """);
+                    // LHPM-L1: a due card for each authored question, so a spaced-review drill start chooses among real due question cards.
+                    await db.Database.ExecuteSqlInterpolatedAsync($"""
+                        INSERT INTO "RuntimeLearningRows" ("Kind","Id","Json","DueAt")
+                        SELECT 'Learning',q,jsonb_build_object('Id',q,'Domain',2,'Prompt','Synthetic question card','Answer','Synthetic answer',
+                            'Stability',0,'Difficulty',5,'DueAt',{at},'CreatedAt',{at.AddDays(-2)},'MasteryScore',(i % 5)),{at}
+                        FROM unnest({questions}) WITH ORDINALITY AS fixture(q,i)
+                        """);
                     await db.Database.ExecuteSqlRawAsync("ANALYZE \"RuntimeLearningRows\"; ANALYZE \"RuntimeTrainingRows\"");
-                    general = await db.RuntimeLearningRows.Where(x => x.Kind == "Learning").OrderBy(x => x.DueAt).Select(x => x.Id).ToArrayAsync();
+                    general = await db.RuntimeLearningRows.Where(x => x.Kind == "Learning" && !questions.Contains(x.Id)).OrderBy(x => x.DueAt).Select(x => x.Id).ToArrayAsync();
                 }
                 var store = host.Services.GetRequiredService<IRuntimeStore>();
                 var session = Guid.NewGuid();
@@ -81,7 +89,8 @@ public sealed partial class PostgresSessionTests
                     await store.UpdateWithLearningCardAsync(card, request.RequestId, (s, unit) => unit.Review(request, now, "not_measured"));
                     if (i >= 5) rate.Add(timer.Elapsed.TotalMilliseconds);
                     timer.Restart();
-                    await drills.StartAsync(new(Guid.NewGuid(), session, TrainingMode.RapidDrill, Topic: LearningDomain.Databases), default);
+                    var started = await drills.StartAsync(new(Guid.NewGuid(), session, TrainingMode.SpacedReview, Topic: LearningDomain.Databases), default);
+                    Assert.Contains(started.Drill.Steps[0].QuestionId, questions);
                     if (i >= 5) drill.Add(timer.Elapsed.TotalMilliseconds);
                 }
                 double P95(List<double> values) => values.Order().ElementAt(47);
