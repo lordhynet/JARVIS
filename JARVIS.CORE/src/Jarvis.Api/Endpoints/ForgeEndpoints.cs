@@ -38,5 +38,8 @@ public static class ForgeEndpoints
         // PF-09 evening review: the day's recorded practice and the next day's suggestions; read-only.
         app.MapGet(Root + "/evening", (IQueryHandler<GetForgeEvening, ForgeEvening> h, CancellationToken ct) => h.HandleAsync(new(), ct))
             .WithTags("Forge").RequireAuthorization(CorePolicies.Owner);
+        // ADR 0064 slice 2: the skill map with scores computed on request from existing records; read-only.
+        app.MapGet(Root + "/skills", (IQueryHandler<GetForgeSkills, ForgeSkillMap> h, CancellationToken ct) => h.HandleAsync(new(), ct))
+            .WithTags("Forge").RequireAuthorization(CorePolicies.Owner);
     }
 }

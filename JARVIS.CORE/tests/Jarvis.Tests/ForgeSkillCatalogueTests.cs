@@ -35,6 +35,10 @@ public sealed class ForgeSkillCatalogueTests
         Assert.Contains(ForgeSkills.Validate([S("tech.a", "forge.tech", [], q1 with { QuestionVersion = 2 })]), p => p.Contains("does not exist"));
         Assert.Contains(ForgeSkills.Validate([S("tech.a", "forge.tech", [], q1), S("tech.b", "forge.tech", [], q1)]), p => p.Contains("in both"));
         Assert.Contains(ForgeSkills.Validate([S("tech.a", "forge.tech", [])]), p => p.Contains("incomplete"));
+        Assert.Contains(ForgeSkills.Validate([S("tech.a", "forge.tech", [], q1, q1)]), p => p.Contains("in both tech.a and tech.a"));
+        Assert.Contains(ForgeSkills.Validate([S("tech.a", "forge.tech", [], q1) with { RubricVersion = " " }]), p => p.Contains("incomplete"));
+        Assert.Contains(ForgeSkills.Validate([S("tech.a", "forge.tech", [], q1) with { EvidenceType = "" }]), p => p.Contains("incomplete"));
+        Assert.Contains(ForgeSkills.Validate([S("tech.b", "forge.tech", [], q2), S("tech.a", "forge.tech", ["tech.b", "tech.b"], q1)]), p => p.Contains("duplicate prerequisite"));
     }
 
     [Fact]
