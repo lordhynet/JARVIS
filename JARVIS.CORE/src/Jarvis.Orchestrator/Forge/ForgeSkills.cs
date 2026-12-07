@@ -58,7 +58,9 @@ public static class ForgeSkills
             if (!ForgeDivisions.IsDivisionKey(skill.DivisionKey)) problems.Add($"{skill.Key}: unknown division {skill.DivisionKey}.");
             else if (!skill.Key.StartsWith(skill.DivisionKey["forge.".Length..] + ".", StringComparison.Ordinal))
                 problems.Add($"{skill.Key}: key does not start with its division.");
-            if (skill.Version < 1 || string.IsNullOrWhiteSpace(skill.Title) || skill.Questions.Count == 0) problems.Add($"{skill.Key}: incomplete.");
+            if (skill.Prerequisites.Distinct(StringComparer.Ordinal).Count() != skill.Prerequisites.Count) problems.Add($"{skill.Key}: duplicate prerequisite.");
+            if (skill.Version < 1 || string.IsNullOrWhiteSpace(skill.Title) || skill.Questions.Count == 0 ||
+                string.IsNullOrWhiteSpace(skill.RubricVersion) || string.IsNullOrWhiteSpace(skill.EvidenceType)) problems.Add($"{skill.Key}: incomplete.");
         }
         foreach (var skill in skills)
             foreach (var prerequisite in skill.Prerequisites)
@@ -81,9 +83,9 @@ public static class ForgeSkills
             {
                 if (!QuestionBank.All.Any(q => q.Id == question.QuestionId && q.Version == question.QuestionVersion))
                     problems.Add($"{skill.Key}: question {question.QuestionId} v{question.QuestionVersion} does not exist.");
-                if (owner.TryGetValue(question.QuestionId, out var other) && other != skill.Key)
-                    problems.Add($"Question {question.QuestionId} is in both {other} and {skill.Key}.");
-                owner.TryAdd(question.QuestionId, skill.Key);
+                // FSC-L1: TryAdd catches a question listed twice in one skill as well as in two skills.
+                if (!owner.TryAdd(question.QuestionId, skill.Key))
+                    problems.Add($"Question {question.QuestionId} is in both {owner[question.QuestionId]} and {skill.Key}.");
             }
         return problems;
     }
