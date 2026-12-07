@@ -3,7 +3,8 @@
 export function initModules({ api, notice, node, button, on, selectedSession, ensureSession }) {
   const panels = new Map(); const pending = new Map(); const drafts = new Map(); let contextId = null;
   // ADR 0060: a question a worked-explanation link asked for, applied once when the training tab next loads.
-  let pendingQuestion = null;
+  // TQP-M1: a disconnect clears it, and a training load that finishes after a newer one (or after clear) applies nothing.
+  let pendingQuestion = null, trainingLoadEpoch = 0;
   let exercises = [], stories = [], questions = [], prompt = null, coach = null, drill = null, generatedReview = null, report = null, programme = null, editStory = null;
   const el = (tag, text, parent, cls) => { const value = node(tag, text, cls); parent?.append(value); return value; };
   const field = (parent, title, tag = 'input', options = {}) => {
@@ -402,7 +403,11 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
   function applyPendingQuestion() {
     if (!pendingQuestion) return; const wanted = questions.find(x => x.id === pendingQuestion); pendingQuestion = null;
     if (!wanted) { notice('That practice question is no longer available.', true); return; }
-    if (wanted.withheld) { notice('That question is part of an open exam. Finish or cancel the exam first.', true); return; }
+    if (wanted.withheld) {
+      // TQP-M2: never leave the refused question selected, even when it is the list's first (default) entry.
+      if (questionInput.value === wanted.id) { const fallback = questions.find(x => !x.withheld); if (fallback) questionInput.value = fallback.id; else questionInput.selectedIndex = -1; }
+      notice('That question is part of an open exam. Finish or cancel the exam first.', true); return;
+    }
     questionInput.value = wanted.id; drill = null; drillAnswer.value = ''; drillResult.replaceChildren(); notice(`Selected for practice: ${wanted.title}`);
   }
   function renderDrill() {
@@ -537,9 +542,9 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
     async load(tab) {
       if (tab === 'coaching') { [exercises, stories] = await Promise.all([api('/coaching/exercises'), api('/stories')]); const old = exerciseInput.value; exerciseInput.replaceChildren(); exercises.forEach(x => option(exerciseInput, `${x.area} · ${x.title}`, x.id)); if (exercises.some(x => x.id === old)) exerciseInput.value = old; sourceSelection(); await loadHistory(); await loadDelivery(); await loadScenarios(); }
       if (tab === 'stories') await loadStories();
-      if (tab === 'training') { questions = await api('/training/questions'); const old = questionInput.value; questionInput.replaceChildren(); questions.forEach(x => option(questionInput, `${x.domain} · ${x.title}`, x.id)); if (questions.some(x => x.id === old)) questionInput.value = old; applyPendingQuestion(); questionBox.textContent = questions.find(x => x.id === questionInput.value)?.prompt || ''; modeCatalog = await api('/training/modes'); const selectedMode = guideMode.value; guideMode.replaceChildren(); modeCatalog.forEach(x => option(guideMode, x.title, x.mode)); if (modeCatalog.some(x => x.mode === selectedMode)) guideMode.value = selectedMode; guideDescription.textContent = modeCatalog.find(x => x.mode === guideMode.value)?.description || ''; await loadGuidedHistory(); }
+      if (tab === 'training') { const epoch = ++trainingLoadEpoch; const loaded = await api('/training/questions'); if (epoch !== trainingLoadEpoch) return; questions = loaded; const old = questionInput.value; questionInput.replaceChildren(); questions.forEach(x => option(questionInput, `${x.domain} · ${x.title}`, x.id)); if (questions.some(x => x.id === old)) questionInput.value = old; applyPendingQuestion(); questionBox.textContent = questions.find(x => x.id === questionInput.value)?.prompt || ''; const modes = await api('/training/modes'); if (epoch !== trainingLoadEpoch) return; modeCatalog = modes; const selectedMode = guideMode.value; guideMode.replaceChildren(); modeCatalog.forEach(x => option(guideMode, x.title, x.mode)); if (modeCatalog.some(x => x.mode === selectedMode)) guideMode.value = selectedMode; guideDescription.textContent = modeCatalog.find(x => x.mode === guideMode.value)?.description || ''; await loadGuidedHistory(); }
       if (tab === 'programme') await loadProgramme(); if (tab === 'workflows') await loadWorkflows(); if (tab === 'modules') await loadModules();
     },
-    clear() { storyLoadEpoch++; guideEpoch++; attackPlan = null; attack.replaceChildren(); guided = null; guideDrafts.clear(); guideBody.replaceChildren(); guideHistory.replaceChildren(); guideMode.replaceChildren(); modeCatalog = []; guideDescription.textContent = ""; pending.clear(); drafts.clear(); contextId = null; exercises = []; stories = []; questions = []; prompt = coach = drill = report = programme = editStory = null; coachingForm.reset(); answerForm.reset(); storyForm.reset(); drillForm.reset(); [exerciseInput, storyInput, claimInput, questionInput, promptBox, feedback, history, reportBox, deliveryBox, scenarioBox, storyList, questionBox, drillResult, programmeBody, workBody, moduleList].forEach(x => x.replaceChildren()); promptBox.hidden = answerForm.hidden = true; }
+    clear() { trainingLoadEpoch++; pendingQuestion = null; storyLoadEpoch++; guideEpoch++; attackPlan = null; attack.replaceChildren(); guided = null; guideDrafts.clear(); guideBody.replaceChildren(); guideHistory.replaceChildren(); guideMode.replaceChildren(); modeCatalog = []; guideDescription.textContent = ""; pending.clear(); drafts.clear(); contextId = null; exercises = []; stories = []; questions = []; prompt = coach = drill = report = programme = editStory = null; coachingForm.reset(); answerForm.reset(); storyForm.reset(); drillForm.reset(); [exerciseInput, storyInput, claimInput, questionInput, promptBox, feedback, history, reportBox, deliveryBox, scenarioBox, storyList, questionBox, drillResult, programmeBody, workBody, moduleList].forEach(x => x.replaceChildren()); promptBox.hidden = answerForm.hidden = true; }
   };
 }
