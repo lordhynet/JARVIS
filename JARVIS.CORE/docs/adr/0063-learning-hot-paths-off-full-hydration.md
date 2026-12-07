@@ -1,7 +1,8 @@
 # ADR 0063: FG-00-Q, measured status, and moving everyday learning reads off full hydration
 
-Status: **proposed** (7 December 2026). Answers the scheduled FG-00-Q item in `docs/forge/SHARED_LEARNING_FOLLOWUPS.md`.
-Not built. Each implementation slice needs its own exact-source review.
+Status: **proposed, revision 2** (7 December 2026). R2 answers design review ADR63-M1 (existing ports; one-transaction rating),
+ADR63-M2 (paged due, Lab-scoped read), ADR63-M3 (batched reads, attempted-state query) and ADR63-L1 (test seam, query plans). Answers the scheduled FG-00-Q item in `docs/forge/SHARED_LEARNING_FOLLOWUPS.md`. Not built. Each implementation slice needs
+its own exact-source review.
 
 ## Measurement (7 December 2026, development `56d2a46`)
 
@@ -32,44 +33,63 @@ caller. These everyday paths still read `s.Learning`/`s.Reviews` inside a runtim
 |---|---|---|
 | `VoiceRecallService` (next card, rating check, result) | the first due general card; the current card by id; a review by operation id | read, then a row-backed review write |
 | `CoreVoiceTools` `core_context` sections `overview` and `due` | due count; the first three due general cards | read only |
-| `TrainingDrillService` (spaced review and priority) | due and mastery per candidate question | read only (selection) |
+| `TrainingDrillService` (spaced review and priority) | due and mastery per candidate question; whether each was attempted (`s.TrainingAttempts`, training hydration: about 1.48 s p95 at 10,000) | read only (selection) |
 | `LabRecall` (queue and evidence) | Lab cards and their reviews | read only |
 
 Deletion, privacy erasure, rebuild, correction, generated-practice and Lab removal paths also hydrate, but they are rare, already
 measured above and correct; they stay as they are.
 
-## Decision (proposed)
+## Decision (proposed, revision 2)
 
-1. **A per-card async read port.** `IRuntimeStore.ReadLearningItemAsync(Guid id)` (PostgreSQL: one row by `(Kind, Id)`; memory:
-   the dictionary) under the existing privacy gate and epoch, returning the canonical card or null. No new table, index, cache
-   or history.
-2. **Read-only paths move to the async ports, outside the runtime callback:**
-   - `core_context` `overview` uses `ReadLearningOverviewAsync`; `due` uses `ReadDueLearningPageAsync` (size 3), filtered to general
-     cards as now.
-   - `LabRecall` reads Lab cards through a due page and per-card reads, and their reviews through the existing review reads.
-   - `TrainingDrillService` reads due and mastery for the candidate questions through per-card reads before its write transaction,
-     and re-checks inside it only what it writes.
-3. **Voice recall** picks the next card from `ReadDueLearningPageAsync` (paging until the first general, non-private card) before
-   its callback, and inside the callback compares the stored recall fingerprint with a per-card read taken just before, failing
-   with the existing "card changed" refusal if it moved. Rating stays on the row-backed review write, whose row lock and replay
-   semantics are unchanged.
-4. **Preserved:** privacy epoch and owner scope, the shared transaction lock, request replay, assessment correction and atomic
+**Existing ports reused:** `ReadLearningItemAsync(id)`, `ReadLearningItemsAsync`, `ReadLearningOverviewAsync` and
+`ReadDueLearningPageAsync` already exist on `IRuntimeStore`. Only the ports below are missing.
+
+1. **New, narrow ports** (PostgreSQL implementations read `RuntimeLearningRows` and the canonical training rows directly; the
+   in-memory store reads its dictionaries), each under the existing privacy gate, epoch and owner scope, one transaction each:
+   - `ReadLearningItemsByIdsAsync(ids)`: the cards for a set of ids in **one** query (no per-card transactions).
+   - `ReadLabLearningAsync()`: every card with `LabProvenance` and those cards' reviews, due or not (Lab recall needs non-due
+     cards for its evidence), without reading general cards.
+   - `ReadAttemptedQuestionIdsAsync(questionIds)`: which of the given questions have at least one non-deleted, non-skipped
+     training attempt, so drill selection doesn't load all training attempts either.
+   - **A voice-recall rating operation in the store** (see 3).
+2. **`core_context`:** `overview` uses `ReadLearningOverviewAsync`. `due` **pages** `ReadDueLearningPageAsync` until three
+   general cards are collected or the pages end, skipping Lab cards and private cards with the same rule as today
+   (`RecordedPracticePrivacy.PrivateCard`: `SourceRecordingId`/`InterviewRecordId` and the private-session checks). A page of
+   three alone could miss general cards behind earlier Lab or private ones.
+3. **Voice recall:**
+   - **Next card:** pages `ReadDueLearningPageAsync` before the callback, with the same general and non-private filter, and
+     hands the chosen card id and fingerprint into the existing recall write.
+   - **Rating stays one transaction.** A store operation, under the existing `RuntimeDocuments` writer lock, locks the single
+     card row and its review row in `RuntimeLearningRows`, checks the recall fingerprint **under that lock**, applies the
+     existing `LearningService` scheduling, writes the review, and updates `VoiceRecalls`, all in the **same** transaction,
+     without touching `s.Learning` or `s.Reviews`. Replay by operation id and the "card changed" refusal are unchanged. No
+     check outside the lock decides the write.
+4. **Drill selection** (`TrainingDrillService`, and `ForgePracticeStart` through the same selection helper): before the write
+   transaction, read the candidates' cards with `ReadLearningItemsByIdsAsync` and their attempted state with
+   `ReadAttemptedQuestionIdsAsync`, then choose. The write transaction re-checks only what it writes (the drill and its first
+   step), so a card that changed between selection and write changes priority at most, never correctness.
+5. **Lab recall** (`LabRecall`, and `LabPlanService` where it uses the queue) reads through `ReadLabLearningAsync`; inside its
+   unit of work it uses only the Lab rows that read returned, never `s.Learning`.
+6. **Preserved:** privacy epoch and owner scope, the shared transaction lock, request replay, assessment correction, atomic
    multi-map writes. Canonical JSON stays authoritative for due timestamps: the coarse index filter is rechecked exactly, as
    `LearningReadProjection` already does. No `Task.Run` around synchronous database work.
-5. **Proof of the change:** each moved path gets a test asserting `RuntimeState.AreLearningPropertiesLoaded` stays false
-   after the operation (with the in-memory store's deferred loader), and the measurement harness gains a hot-path case:
-   `core_context due`, voice recall next and a spaced-review drill start at 1,000/2,000/10,000 cards, recorded like the table
-   above, targeting p95 below 250 ms at 10,000.
+7. **Proof, per moved path:**
+   - **The test seam:** an in-memory `RuntimeState` whose `DeferLearningProperties` and `DeferTrainingProperties` loaders
+     throw ("hydration not allowed in this path"), so any `s.Learning`, `s.Reviews` or `s.TrainingAttempts` access fails the
+     test; and on PostgreSQL, `AreLearningPropertiesLoaded` and `AreTrainingPropertiesLoaded` stay false after the operation.
+   - **The hot-path measurement** case in the harness: `core_context due`, voice recall next and rate, and a spaced-review drill
+     start, at 1,000/2,000/10,000 cards, targeting p95 below 250 ms at 10,000, with returned and read counts.
+   - **Query plans:** `EXPLAIN (ANALYZE, BUFFERS)` for each new query on the 10,000-card fixture, kept in
+     `docs/forge/SHARED_LEARNING_FOLLOWUPS.md` as FG-00-Q evidence, as that file requires.
 
 ## Slices
 
-1. The per-card port (PostgreSQL and memory) with privacy-gate and epoch tests, and this ADR's measurement recorded in
+1. The four ports (PostgreSQL and memory), with privacy-gate, epoch and query-plan evidence, and this ADR's measurement recorded in
    `docs/PERFORMANCE.md`.
-2. `core_context` overview and due.
-3. Voice recall next card and fingerprint check.
-4. Drill selection and Lab recall.
-5. The hot-path measurement case and its recorded results; FG-00-Q marked done in `SHARED_LEARNING_FOLLOWUPS.md` if the targets
-   hold.
+2. `core_context` overview and due (paged, filtered).
+3. Voice recall: paged next card, and the one-transaction rating operation.
+4. Drill selection (with `ForgePracticeStart`) and Lab recall.
+5. The hot-path measurement case and results; FG-00-Q marked done in `SHARED_LEARNING_FOLLOWUPS.md` if the targets hold.
 
 ## Rejected
 
