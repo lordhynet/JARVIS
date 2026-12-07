@@ -1,6 +1,7 @@
 # ADR 0072: timers (requirement §13)
 
-Status: **proposed, revision 2** (7 December 2026). R2 answers ADR72-M1 (the outbox lifecycle) and ADR72-M2 (content-free push). Requirement §13 ("JARVIS should also support … Timers") and the remaining-work audit
+Status: **proposed, revision 3** (7 December 2026). R3 pins *when* the voice announcement happens (slice 2b), after inspecting
+the realtime pipeline. Slices 1, 2a and 3 are unchanged. R2 answers ADR72-M1 (the outbox lifecycle) and ADR72-M2 (content-free push). Requirement §13 ("JARVIS should also support … Timers") and the remaining-work audit
 ("Timers: Missing"). Each implementation slice needs its own exact-source review.
 
 ## Context
@@ -29,8 +30,13 @@ Status: **proposed, revision 2** (7 December 2026). R2 answers ADR72-M1 (the out
    - **Released** when `DeliverAfter <= now` and not expired: `TickAsync` sets `Delivered = true` for a `Timer` **even during quiet
      hours and while agents are paused** (the owner set it explicitly), and `PushEligibility.Allowed` admits `Timer` regardless of both.
      Every other category keeps today's rules.
-   - **Announced by voice:** when a live voice session is open, the first turn after release adds "Timer done: <label>" once and sets
-     `VoiceAnnouncedAt`; this is independent of push (it neither suppresses nor waits for it) and never repeats.
+   - **Announced by voice:** the realtime model's context is fixed per **voice window** (`RealtimeVoiceSession.ReadInstructionsAsync`,
+     windows of `Voice:WindowSeconds`, 300 seconds by default), the way public travel context is added today. So the announcement
+     is a line in the instructions of the **next voice window** of that conversation after release: "Timer done: <label>. Tell the
+     owner once, briefly." It is marked `VoiceAnnouncedAt` only when a window carrying it is **actually configured with the
+     provider**; a window that is prepared and then discarded (renewal not used, locked, interrupted) does not mark it, so the next
+     configured window carries it instead. A locked window never carries labels. It is independent of push (which is immediate and
+     unchanged), never repeats, and drops once the timer expires (one hour after due). The voice delay is therefore up to one window.
    - **Read** works as for any notice; expiry (one hour after due) removes it from the inbox as today.
 5. **Push privacy:** the browser push payload for a `Timer` is **content-free**: title "JARVIS timer" and a generic body, never the
    owner's label (push travels through third-party relays). The label appears only in the authenticated inbox and the live voice
@@ -45,8 +51,9 @@ Status: **proposed, revision 2** (7 December 2026). R2 answers ADR72-M1 (the out
   other notices still respect both.
 - Cancel before due stops it: after `DeliverAfter` it is not `Delivered`, not in `/api/agents/notifications` and not pushed; cancel
   after release is a no-op that reports it already fired.
-- A released timer announces "Timer done: <label>" exactly once in a live voice session, whether or not it was already pushed, and
-  push still happens.
+- A released timer appears in the next window's instructions and is marked announced only when that window is configured; a
+  discarded prepared window leaves it unmarked; a configured window marks it and later windows omit it; a locked window carries
+  no label; an expired timer is never announced; push still happens either way.
 - The push payload for a `Timer` never contains its label.
 - Existing notices serialise unchanged (the new fields are omitted when null).
 - The voice tool refuses without fresh captured speech and never accepts a device or automation argument.
@@ -58,6 +65,9 @@ Status: **proposed, revision 2** (7 December 2026). R2 answers ADR72-M1 (the out
 3. The browser list and cancel.
 
 ## Rejected
+
+- **Injecting the announcement mid-window** (a provider conversation event at the moment of release): it adds paid provider
+  events outside the reserved window flow for a convenience the immediate push already covers.
 
 - **Device-linked timers (for example "turn the oven off in 20 minutes"):** §13 forbids unattended cooking or heating automation.
 - **Respecting quiet hours for timers:** a timer the owner explicitly set must fire when asked.
