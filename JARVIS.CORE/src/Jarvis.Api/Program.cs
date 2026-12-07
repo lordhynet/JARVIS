@@ -238,6 +238,7 @@ builder.Services.AddSingleton<IAgentToolHandler>(s => new AgentReasoningTool(s.G
 builder.Services.AddSingleton<IAgentToolHandler>(s => new AgentReasoningTool(s.GetRequiredService<TextReasoningService>(), true));
 builder.Services.AddSingleton<AgentToolGateway>();
 builder.Services.AddSingleton<AgentActionService>();
+builder.Services.AddSingleton<GoalVoiceService>();
 foreach (var capability in BuiltInDeviceCapabilities.All.Concat(WindowsDeviceCapabilities.All)) {
     var id = capability.Id;
     builder.Services.AddSingleton<IAgentToolHandler>(s => new AgentDeviceTool(id, s.GetRequiredService<IRuntimeStore>(),

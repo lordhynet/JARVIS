@@ -53,7 +53,7 @@ public static class RecordedPracticePrivacy
         foreach (var tool in state.Tools.Values.Where(t => t.Invocation.SessionId == session).ToArray()) state.Tools.Remove(tool.Invocation.Id);
         foreach (var result in state.ProviderResults.Values.Where(r => r.ScopeId == session).ToArray()) state.ProviderResults.Remove(result.Id);
         foreach (var authority in state.DeviceVoiceAuthorities.Where(p => p.Value.SessionId == session).ToArray()) state.DeviceVoiceAuthorities.Remove(authority.Key);
-        state.AgentVoiceReviews.Remove(session); ReasoningLifecycle.Retire(state, session);
+        state.AgentVoiceReviews.Remove(session); state.GoalVoiceReviews.Remove(session); ReasoningLifecycle.Retire(state, session);
         if (state.AudioLease?.SessionId == session) state.AudioLease = null;
         if (state.AudioDrainLease?.SessionId == session) { state.AudioDrainLease = null; state.AudioDrainUntil = null; }
     }
