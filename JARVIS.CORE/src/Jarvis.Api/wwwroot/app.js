@@ -137,7 +137,8 @@ const travel = initTravel({ api, node, button, notice });
 const forgeToday = initForgeToday({ api, node, button });
 const sources = initSources({ api, node, button, notice });
 const recall = initRecall({ api, node, button, notice });
-const labs = initLabs({ api, node, button, notice });
+// ADR 0061: Practise next in a worked explanation opens Technical practice with that question selected, as a ?question= link does.
+const labs = initLabs({ api, node, button, notice, practise: id => { extraModules.preselectQuestion(String(id).toLowerCase()); document.querySelector('[data-tab="training"]')?.click(); } });
 const careers = initCareers({ api, node, button, notice });
 // Recorded practice and the interview debrief both hand the voice to their private conversation the same way.
 const openPractice = async id => {

@@ -1,6 +1,8 @@
 // Engineering Lab calculators (ADR 0055 §5). The capacity page: sliders for the owner's assumptions, each with an exact number beside
 // it, and Core's full estimate with every formula written out. Core computes, validates and stores nothing; this panel only sends the
 // inputs and shows what Core returns, through textContent only. The newest request wins, so a slow older answer never replaces it.
+import { initExplanations } from './explanations.js';
+
 const ALGORITHMS = ['insertion-sort', 'merge-sort', 'quick-sort', 'binary-search', 'bfs', 'dfs'];
 const KINDS = { structural: 'Structural check', heuristic: 'Naming heuristic', 'from-declared-dependencies': 'From your declared dependencies' };
 const SAMPLE_MODEL = 'OrderLine: order_id pk, product_id pk, product_name, qty\nCustomer: phone1, phone2, name\ndep OrderLine: product_id -> product_name';
@@ -39,9 +41,11 @@ const CAPACITY = [
   { key: 'replicationFactor', label: 'Replication factor', min: 1, max: 10, step: 1, value: 2 },
 ];
 
-export function initLabs({ api, node, button, notice }) {
+export function initLabs({ api, node, button, notice, practise = () => {} }) {
   const tab = node('button', 'Lab calculators'); tab.dataset.tab = 'labs'; document.querySelector('nav').append(tab);
   const panel = document.createElement('section'); panel.dataset.panel = 'labs'; panel.hidden = true; document.getElementById('workspace').append(panel);
+  // ADR 0061: worked explanations, first in the Lab tab.
+  const explanations = initExplanations({ api, node, button, practise }); panel.append(explanations.card);
   const card = node('div', '', 'card'); panel.append(card);
   card.append(node('h2', 'Capacity'));
   card.append(node('p', 'Move the sliders or type an exact value. Every figure shows its formula. Nothing is saved, and no AI is used.'));
@@ -317,8 +321,10 @@ export function initLabs({ api, node, button, notice }) {
       if ([values, target, nodes, edges, start].every(field => field.value === '')) restoreAlgorithmDefaults();
       if (source.value === '') source.value = SAMPLE_MODEL;                                   // the model text too
       await estimate();
+      await explanations.load();
     },
     clear() {
+      explanations.clear();
       generation++; clearTimeout(timer); result.replaceChildren(); findings.replaceChildren(); stop(); traced = null; steps = []; position = 0; player.replaceChildren();
       examSession = null; exam = null; pendingSubmit = null; pendingReveal = null; examSeq++; catalogue.replaceChildren(); examView.replaceChildren();
       restoreDefaults(); restoreAlgorithmDefaults(); source.value = SAMPLE_MODEL;
