@@ -1,0 +1,90 @@
+using Jarvis.Contracts;
+using Jarvis.Orchestrator.Training;
+
+namespace Jarvis.Orchestrator.Forge;
+
+/// <summary>ADR 0064: one authored skill. Changing its questions or prerequisites is a new version.</summary>
+public sealed record ForgeSkill(string Key, string DivisionKey, int Version, string Title, IReadOnlyList<string> Prerequisites,
+    string RubricVersion, string EvidenceType, IReadOnlyList<ForgeSkillQuestion> Questions);
+
+/// <summary>An existing training question, pinned to the version that evidences the skill.</summary>
+public sealed record ForgeSkillQuestion(Guid QuestionId, int QuestionVersion);
+
+/// <summary>
+/// ADR 0064 slice 1: the Forge skill map as authored code content, starting with TECH. Skills point at existing questions in the
+/// one learning history; nothing here stores, scores or schedules anything. <see cref="Validate"/> is checked by the catalogue tests.
+/// </summary>
+public static class ForgeSkills
+{
+    public const string RubricVersion = "forge-skill-scores-v1";
+    public const string TrainingAttempts = "training-attempts";
+
+    private static ForgeSkillQuestion Q(int number) => new(Guid.Parse($"735a3100-44bf-4f9b-8db5-{number:000000000000}"), 1);
+    private static ForgeSkill Tech(string key, string title, string[] prerequisites, params int[] questions) =>
+        new("tech." + key, "forge.tech", 1, title, Array.AsReadOnly(prerequisites.Select(p => "tech." + p).ToArray()), RubricVersion,
+            TrainingAttempts, Array.AsReadOnly(questions.Select(Q).ToArray()));
+
+    public static IReadOnlyList<ForgeSkill> All { get; } = Array.AsReadOnly(new[]
+    {
+        Tech("async", ".NET async and cancellation", [], 1, 17, 50),
+        Tech("dotnet-runtime", ".NET runtime and resources", [], 2, 18, 33, 34, 49),
+        Tech("data-structures", "Data structures", [], 15, 16, 63, 64),
+        Tech("algorithms", "Algorithm patterns", ["data-structures"], 31, 32, 47, 48),
+        Tech("sql-performance", "SQL performance", [], 6, 21, 37),
+        Tech("transactions", "Transactions and isolation", ["sql-performance"], 5, 38),
+        Tech("data-operations", "Operating data safely", ["transactions"], 22, 53, 54),
+        Tech("api-security", "API security", [], 7, 23, 24, 39, 40, 55, 56),
+        Tech("messaging", "Messaging and retries", [], 3, 19, 51),
+        Tech("idempotency", "Idempotency", ["messaging"], 8),
+        Tech("consistency", "Consistency across services", ["idempotency", "transactions"], 4, 20, 35, 36, 52),
+        Tech("payments", "Payments", ["idempotency"], 11, 12, 27, 28, 43, 44, 59, 60),
+        Tech("operations", "Production operations", [], 9, 10, 25, 26, 41, 42, 57, 58),
+        Tech("system-design-basics", "System design basics", [], 13, 46, 65),
+        Tech("system-design-components", "System design components", ["system-design-basics", "messaging"], 29, 30, 45),
+        Tech("system-design-scale", "System design at scale", ["system-design-components", "consistency"], 14, 61, 62),
+    });
+
+    /// <summary>
+    /// The graph rules from ADR 0064 §3, returned as messages (empty when valid): unique keys, a known division and the division's
+    /// key prefix, prerequisites in the same division, no cycles, questions that exist at their version, one skill per question.
+    /// </summary>
+    public static IReadOnlyList<string> Validate(IReadOnlyList<ForgeSkill> skills)
+    {
+        var problems = new List<string>();
+        var byKey = new Dictionary<string, ForgeSkill>(StringComparer.Ordinal);
+        foreach (var skill in skills)
+        {
+            if (!byKey.TryAdd(skill.Key, skill)) problems.Add($"Duplicate skill key {skill.Key}.");
+            if (!ForgeDivisions.IsDivisionKey(skill.DivisionKey)) problems.Add($"{skill.Key}: unknown division {skill.DivisionKey}.");
+            else if (!skill.Key.StartsWith(skill.DivisionKey["forge.".Length..] + ".", StringComparison.Ordinal))
+                problems.Add($"{skill.Key}: key does not start with its division.");
+            if (skill.Version < 1 || string.IsNullOrWhiteSpace(skill.Title) || skill.Questions.Count == 0) problems.Add($"{skill.Key}: incomplete.");
+        }
+        foreach (var skill in skills)
+            foreach (var prerequisite in skill.Prerequisites)
+                if (!byKey.TryGetValue(prerequisite, out var required)) problems.Add($"{skill.Key}: unknown prerequisite {prerequisite}.");
+                else if (required.DivisionKey != skill.DivisionKey) problems.Add($"{skill.Key}: prerequisite {prerequisite} is in another division.");
+        // Cycle check by depth-first search over known prerequisites.
+        var state = new Dictionary<string, int>(StringComparer.Ordinal);   // 1 visiting, 2 done
+        bool Cycle(string key)
+        {
+            if (state.GetValueOrDefault(key) == 2) return false;
+            if (state.GetValueOrDefault(key) == 1) return true;
+            state[key] = 1;
+            var found = byKey.TryGetValue(key, out var skill) && skill.Prerequisites.Where(byKey.ContainsKey).Any(Cycle);
+            state[key] = 2; return found;
+        }
+        foreach (var key in byKey.Keys.Where(Cycle).ToArray()) problems.Add($"{key}: prerequisites form a cycle.");
+        var owner = new Dictionary<Guid, string>();
+        foreach (var skill in skills)
+            foreach (var question in skill.Questions)
+            {
+                if (!QuestionBank.All.Any(q => q.Id == question.QuestionId && q.Version == question.QuestionVersion))
+                    problems.Add($"{skill.Key}: question {question.QuestionId} v{question.QuestionVersion} does not exist.");
+                if (owner.TryGetValue(question.QuestionId, out var other) && other != skill.Key)
+                    problems.Add($"Question {question.QuestionId} is in both {other} and {skill.Key}.");
+                owner.TryAdd(question.QuestionId, skill.Key);
+            }
+        return problems;
+    }
+}
