@@ -161,6 +161,7 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
         await db.Sessions.ExecuteDeleteAsync(ct); await db.WorkflowRuns.ExecuteDeleteAsync(ct); await db.DeviceGrants.ExecuteDeleteAsync(ct); await db.PrivacyJobs.ExecuteDeleteAsync(ct);
         await db.DeviceCommands.ExecuteDeleteAsync(ct);
         await db.ForgeCheckIns.ExecuteDeleteAsync(ct); await db.ForgeCapacity.ExecuteDeleteAsync(ct);
+        await db.ProtectedMarkers.ExecuteDeleteAsync(ct);   // ADR 0073: cleared without keys
         await db.ForgeProgrammes.ExecuteDeleteAsync(ct);
         await db.LabMutationReceipts.ExecuteDeleteAsync(ct); await db.LabNotebooks.ExecuteDeleteAsync(ct);
         await db.LabSourceVersions.ExecuteDeleteAsync(ct); await db.LabIngestionRequests.ExecuteDeleteAsync(ct);

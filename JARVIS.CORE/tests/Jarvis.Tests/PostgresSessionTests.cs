@@ -138,10 +138,10 @@ public sealed partial class PostgresSessionTests
     {
         public string ConnectionString => connection;
 
-        public static async Task<TestDatabase> CreateAsync(bool initializeSchema = true)
+        public static async Task<TestDatabase> CreateAsync(bool initializeSchema = true, string prefix = "jarvis_test_")
         {
             var admin = Environment.GetEnvironmentVariable("JARVIS_TEST_POSTGRES")!;
-            var name = "jarvis_test_" + Guid.NewGuid().ToString("N");
+            var name = prefix + Guid.NewGuid().ToString("N");
             await using var db = new NpgsqlConnection(admin);
             await db.OpenAsync();
             await using var command = new NpgsqlCommand($"CREATE DATABASE \"{name}\"", db);

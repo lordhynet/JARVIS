@@ -30,6 +30,8 @@ public sealed class SessionDbContext(DbContextOptions<SessionDbContext> options)
     public DbSet<JobApplicationRow> JobApplications => Set<JobApplicationRow>();
     public DbSet<ForgeProtectedRow> ForgeCheckIns => Set<ForgeProtectedRow>(nameof(ForgeCheckIns));
     public DbSet<ForgeProtectedRow> ForgeCapacity => Set<ForgeProtectedRow>(nameof(ForgeCapacity));
+    // ADR 0073: the D1 synthetic marker. Same envelope shape, its own table, no programme foreign key, never exported.
+    public DbSet<ForgeProtectedRow> ProtectedMarkers => Set<ForgeProtectedRow>(nameof(ProtectedMarkers));
     public DbSet<RuntimeLearningRow> RuntimeLearningRows => Set<RuntimeLearningRow>();
     internal DbSet<RuntimeTrainingRow> RuntimeTrainingRows => Set<RuntimeTrainingRow>();
     internal DbSet<GeneratedPracticeQuestionRow> GeneratedPracticeQuestions => Set<GeneratedPracticeQuestionRow>();
@@ -83,6 +85,7 @@ public sealed class SessionDbContext(DbContextOptions<SessionDbContext> options)
         LabNotebookOverlayRow.Configure(model);
         LabOverlayDecisionRow.Configure(model);
         ForgeProtectedRow.Configure(model);
+        Jarvis.Persistence.ProtectedMarkers.Configure(model);
         RuntimeLearningModel.Configure(model);
         RuntimeTrainingModel.Configure(model);
         GeneratedPracticeQuestionRow.Configure(model);

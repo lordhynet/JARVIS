@@ -41,6 +41,19 @@ if (args.Contains("--health-probe", StringComparer.Ordinal))
 // Explicit operator command; strip the valueless flag before configuration parsing.
 var migrateOnly = args.Contains("--migrate-only", StringComparer.Ordinal);
 if (migrateOnly) args = args.Where(x => x != "--migrate-only").ToArray();
+// ADR 0073: owner-run D1 modes. --write-protected-marker uses the live settings; --verify-protected-records <keys.json> is read-only
+// against a restored jarvis_restore_* copy, with the retained keys file's ProtectedRecords section. Both print content-free JSON.
+var writeMarker = args.Contains("--write-protected-marker", StringComparer.Ordinal);
+if (writeMarker) args = args.Where(x => x != "--write-protected-marker").ToArray();
+string? verifyKeys = null;
+var verifyAt = Array.IndexOf(args, "--verify-protected-records");
+if (verifyAt >= 0)
+{
+    Guard.Require(verifyAt + 1 < args.Length, 400, "Name the retained keys file after --verify-protected-records.");
+    verifyKeys = Path.GetFullPath(args[verifyAt + 1]);
+    args = args.Where((_, i) => i != verifyAt && i != verifyAt + 1).ToArray();
+}
+Guard.Require(!(migrateOnly && (writeMarker || verifyKeys is not null)) && !(writeMarker && verifyKeys is not null), 400, "Use one command-line mode at a time.");
 var builder = WebApplication.CreateBuilder(args);
 var testing = builder.Environment.IsEnvironment("Testing");
 var fixtureOverrides = testing ? builder.Configuration.AsEnumerable().ToList() : null;
@@ -271,12 +284,28 @@ if (storageProvider.Equals("Postgres", StringComparison.OrdinalIgnoreCase))
 {
     await using var db = await app.Services.GetRequiredService<IDbContextFactory<SessionDbContext>>()
         .CreateDbContextAsync();
+    if (verifyKeys is not null)
+    {
+        // Read-only: no migration or schema lock. The database name and the retained keys are checked inside.
+        var retained = new ConfigurationBuilder().AddJsonFile(verifyKeys, optional: false).Build()
+            .GetSection(ConfigKeys.ProtectedRecords).Get<ProtectedRecordKeyOptions>() ?? new();
+        var result = await ProtectedMarkers.VerifyAsync(db, new ProtectedRecordProtector(() => retained));
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(result));
+        await app.DisposeAsync(); Environment.ExitCode = result.Passed ? 0 : 2; return;
+    }
     if (migrateOnly) await PostgresSchemaCompatibility.MigrateAsync(db);
     else await PostgresSchemaCompatibility.RequireCurrentAsync(db);
+    if (writeMarker)
+    {
+        var written = await ProtectedMarkers.WriteAsync(app.Services.GetRequiredService<IDbContextFactory<SessionDbContext>>(),
+            app.Services.GetRequiredService<IProtectedRecordProtector>(), TimeProvider.System);
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(written));
+        await app.DisposeAsync(); return;
+    }
 }
 else
 {
-    Guard.Require(!migrateOnly, 503, "The designated migrator requires PostgreSQL storage.");
+    Guard.Require(!migrateOnly && !writeMarker && verifyKeys is null, 503, "The designated migrator and the protected-record modes require PostgreSQL storage.");
     app.Logger.LogWarning("InMemory storage selected. Sessions will be lost when the API stops.");
 }
 if (migrateOnly) { await app.DisposeAsync(); return; }
