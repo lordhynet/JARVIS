@@ -92,6 +92,7 @@ public sealed class RuntimeState
     public Dictionary<Guid, AgentToolInvocation> AgentToolInvocations { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];
     public Dictionary<Guid, AgentActionProposal> AgentActions { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];
     public Dictionary<Guid, AgentVoiceReview> AgentVoiceReviews { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];
+    public Dictionary<Guid, GoalVoiceReview> GoalVoiceReviews { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];
     public Dictionary<Guid, DeviceVoiceAuthority> DeviceVoiceAuthorities { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];
     public Dictionary<Guid, ContextMemoryItem> ContextMemories { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];
     public Dictionary<Guid, AgentNotification> AgentOutbox { get { LoadColdProperties(); return field; } set { LoadColdProperties(); field = value; } } = [];

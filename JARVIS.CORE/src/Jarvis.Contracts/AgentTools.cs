@@ -7,6 +7,9 @@ public sealed record GrantAgentToolRequest(Guid RequestId, string CapabilityId, 
 public sealed record ConfirmAgentActionRequest(string ArgumentsHash);
 public sealed record RetryAgentRunRequest(Guid RequestId);
 public sealed record AgentVoiceReview(IReadOnlyList<Guid> Actions, IReadOnlyList<Guid> Runs, DateTimeOffset At);
+// ADR 0062: the goals a voice list read out (by number, with the revision it saw) and the captured utterances already used for a
+// change. Used utterances are carried over when the list is read again, so one spoken request can change at most one goal.
+public sealed record GoalVoiceReview(IReadOnlyList<Guid> Goals, IReadOnlyList<int> Revisions, DateTimeOffset At, IReadOnlyList<Guid> Used);
 
 public sealed record AgentToolGrant(Guid Id, Guid RunId, Guid ScopeId, long ScopeRevision, string ScopeKind,
     string CapabilityId, string CapabilityVersion, string DescriptorHash, IReadOnlyList<ReasoningDataClass> DataClasses,
