@@ -18,4 +18,7 @@ test('service worker displays only fresh public travel bodies and keeps other ca
   await push({ category: 'Travel', body: 'x'.repeat(241), expiresAt: new Date(Date.now() + 60000).toISOString(), tag });
   await push({ category: 'Travel', body: 'Missing expiry', tag });
   expect(shown).toHaveLength(3);
+  // ADR 0072 (TIM-M1): a timer shows its own fixed text and never the payload's.
+  await push({ category: 'Timer', title: 'PRIVATE LABEL', body: 'PRIVATE LABEL', tag });
+  expect(shown[3]).toMatchObject({ title: 'JARVIS timer', body: 'A timer you set is done.', tag });
 });
