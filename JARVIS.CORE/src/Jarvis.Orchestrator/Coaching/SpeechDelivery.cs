@@ -29,18 +29,42 @@ public static class SpeechDelivery
             turn.Timing is { } timing ? Math.Round(timing.QuietSeconds / timing.AudioSeconds, 3) : null, opening,
             turn.Timing is not null ? "Core PCM quiet-frame heuristic within provider VAD range" : turn.SpeechSeconds is > 0 ? "Provider VAD duration; pause timing unavailable" : "Timing unavailable");
     }
-    public static IReadOnlyList<SpeechDeliverySession> Sessions(RuntimeState state, Guid? sessionId = null) => state.VoiceTurns.Values
+    // ADR 0071: label a measured turn against its practice's guide; untimed speech or no context gives no labels.
+    public static SpeechDeliveryTurn Label(SpeechDeliveryTurn turn, string? context)
+    {
+        if (context is null || !PaceTargets.Guides.TryGetValue(context, out var guide)) return turn;
+        return turn with { PaceContext = context, PaceGuideVersion = PaceTargets.Version,
+            PaceLabel = PaceTargets.Compare(turn.WordsPerMinute, guide.MinimumWordsPerMinute, guide.MaximumWordsPerMinute) ?? "pace unknown",
+            QuietLabel = PaceTargets.CompareQuiet(turn.PauseRatio, guide.MinimumQuietShare, guide.MaximumQuietShare) };
+    }
+
+    public static IReadOnlyList<SpeechDeliverySession> Sessions(RuntimeState state, Guid? sessionId = null, Func<Guid, string?>? contextOf = null)
+    {
+        // The context of each turn: from the caller (a scenario debrief knows its scenario), else from the linked coaching record.
+        var linked = contextOf is null ? PaceTargets.LinkedTurns(state) : null;
+        string? ContextOf(Guid turn) => contextOf is not null ? contextOf(turn) : linked!.GetValueOrDefault(turn);
+        return SessionsCore(state, sessionId, ContextOf);
+    }
+
+    private static IReadOnlyList<SpeechDeliverySession> SessionsCore(RuntimeState state, Guid? sessionId, Func<Guid, string?> contextOf) => state.VoiceTurns.Values
         .Where(t => t.Role == ChatRoles.User && !t.Restricted && !state.RetiredSessions.Contains(t.SessionId) && (sessionId is null || t.SessionId == sessionId))
         .Select(ForRead)
         .GroupBy(t => t.SessionId).OrderByDescending(g => g.Max(t => t.At)).Take(30).Select(group => {
-            var turns = group.OrderBy(t => t.At).ThenBy(t => t.Id).Select(Measure).ToArray();
+            var turns = group.OrderBy(t => t.At).ThenBy(t => t.Id).Select(t => Label(Measure(t), contextOf(t.Id))).ToArray();
             var timed = turns.Where(t => t.Seconds is > 0).ToArray();
             var pauses = group.Where(t => t.Timing is not null).Select(t => t.Timing!).ToArray();
-            return new SpeechDeliverySession(group.Key, turns[^1].At, turns.Length, turns.Sum(t => t.Words), timed.Length,
+            var session = new SpeechDeliverySession(group.Key, turns[^1].At, turns.Length, turns.Sum(t => t.Words), timed.Length,
                 timed.Length > 0 ? Math.Round(timed.Sum(t => t.Words) * 60d / timed.Sum(t => t.Seconds!.Value), 1) : null,
                 turns.Sum(t => t.Fillers), turns.Sum(t => t.FirstPersonSingular), turns.Sum(t => t.FirstPersonPlural),
                 pauses.Length > 0 ? Math.Round(pauses.Sum(t => t.QuietSeconds) / pauses.Sum(t => t.AudioSeconds), 3) : null,
                 Math.Round(turns.Average(t => t.OpeningScore), 2), turns.TakeLast(100).ToArray());
+            // ADR 0071 §2b: a session-level comparison only when every timed turn resolves to the same single context.
+            var contexts = timed.Select(t => t.PaceContext).Distinct().ToArray();
+            if (timed.Length == 0 || contexts.Length != 1 || contexts[0] is not { } context) return session;
+            var guide = PaceTargets.Guides[context];
+            return session with { PaceContext = context, PaceGuideVersion = PaceTargets.Version,
+                PaceLabel = PaceTargets.Compare(session.WordsPerMinute, guide.MinimumWordsPerMinute, guide.MaximumWordsPerMinute),
+                QuietLabel = PaceTargets.CompareQuiet(session.PauseRatio, guide.MinimumQuietShare, guide.MaximumQuietShare) };
         }).ToArray();
     private static VoiceTurn ForRead(VoiceTurn turn)
     {
