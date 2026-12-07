@@ -220,6 +220,61 @@ public sealed partial class PostgresRuntimeStore(IDbContextFactory<SessionDbCont
         var next = rows.Length > size ? new LearningDueCursor(privacy.Epoch, cutoff, scanned[^1].DueAt!.Value, scanned[^1].Id) : null;
         await tx.CommitAsync(ct); return new(items, next, rows.Length);
     }
+    // ADR 0063: one query for a set of cards, under the privacy gate, without hydrating the learning set.
+    public async Task<IReadOnlyList<LearningItem>> ReadLearningItemsByIdsAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default)
+    {
+        var wanted = LearningReadProjection.Batch(ids).ToArray();
+        if (wanted.Length == 0) return [];
+        await using var db = await factory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+        await PostgresPrivacyGate.LockAsync(db, ct);
+        var rows = await db.RuntimeLearningRows.AsNoTracking()
+            .Where(x => x.Kind == nameof(RuntimeState.Learning) && wanted.Contains(x.Id)).ToArrayAsync(ct);
+        var cards = rows.Select(LearningCard).OrderBy(c => c.Id).ToArray();
+        await tx.CommitAsync(ct); return cards;
+    }
+    // ADR 0063: Lab cards (due or not) and their reviews only. The JSONB filters run in PostgreSQL, so general cards are never read.
+    public async Task<LabLearningRead> ReadLabLearningAsync(CancellationToken ct = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+        await PostgresPrivacyGate.LockAsync(db, ct);
+        var cardRows = await db.RuntimeLearningRows.FromSqlInterpolated($"""
+            SELECT "Kind","Id","Json","DueAt" FROM "RuntimeLearningRows"
+            WHERE "Kind"='Learning' AND jsonb_typeof("Json"->'LabProvenance')='object'
+            """).AsNoTracking().ToArrayAsync(ct);
+        var cards = cardRows.Select(LearningCard).Where(c => c.LabProvenance is not null).OrderBy(c => c.Id).ToArray();
+        // LRP-M1: the same expression as IX_RuntimeLearningRows_ReviewCard (lower-case text of the card id), so the index is used.
+        var keys = cards.Select(c => c.Id.ToString("D").ToLowerInvariant()).ToArray();
+        var reviewRows = keys.Length == 0 ? [] : await db.RuntimeLearningRows.FromSqlInterpolated($"""
+            SELECT "Kind","Id","Json","DueAt" FROM "RuntimeLearningRows"
+            WHERE "Kind"='Reviews' AND lower("Json"->'Event'->>'LearningItemId') = ANY({keys})
+            """).AsNoTracking().ToArrayAsync(ct);
+        var wanted = cards.Select(c => c.Id).ToHashSet();
+        // LRP-M2: the same fail-closed identity check as ReadLearningHistoryAsync.
+        var reviews = reviewRows.Select(row => {
+            var review = JsonSerializer.Deserialize<LearningReview>(row.Json) ?? throw new InvalidDataException("Null persisted learning review.");
+            if (review.RequestId != row.Id || review.Event is null || !wanted.Contains(review.Event.LearningItemId))
+                throw new InvalidDataException("Learning review identity differs from its projection.");
+            return review;
+        }).OrderBy(r => r.RequestId).ToArray();
+        await tx.CommitAsync(ct); return new(cards, reviews);
+    }
+    // ADR 0063: which questions have a live training attempt, answered from the canonical training rows without loading them all.
+    public async Task<IReadOnlySet<Guid>> ReadAttemptedQuestionIdsAsync(IReadOnlyCollection<Guid> questionIds, CancellationToken ct = default)
+    {
+        var wanted = LearningReadProjection.Batch(questionIds).ToArray();
+        if (wanted.Length == 0) return new HashSet<Guid>();
+        await using var db = await factory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+        await PostgresPrivacyGate.LockAsync(db, ct);
+        var found = await db.Database.SqlQuery<Guid>($"""
+            SELECT DISTINCT ("Json"->>'QuestionId')::uuid AS "Value" FROM "RuntimeTrainingRows"
+            WHERE "Kind"='TrainingAttempts' AND ("Json"->>'QuestionId')::uuid = ANY({wanted})
+              AND jsonb_typeof("Json"->'DeletedAt') IS DISTINCT FROM 'string' AND ("Json"->>'Skipped') IS DISTINCT FROM 'true'
+            """).ToArrayAsync(ct);
+        await tx.CommitAsync(ct); return found.ToHashSet();
+    }
     public async Task<AudioLease?> ReadAudioLeaseAsync(CancellationToken ct = default)
     {
         var phase = Stopwatch.GetTimestamp();
