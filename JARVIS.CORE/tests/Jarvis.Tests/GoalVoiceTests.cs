@@ -63,6 +63,19 @@ public sealed class GoalVoiceTests
         public Task<PersonalGoal> Read(Guid id) => Store.ReadAsync(s => s.Goals[id]);
     }
 
+    // ADR 0062 slice 2: the tool's own description is its voice guidance; it is offered only on an unlocked window.
+    [Fact]
+    public void The_tool_is_offered_unlocked_with_its_guidance_and_hidden_when_locked()
+    {
+        static string[] Names(bool locked) => Jarvis.Api.Voice.CoreVoiceTools.DefinitionsFor(locked).Select(t => JsonSerializer.SerializeToElement(t).GetProperty("name").GetString()!).ToArray();
+        Assert.Contains("core_goal", Names(false));
+        Assert.DoesNotContain("core_goal", Names(true));
+        var description = Jarvis.Api.Voice.CoreVoiceTools.DefinitionsFor(false).Select(t => JsonSerializer.SerializeToElement(t))
+            .Single(t => t.GetProperty("name").GetString() == "core_goal").GetProperty("description").GetString()!;
+        Assert.Contains("Use list first", description);
+        Assert.Contains("never pick a goal or an operation yourself", description);
+    }
+
     [Fact]
     public void Only_the_fixed_spoken_forms_are_understood()
     {
