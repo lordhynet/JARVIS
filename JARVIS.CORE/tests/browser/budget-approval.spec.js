@@ -89,6 +89,28 @@ test('409 reloads and asks again; 403 explains unlocking; the error detail is ne
   expect((await page.evaluate(() => window.budgetFixture.reloads)).length).toBe(0);
 });
 
+test('an outcome carried into an unavailable card is dropped, not shown later (BAC-L1)', async ({ page }) => {
+  await page.goto('/');
+  const text = await page.evaluate(async () => {
+    const { initBudgetApproval } = await import('/budget-approval.js');
+    document.body.replaceChildren(); const target = document.createElement('section'); document.body.append(target);
+    const node = (tag, text = '', css = '') => { const e = document.createElement(tag); e.textContent = text; e.className = css; return e; };
+    const button = (text, action) => { const e = node('button', text); e.addEventListener('click', action); return e; };
+    const card = initBudgetApproval({ api: async () => ({}), node, button });
+    const ready = { ready: true, environment: 'Production', month: '2026-12', policyHash: 'P1', revision: 1, ceilingGbp: 100, committedGbp: 0,
+      conversionBasis: { enabled: true }, approvals: [] };
+    // The approval succeeds; the reload finds the budget unavailable; a later reload finds it available again.
+    card.render(target, ready, async () => card.render(target, null, async () => {}));
+    target.querySelectorAll('input')[1].value = 'APPROVE MONTHLY AI CEILING';
+    target.querySelector('button').click(); await new Promise(r => setTimeout(r, 0));
+    const unavailable = target.textContent;
+    card.render(target, ready, async () => {});
+    return { unavailable, later: target.querySelector('[role=status]').textContent };
+  });
+  expect(text.unavailable).toContain('Budget approval is unavailable.');
+  expect(text.later).toBe('');
+});
+
 test('a locked owner elevation shows the unlock guidance, not the error text (BAC-M3)', async ({ page }) => {
   await mount(page, production(), { '/budget/approvals': { ownerAccess: true } });
   await page.getByRole('button', { name: 'Approve this month’s ceiling' }).click();
