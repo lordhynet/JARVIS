@@ -90,7 +90,9 @@ export function initForgeToday({ api, node, button }) {
           : `accuracy ${s.accuracy.toFixed(1)} of 4 (${s.accuracyProvenance})`);
         parts.push(`independence ${percent(s.independence)}`, `confidence ${s.confidence}`);
       }
-      parts.push(s.retention === null || s.retention === undefined ? 'retention: no cards' : `retention ${percent(s.retention)}`);
+      parts.push(s.retention === null || s.retention === undefined ? 'retention: no cards' : `retention ${percent(s.retention)}${typeof s.meanStrongStreak === 'number' ? `, strong streak ${s.meanStrongStreak.toFixed(1)}` : ''}`);
+      // FSV-L1: fluency is measured from speech delivery, which TECH skills have none of yet.
+      parts.push(s.fluency === null || s.fluency === undefined ? 'fluency not measured' : `fluency ${percent(s.fluency)}`);
       parts.push(s.readiness === 'ready' ? 'ready' : 'ahead of its prerequisites');
       list.append(node('li', parts.join(' · '), 'list-item'));
     }

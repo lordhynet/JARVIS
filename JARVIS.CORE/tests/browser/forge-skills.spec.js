@@ -11,7 +11,7 @@ async function setup(page, mode) {
     const calls = [], pending = [];
     const map = { rubricVersion: 'forge-skill-scores-v1', skills: [
       { key: 'tech.async', title: '.NET async and cancellation', confidence: 'medium', accuracy: 3.25, accuracyProvenance: 'self-rated',
-        independence: 0.75, retention: 0.5, readiness: 'ready' },
+        independence: 0.75, retention: 0.5, meanStrongStreak: 1.5, fluency: null, readiness: 'ready' },
       { key: 'tech.payments', title: 'Payments', confidence: 'not started', accuracy: null, accuracyProvenance: null,
         independence: null, retention: null, readiness: 'ahead' },
       { key: 'tech.messaging', title: 'Messaging and retries', confidence: 'none', accuracy: null, accuracyProvenance: null,
@@ -35,8 +35,8 @@ test('the skill map is not read until asked, then shows scores with provenance a
   expect(await page.evaluate(() => window.skillFixture.calls)).not.toContain('/forge/skills');
   await page.getByRole('button', { name: 'Show skill map' }).click();
   const text = await page.evaluate(async () => { await new Promise(r => setTimeout(r, 0)); return window.skillFixture.panel.textContent; });
-  expect(text).toContain('.NET async and cancellation · accuracy 3.3 of 4 (self-rated) · independence 75% · confidence medium · retention 50% · ready');
-  expect(text).toContain('Payments · not started · retention: no cards · ahead of its prerequisites');
+  expect(text).toContain('.NET async and cancellation · accuracy 3.3 of 4 (self-rated) · independence 75% · confidence medium · retention 50%, strong streak 1.5 · fluency not measured · ready');
+  expect(text).toContain('Payments · not started · retention: no cards · fluency not measured · ahead of its prerequisites');
   expect(text).toContain('Messaging and retries · accuracy: no assessed answer · independence 100% · confidence none');
   expect(text).not.toMatch(/accuracy 0|NaN|null|undefined/);
 });
