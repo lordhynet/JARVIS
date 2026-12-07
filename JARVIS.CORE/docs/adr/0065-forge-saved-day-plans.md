@@ -1,6 +1,7 @@
 # ADR 0065: saved Forge day plans (F6), the PF-08 caller
 
-Status: **proposed, revision 3** (7 December 2026). Forge stage F6 (`docs/forge/F0_INVENTORY.md`: "a deterministic capacity
+Status: **proposed, revision 4** (7 December 2026). R4 answers ADR65-M5 (interview start time) and ADR65-L2 (write-only
+pruning, per-division completion). Forge stage F6 (`docs/forge/F0_INVENTORY.md`: "a deterministic capacity
 planner and replanning rules"; "evening and weekly reviews, and scores that show coverage"). R3 answers design reviews ADR65-M1 to
 M4 and L1. **Not buildable yet:** see Prerequisites. Each implementation slice needs its own exact-source review.
 
@@ -34,8 +35,9 @@ Until 1 and 2 hold, F6 stays designed but unbuilt; Forge Today keeps its top-thr
    - **On request:** "plan my day" in the browser's Forge panel, or by voice.
    - Both: read the protected capacity for today (prerequisite 3), compose current quiet hours with `WithPolicyQuietHours`, build
      candidates with `ForgePlanCandidates.Build` (general cards only) and call `ForgeDayAllocator.Plan`, using the **next interview**
-     from the existing durable triggers: the earliest non-cancelled `interview-preparation` agent trigger whose due time is in the
-     future (the source `CalendarTriggerWorker` already maintains).
+     from the existing durable triggers: the earliest non-cancelled `interview-preparation` agent trigger whose **interview start
+     time (`ExpiresAt`)** is at or after `notBefore` (the source `CalendarTriggerWorker` already maintains; its `DueAt` is the
+     earlier preparation time, so using it would drop interviews within 24 hours).
    - **Fences inside the save transaction:** programme revision, capacity revision and privacy epoch must be unchanged, otherwise
      refuse ("capacity changed; plan again") and, for the automatic turn, retry once.
 2. **Amendment to ADR 0032 §G1 and ADR 0034 §4 (narrow):** only the Forge daily-plan worker turn may decrypt `ForgeCapacity`
@@ -47,13 +49,15 @@ Until 1 and 2 hold, F6 stays designed but unbuilt; Forge Today keeps its top-thr
    and every deferred item (key, kind, reason). Exported only through the protected export (ADR 0036); erased with the programme.
 4. **Replans:** one plan per local day; a replan only on a significant change (new capacity revision, new programme revision, an
    interview newly within 24 hours) or the owner's explicit request, **at most three per day** (owner decision). Each replan is a
-   new revision of the same record. **Pruning is lazy:** when the next day's plan is saved, or the record is next read after its
-   day ended, revisions older than the latest for that day are removed; nothing runs in the background to prune.
+   new revision of the same record. **Pruning is lazy and on writes only:** when the next day's plan is saved (automatically or on
+   request), revisions older than the latest for earlier days are removed. Reads never write, and nothing runs in the background
+   to prune.
 5. **Status rules:**
    - **Review blocks** store their planned card count at planning time. A block is *done* when that domain's general reviews on
      that local day reach the stored count, even if the domain then has no due cards left.
-   - **Goal blocks** store their goal id. A block is *done* when that goal gets a practice attempt tagged to its division that day,
-     or the owner marks it done. A division check-in completes a goal block only when it is the division's only goal block that day.
+   - **Goal blocks** store their goal id. Practice attempts and check-ins are recorded per division, not per goal, so either
+     completes a goal block automatically **only when it is the division's only goal block that day**; with several goal blocks
+     in one division, the owner marks which is done.
    - The owner can mark any item *done* or *skipped*; *moved* only when a replan dropped it. No carry-over to tomorrow.
 6. **Showing the plan:**
    - `ForgeBriefingProjection.CurrentPlan` today drops a planned item once its candidate disappears (a finished review block would
@@ -72,7 +76,9 @@ Until 1 and 2 hold, F6 stays designed but unbuilt; Forge Today keeps its top-thr
 - Fences: a capacity, programme or epoch change between planning and saving refuses; unavailable keys or capacity save nothing.
 - Automatic turn: once per programme and local day, idempotent across restarts, skipped when paused or Forge is off, bounded
   backoff, `notBefore = max(day start, now)`.
-- Replans limited to three a day; lazy pruning keeps only the latest revision of past days.
+- Replans limited to three a day; pruning happens only on plan saves, never on reads, and keeps the latest revision of past days.
+- The next interview uses `ExpiresAt`: an interview 10 hours away is within 24 hours even though its `DueAt` has passed.
+- With two goal blocks in one division, a division practice attempt marks neither automatically.
 - Status: a completed review block stays done after its domain empties; goal blocks complete per goal; owner marks; no carry-over.
 - `core_briefing` context contains no window times; Week shows `null` minutes when keys are locked.
 
