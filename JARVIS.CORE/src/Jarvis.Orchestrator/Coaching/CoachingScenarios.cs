@@ -39,7 +39,44 @@ public static class CoachingScenarios
         new("scenario-hostile-qa", "Hostile Q&A rehearsal", [new("skeptic", "Sceptical stakeholder", "Firm and respectful; challenges claims, never insults")], [
             new("skeptic", "I am not convinced by your recommendation. State the point and the evidence you can defend.", "Sceptical opening"),
             new("skeptic", "Your preferred approach might fail. Explain a rejected alternative and the recovery plan.", "Escalating challenge"),
-            new("skeptic", "What do you not know? Say what would change your recommendation without bluffing.", "Uncertainty challenge")], Rubric)
+            new("skeptic", "What do you not know? Say what would change your recommendation without bluffing.", "Uncertainty challenge")], Rubric),
+        // ADR 0070: the remaining interview modes of requirement §5.4, authored content on the same mechanism and rubric.
+        new("scenario-hiring-manager", "Hiring manager", [new("manager", "Hiring manager", "Direct and outcome-focused")], [
+            new("manager", "What problem would you solve first in this role, and what from your own work shows you can?", "Opening"),
+            new("manager", "Tell me about a delivery that slipped. What did you do, and what changed afterwards?", "Delivery under pressure"),
+            new("manager", "Why should this team pick you over a strong internal candidate? Use evidence, not adjectives.", "Fit challenge")], Rubric),
+        new("scenario-engineering-manager", "Engineering manager", [new("em", "Engineering manager", "Supportive but probing on people and process")], [
+            new("em", "Describe how you work with product and QA on a feature, using one real example.", "Ways of working"),
+            new("em", "Tell me about a disagreement with a colleague. What did you say, and how was it resolved?", "Conflict"),
+            new("em", "What feedback have you received that changed how you work?", "Growth")], Rubric),
+        new("scenario-cv-deep-dive", "Technical CV deep dive", [new("interviewer", "Senior engineer", "Methodical, follows every claim")], [
+            new("interviewer", "Pick one line from your CV and explain exactly what you built and what you personally owned.", "Claim opening"),
+            new("interviewer", "Which part was technically hardest, and how did you know your solution worked?", "Depth"),
+            new("interviewer", "If I asked a teammate about this, what would they say you did?", "Verification")], Rubric),
+        new("scenario-senior-engineer", "Senior engineer", [new("senior", "Senior engineer", "Rigorous about design and failure")], [
+            new("senior", "Walk me through a design you led: the constraint that shaped it and the alternative you rejected.", "Design"),
+            new("senior", "How did it fail in production, or how could it? What would you change?", "Failure modes"),
+            new("senior", "How did you raise the bar for the rest of the team?", "Influence")], Rubric),
+        new("scenario-staff-principal", "Staff or principal challenge", [new("staff", "Principal engineer", "Challenges scope, ambiguity and long-term cost")], [
+            new("staff", "Describe a problem that spanned several teams. How did you decide what to do first?", "Scope"),
+            new("staff", "What did you say no to, and what did that cost?", "Trade-offs at scale"),
+            new("staff", "Two years on, what about that decision might be wrong? What signal would tell you?", "Long-term judgement")], Rubric),
+        new("scenario-code-review", "Code review interview", [new("reviewer", "Staff engineer", "Exact about correctness and readability")], [
+            new("reviewer", "Describe a change you reviewed or wrote where the first version had a real problem. What was it?", "Finding the issue"),
+            new("reviewer", "How did you explain it so the author agreed, without just rewriting it yourself?", "Feedback"),
+            new("reviewer", "What would you check first in an unfamiliar pull request touching money or data, and why?", "Review priorities")], Rubric),
+        new("scenario-production-incident", "Production incident interview", [new("oncall", "Incident commander", "Calm, time-pressured")], [
+            new("oncall", "Tell me about an incident you handled. What did you see first, and what did you do in the first fifteen minutes?", "Detection"),
+            new("oncall", "How did you find the cause, and what did you rule out on the way?", "Diagnosis"),
+            new("oncall", "What changed afterwards so it couldn't happen the same way again?", "Prevention")], Rubric),
+        new("scenario-payments", "Payments and fintech interview", [new("fintech", "Payments engineer", "Precise about money correctness")], [
+            new("fintech", "Describe a payment or ledger flow you worked on, and how it stayed correct if a request was retried.", "Correctness"),
+            new("fintech", "A provider timed out mid-payment. How did your system decide what really happened?", "Uncertainty"),
+            new("fintech", "How were mismatches between your records and the provider's found and fixed?", "Reconciliation")], Rubric),
+        new("scenario-phone-screen", "Mock phone screen", [new("screener", "Technical screener", "Brisk, fifteen-minute call")], [
+            new("screener", "In two minutes: your current role, your strongest skill, and one example that proves it.", "Opening"),
+            new("screener", "Explain one technical concept from your work to someone outside your team.", "Clarity"),
+            new("screener", "Any questions for me? Ask the one that would most change your decision.", "Your question")], Rubric)
     }.Select(s => s with { Personas = Array.AsReadOnly(s.Personas.ToArray()), Turns = Array.AsReadOnly(s.Turns.ToArray()),
         Rubric = Array.AsReadOnly(s.Rubric.Select(r => r with { Markers = Array.AsReadOnly(r.Markers.ToArray()) }).ToArray()) }).ToArray());
     public static CoachingScenario Get(string key) => All.FirstOrDefault(s => s.Key == key) ?? throw new DomainException(404, "Coaching scenario is not installed.");

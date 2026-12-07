@@ -32,7 +32,7 @@ public sealed class CoachingTests
     public void Catalog_has_communication_interview_programme_and_honest_planned_modules()
     {
         Assert.Equal(9, CoachingCatalog.Exercises.Count(x => x.Area == CoachingArea.Communication));
-        Assert.Equal(19, CoachingCatalog.Exercises.Count(x => x.Area == CoachingArea.Interview));
+        Assert.Equal(28, CoachingCatalog.Exercises.Count(x => x.Area == CoachingArea.Interview));   // ADR 0070: nine more interview scenarios
         Assert.Equal(12, CoachingCatalog.Weeks.Count); Assert.Equal(16, ProductModules.All.Count);
         // The Lab entry states the real number of worked explanations, so the module page can't drift from the catalogue.
         Assert.Contains($"{Jarvis.Orchestrator.Lab.LabExplanationCatalog.Build().Count} authored worked explanations on the phone and in the browser, with practice links",
