@@ -21,7 +21,11 @@ public sealed record AgentNotification(Guid Id, Guid RunId, string Title, DateTi
     DateTimeOffset ExpiresAt, bool Delivered = false, bool Read = false,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Category = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PublicSummary = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] TravelNoticeAuthority? TravelAuthority = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] TravelNoticeAuthority? TravelAuthority = null,
+    // ADR 0072: a cancelled timer is never released or pushed; a released timer is announced in a live voice session once. Omitted when
+    // null, so every other notice serialises exactly as before.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? CancelledAt = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? VoiceAnnouncedAt = null);
 public sealed record AgentControls(bool Paused = false, IReadOnlyList<string>? PausedWorkflows = null, string QuietStart = "22:00", string QuietEnd = "08:00", string TimeZone = "Europe/London", bool? PaidAiPaused = null, bool? AgentsPaused = null)
 {
     // Null retains the meaning of historical persisted Paused values and old clients.
