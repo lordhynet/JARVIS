@@ -56,4 +56,28 @@ public sealed partial class PostgresSessionTests
             (s, unit) => unit.Review(new(Guid.NewGuid(), ReviewRating.Good, 0), now, "not_measured")))).StatusCode);
         Assert.Equal(2, (await store.ReadAsync(s => s.Reviews.Count)));
     }
+
+    // A card with a training baseline: the operation takes the next training sequence and advances it, exactly as the in-memory default
+    // (and the scoped ReviewLearningItemAsync) do, and leaves the baseline untouched.
+    [PostgresFact]
+    public async Task The_one_card_operation_advances_the_training_sequence_like_the_in_memory_store()
+    {
+        await using var database = await TestDatabase.CreateAsync(); var fixture = LearningFixture(); var id = fixture.Learning.Keys.Single();
+        var now = fixture.Learning[id].CreatedAt.AddDays(1); var request = new ReviewLearningRequest(Guid.NewGuid(), ReviewRating.Hard, 0);
+        using var original = new PostgresApiFactory(database.ConnectionString, manualAgents: true);
+        using var host = original.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.RemoveAll<IHostedService>()));
+        var store = host.Services.GetRequiredService<IRuntimeStore>(); await SeedReviewFixture(store, fixture);
+        IRuntimeStore memory = new InMemoryRuntimeStore(); await SeedReviewFixture(memory, fixture);
+        LearningItem Rate(RuntimeState s, LearningCardUnit unit) { Assert.NotNull(unit.NextSequence); return unit.Review(request, now, "not_measured"); }
+        var expected = await memory.UpdateWithLearningCardAsync(id, request.RequestId, Rate);
+        var actual = await store.UpdateWithLearningCardAsync(id, request.RequestId, Rate);
+        Assert.Equal(expected, actual);
+        var state = await store.ReadAsync(s => s);
+        Assert.Equal(43, state.TrainingManualSequences[request.RequestId]); Assert.Equal(44, state.NextTrainingSequence);
+        Assert.Equal(fixture.TrainingBaselines[id], state.TrainingBaselines[id]);
+        Assert.Equal(actual, state.Learning[id]);
+        var memoryState = await memory.ReadAsync(s => s);
+        Assert.Equal(memoryState.TrainingManualSequences[request.RequestId], state.TrainingManualSequences[request.RequestId]);
+        Assert.Equal(memoryState.NextTrainingSequence, state.NextTrainingSequence);
+    }
 }
