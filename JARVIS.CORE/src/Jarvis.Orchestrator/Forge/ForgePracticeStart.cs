@@ -26,7 +26,8 @@ public sealed record ForgeWindowContext(AudioLease Lease, long Window, DateTimeO
 // Records an explicit Forge practice request (VC1) and stops one. Starting binds the conversation pending-owned and writes the
 // pending start in one composite transaction after re-validating capture, audio, privacy, availability and the single active
 // owner programme. Nothing here creates a drill or reserves paid work; consumption and the voice tool are later slices.
-public sealed partial class ForgePracticeStart(ICoreTransaction transaction, IForgeAvailability feature, TimeProvider clock)
+public sealed partial class ForgePracticeStart(ICoreTransaction transaction, IForgeAvailability feature, TimeProvider clock,
+    IRuntimeReader? runtime = null)
 {
     [GeneratedRegex(@"\bforge\s+practi[cs]e\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ExplicitPhrase();
@@ -189,6 +190,9 @@ public sealed partial class ForgePracticeStart(ICoreTransaction transaction, IFo
         ArgumentNullException.ThrowIfNull(context);
         Guard.Require(context.Continuous, 409, "Forge practice needs continuous voice.");
         var session = context.Lease.SessionId;
+        // ADR 0063 §4: a technical drill's selection is read through the narrow ports before the transaction (all authored questions,
+        // so the pending mode and topic needn't be known yet). Language drills don't use it.
+        var selection = runtime is null ? null : await TrainingDrillService.ReadSelectionAsync(runtime, ct);
         var outcome = await transaction.ExecuteAsync<(TrainingDrill? Drill, DomainException? Refused)>(async writes =>
         {
             var s = writes.Runtime;
@@ -269,7 +273,7 @@ public sealed partial class ForgePracticeStart(ICoreTransaction transaction, IFo
                     Language: new TrainingDrillLanguage(locale, ForgeDrillCatalog.Version, ForgeLanguageProfiles.Version));
             }
             else drill = TrainingDrillService.Create(s, new StartTrainingDrillRequest(pending.OperationId, session, pending.Mode, Topic: pending.Topic),
-                clock.GetUtcNow()) with { Forge = new TrainingDrillForge(programme.Id, programme.OwnerScope, programme.ConfigurationVersion) };
+                clock.GetUtcNow(), selection) with { Forge = new TrainingDrillForge(programme.Id, programme.OwnerScope, programme.ConfigurationVersion) };
             s.TrainingDrills.Add(drill.Id, drill);
             s.ForgePendingStarts.Remove(session);   // consumed: not an ended request
             s.ForgeRealtimeBindings[session] = binding with { PendingOperationId = null };
