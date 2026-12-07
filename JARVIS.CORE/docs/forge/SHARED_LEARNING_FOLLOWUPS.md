@@ -23,4 +23,8 @@ The existing cold/learning callback API remains compatible until those ports are
   - Lab cards: bitmap index scan on `IX_RuntimeLearningRows_Kind_DueAt` with a JSONB filter, 6.9 ms;
   - Lab reviews: bitmap index scan on `IX_RuntimeLearningRows_ReviewCard` (lower-case card id), 1.2 ms;
   - attempted questions: bitmap index scan on `IX_RuntimeTrainingRows_Attempt_QuestionId`, 34.1 ms.
-- FG-00-Q is **not done yet**: it closes when the moved paths (ADR 0063 slices 2 to 4) and the hot-path measurement (slice 5) hold.
+- **Hot paths after ADR 0063 slices 2 to 4** (`Measure_learning_hot_paths`, every card due, 1% Lab and 1% private cards to page past),
+  p95 at 10,000 cards: core_context due 34.3 ms, recall next card 32.9 ms, recall rating (one-card operation) 57.0 ms, spaced-review
+  drill start 209.3 ms (246.6 ms at 2,000, the closest to the target). All are below the 250 ms target, which the harness asserts at 10,000.
+- **FG-00-Q is done** (7 December 2026) for the moved everyday paths. Rare paths that still read the whole learning store (privacy
+  export and erasure, the learning list and the training history) are unchanged by design (ADR 0063, Rejected).

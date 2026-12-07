@@ -102,4 +102,17 @@ Single-card updates meet the 250 ms target; anything hydrating the whole learnin
 
 The Lab review lookup uses `IX_RuntimeLearningRows_ReviewCard` (the lower-case card id expression).
 
-Raw samples and plans: `claude-review/EVIDENCE_LEARNING_PERF_2026-12-07.json` and `EVIDENCE_LEARNING_PORTS_2026-12-07.json`.
+**ADR 0063 hot paths** (`Measure_learning_hot_paths`; every card due, 1% Lab and 1% private cards, one review and one attempt per card):
+
+| Cards | core_context due p95 | Recall next card p95 | Recall rating p95 | Drill start p95 |
+|---|---|---|---|---|
+| 1,000 | 37.7 ms | 42.2 ms | 79.7 ms | 201.8 ms |
+| 2,000 | 44.1 ms | 42.7 ms | 98.4 ms | 246.6 ms |
+| 10,000 | 34.3 ms | 32.9 ms | 57.0 ms | 209.3 ms |
+
+The drill start is a spaced-review drill over 65 due question cards (Databases). The target is p95 below 250 ms at 10,000 cards, and it
+holds for all four. The drill start is the closest to the target (246.6 ms at 2,000 in this run), so it is the path to watch. Before ADR 0063 each of these paths hydrated the
+whole learning store (1.75 s p95 at 10,000).
+
+Raw samples and plans: `claude-review/EVIDENCE_LEARNING_PERF_2026-12-07.json`, `EVIDENCE_LEARNING_PORTS_2026-12-07.json` and
+`EVIDENCE_LEARNING_HOT_PATHS_2026-12-07.json`.
