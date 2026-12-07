@@ -187,8 +187,8 @@ public static class LabEndpoints
             RequireEpoch(context);
             return plans.ReplanAsync(request, ct);
         });
-        recall.MapGet("/evidence", (IRuntimeReader reader, TimeProvider clock, CancellationToken ct) =>
-            reader.ReadAsync(s => LabRecall.Evidence(s, clock.GetUtcNow()), ct));
+        recall.MapGet("/evidence", async (IRuntimeReader reader, TimeProvider clock, CancellationToken ct) =>
+            LabRecall.Evidence(await reader.ReadLabLearningAsync(ct), clock.GetUtcNow()));
 
         // The source registry on the phone (ADR 0045 and 0046): a granted Lab device may read it, and may apply one owner action
         // per verified PIN. Two requests per action: a challenge for the exact action, then the action with that challenge and
