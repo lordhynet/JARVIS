@@ -254,7 +254,7 @@ A third text codec, `gemini` (Gemini `generateContent`), is installed for conver
 }
 ```
 
-- **`Model` and `RateCardModel`:** the same exact Pro model id, for example `gemini-2.5-pro`. Lower-case letters, digits, dots and hyphens only. The adapter refuses a response whose `modelVersion` differs from it, so an alias that resolves to another version needs reconciliation.
+- **`Model` and `RateCardModel`:** the same exact Pro model id. Lower-case letters, digits, dots and hyphens only. Use the **pinned version id Gemini reports back** (the response's `modelVersion`), not a moving alias such as a `-latest` name: the adapter refuses any response whose `modelVersion` differs from the configured id and marks that charge for reconciliation, so an alias that resolves to another version stops paid work until it's fixed.
 - **The rates:** `InputUsdPerMillion` and `OutputUsdPerMillion` come from Google's current Gemini API price page for that model, and `RateCardDate` is the day you checked it (no more than 90 days old).
   - If the page has a higher price tier for long prompts, use the higher input and output prices. Lessons are far below the threshold, so this only over-reserves.
   - Thinking tokens are billed at the output rate, and JARVIS charges them that way.
