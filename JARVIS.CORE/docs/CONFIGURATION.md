@@ -258,7 +258,7 @@ A third text codec, `gemini` (Gemini `generateContent`), is installed for conver
 - **The rates:** `InputUsdPerMillion` and `OutputUsdPerMillion` come from Google's current Gemini API price page for that model, and `RateCardDate` is the day you checked it (no more than 90 days old).
   - If the page has a higher price tier for long prompts, use the higher input and output prices. Lessons are far below the threshold, so this only over-reserves.
   - Thinking tokens are billed at the output rate, and JARVIS charges them that way.
-- **`MaxOutputTokens`:** this caps thinking **plus** the answer. Pro models think by default, and the non-Anthropic default (2,048) is too small for both; 16,384 leaves room. A higher cap reserves more per call, so fewer calls fit in a month.
+- **`MaxOutputTokens`:** this caps thinking **plus** the answer. Pro models think by default. Without it, lessons request 2,000 tokens (inside the non-Anthropic default of 2,048), which is too small for both. When you set it, lessons use your reviewed cap instead; 16,384 leaves room. A higher cap reserves more per call, so fewer calls fit in a month.
 - **`AllowedDataClasses`:** lesson derivation sends `Public` data, the approved source's stored text. Nothing private goes on this route.
 - **Then turn lessons on:** set `Lab:Derivation:Enabled` to `true` and approve the source. Both are the existing ADR 0048 gates.
 
@@ -266,7 +266,7 @@ A third text codec, `gemini` (Gemini `generateContent`), is installed for conver
 - A truncated (`MAX_TOKENS`) or refused answer is charged for the tokens it used and returns an error. No partial lesson is stored.
 - Rate limits (429) record a cool-down; JARVIS never retries a paid call automatically.
 - Missing or unexpected usage figures mark the charge for reconciliation and stop further paid work on that reservation until it's reviewed.
-- To switch Gemini off, remove `Provider` (it defaults back to `openai`), or turn `Lab:Derivation:Enabled` off.
+- To switch Gemini off, turn `Lab:Derivation:Enabled` off, or replace the whole `AI:LabDerivation` block with a reviewed OpenAI block. Removing only `Provider` leaves Gemini's model and rates in place, which an OpenAI route refuses.
 
 ### Anthropic adaptive output, caching and refusal fallback
 
