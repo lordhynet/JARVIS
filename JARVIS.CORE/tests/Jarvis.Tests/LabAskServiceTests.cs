@@ -74,6 +74,26 @@ public sealed class LabAskServiceTests
 
     private static async Task<(int, string)> Refusal(Func<Task> act) { var e = await Assert.ThrowsAsync<DomainException>(act); return (e.StatusCode, e.Message); }
 
+    // ADR 0075 (RLT-L1): once retention retires a request to a tombstone, the same request id is refused with 410 and never calls again.
+    [Fact]
+    public async Task A_retired_ask_request_id_is_refused_with_410_and_never_calls_the_model_again()
+    {
+        using var lab = await Build(); var input = lab.Input();
+        await lab.Ask(input);
+        Assert.Equal(1, lab.Provider.Calls);
+        var transaction = lab.Host.Services.GetRequiredService<ICoreTransaction>();
+        await transaction.ExecuteAsync(async w =>
+        {
+            var recorded = (await w.ReadLabAskRequestAsync(LabNotebookService.OwnerScope, input.RequestId))!;
+            await w.SaveLabAskRequestAsync(recorded with { State = LabAskState.Retired, Origin = null, ModelRoute = null, Reason = null });
+            return true;
+        });
+        Assert.Equal((410, Jarvis.Orchestrator.Lab.LabRetention.RetiredRequest), await Refusal(() => lab.Ask(input)));
+        Assert.Equal(410, (await Refusal(() => lab.Ask(input with { Question = "A different question?" }))).Item1);   // whatever is sent
+        Assert.Equal(1, lab.Provider.Calls);
+        Assert.Equal(LabAskState.Retired, (await lab.Request(input.RequestId))!.State);
+    }
+
     [Fact]
     public async Task An_ask_sends_the_question_and_image_and_stores_one_proposed_note_and_a_replay_never_calls_again()
     {
