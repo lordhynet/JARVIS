@@ -32,7 +32,10 @@ public static class RoleResearch
     // Single line, bounded, and unable to close its quotes.
     private static string Clean(string? value, int maximum, string name)
     {
-        var text = string.Join(' ', (value ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).Replace('"', '\'');
+        // CRR-L1: control and format characters (other than whitespace, which collapses) are dropped, so nothing invisible reaches the brief.
+        var visible = new string((value ?? "").Where(c => char.IsWhiteSpace(c) || !(char.IsControl(c) ||
+            System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format)).ToArray());
+        var text = string.Join(' ', visible.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).Replace('"', '\'');
         Guard.Require(text.Length is > 0 && text.Length <= maximum, 400, $"Give a {name} of at most {maximum} characters.");
         return text;
     }
