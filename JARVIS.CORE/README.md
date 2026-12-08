@@ -113,6 +113,8 @@ Keep the existing private `appsettings.json`, including its API key and database
 
 Before a schema upgrade, stop all Core writers and verify the backup, then run `scripts/migrate-schema.ps1` with the intended build before starting Core. The script refuses a running API container in its Compose project; writers outside that project remain the operator's responsibility. Ordinary starts never migrate implicitly.
 
+To prove a backup and the separately kept protection keys can recover Core, run the [restore drill](docs/RESTORE_DRILL.md).
+
 The API and database ports bind to loopback. For other devices, use a trusted HTTPS reverse proxy/VPN and keep the API key private. The restore script always creates a separate database and fails if that name exists. Inspect restored data before switching the connection string. `docker compose down` preserves data; `docker compose down -v` deletes the volume.
 
 `/health` checks the process; `/health/ready` checks database connectivity. Startup refuses unknown or pending migrations; the designated migration-only command applies schema changes separately. Database commits precede SignalR notifications; there is no durable notification replay. The runtime document serializes updates and is suitable for a personal assistant, not a high-throughput multi-tenant service.
