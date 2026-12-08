@@ -111,7 +111,8 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
         var counts = PrivacyData.Counts(state, sessions, runs, policy, asOf) with
         {
             DeviceCommands = await commands.CountAsync(ct),
-            DeviceReceipts = await db.DeviceReceipts.CountAsync(x => commands.Any(command => command.Id == x.CommandId), ct)
+            DeviceReceipts = await db.DeviceReceipts.CountAsync(x => commands.Any(command => command.Id == x.CommandId), ct),
+            LabRequestsRetired = await PostgresLabRetention.CountAsync(db, policy, asOf, ct)
         };
         counts = RecordingRetention.Counts(await PostgresRecordingStore.Snapshot(db, ct), counts, asOf);
         var result = new RetentionPreview(asOf, PrivacyData.PolicyHash(policy), policy, counts);
@@ -257,8 +258,9 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
         var commands = PostgresDeviceCommandStore.Prunable(db, policy, request.AsOf);
         var receiptsPruned = await db.DeviceReceipts.CountAsync(x => commands.Any(command => command.Id == x.CommandId), ct);
         var commandsPruned = await commands.ExecuteDeleteAsync(ct);
+        var labRetired = await PostgresLabRetention.RetireAsync(db, policy, request.AsOf, ct);
         hot.Apply(row, state);
-        counts = counts with { DeviceGrants = grantsPruned, DeviceCommands = commandsPruned, DeviceReceipts = receiptsPruned };
+        counts = counts with { DeviceGrants = grantsPruned, DeviceCommands = commandsPruned, DeviceReceipts = receiptsPruned, LabRequestsRetired = labRetired };
         var job = new PrivacyJobRow { Id = request.RequestId, Kind = "retention", Fingerprint = fingerprint, CompletedAt = now, CountsJson = JsonSerializer.Serialize(counts) };
         db.PrivacyJobs.Add(job); await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); return job.Contract();
     }

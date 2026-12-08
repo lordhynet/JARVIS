@@ -55,7 +55,8 @@ public sealed record LabSourcePinRecord(string OwnerScope, byte[] Hash, byte[] S
 // Engineering Lab stored source versions and fetch requests (ADR 0047).
 public enum LabStoredMode { Full, Excerpt }
 public enum LabSourceVersionStatus { Stored, Quarantined, Purged }
-public enum LabIngestionState { Started, Stored, Unchanged, Quarantined, Refused, Discarded }
+// Retired (ADR 0075): a finished request kept only as a tombstone so its id can never run again.
+public enum LabIngestionState { Started, Stored, Unchanged, Quarantined, Refused, Discarded, Retired }
 
 // One fetched version of one page. ContentHash is always the hash of the full extracted text, whatever is stored. Rows are
 // append-only except for purging text when the source is excluded (Text null, TextBytes 0, Status Purged, TextPurgedAt set).
@@ -75,7 +76,7 @@ public sealed record LabIngestionRequestRecord(string OwnerScope, Guid RequestId
 
 // Engineering Lab derived lessons (ADR 0048). Preparing and Dispatched are in flight (Dispatched with no outcome is an interrupted
 // request whose cost stays held); the rest are outcomes.
-public enum LabDerivationState { Preparing, Dispatched, Stored, Rejected, Discarded, Refused, Failed }
+public enum LabDerivationState { Preparing, Dispatched, Stored, Rejected, Discarded, Refused, Failed, Retired }
 
 // One owner request for a lesson from one stored version (content-free). Its target is (SourceKey, VersionSequence). Paid records that
 // the provider was called, so a rejected answer was still paid for. RejectedCheck names the first failed check.
@@ -115,7 +116,7 @@ public static class LabDerivationLimits
 }
 
 // ADR 0050 §4: a select-and-ask request, content-free. Uncertain provider outcomes stay Dispatched until reconciled.
-public enum LabAskState { Preparing, Dispatched, Stored, Discarded, Refused, Failed }
+public enum LabAskState { Preparing, Dispatched, Stored, Discarded, Refused, Failed, Retired }
 
 public sealed record LabAskRequestRecord(string OwnerScope, Guid RequestId, Guid NotebookId, Guid Incarnation, long Revision, string SelectionHash,
     LabAskState State, long Epoch, DateTimeOffset StartedAt, string? Origin = null, Guid? ReservationId = null, string? ModelRoute = null, bool Paid = false,
