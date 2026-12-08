@@ -31,7 +31,7 @@ public sealed class CoachingTests
     [Fact]
     public void Catalog_has_communication_interview_programme_and_honest_planned_modules()
     {
-        Assert.Equal(9, CoachingCatalog.Exercises.Count(x => x.Area == CoachingArea.Communication));
+        Assert.Equal(10, CoachingCatalog.Exercises.Count(x => x.Area == CoachingArea.Communication));   // ADR 0076: the first rapid-communication turn joins presentation
         Assert.Equal(28, CoachingCatalog.Exercises.Count(x => x.Area == CoachingArea.Interview));   // ADR 0070: nine more interview scenarios
         Assert.Equal(12, CoachingCatalog.Weeks.Count); Assert.Equal(16, ProductModules.All.Count);
         // The Lab entry states the real number of worked explanations, so the module page can't drift from the catalogue.

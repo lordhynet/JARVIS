@@ -7,8 +7,9 @@ namespace Jarvis.Orchestrator.Coaching;
 public sealed record CoachingPersona(string Id, string Name, string Style);
 public sealed record CoachingScenarioTurn(string PersonaId, string Question, string Pressure);
 public sealed record CoachingRubric(string Dimension, string Description, IReadOnlyList<string> Markers);
+// ADR 0076: the area and per-turn target are scenario data (defaults keep every earlier scenario unchanged).
 public sealed record CoachingScenario(string Key, string Title, IReadOnlyList<CoachingPersona> Personas,
-    IReadOnlyList<CoachingScenarioTurn> Turns, IReadOnlyList<CoachingRubric> Rubric);
+    IReadOnlyList<CoachingScenarioTurn> Turns, IReadOnlyList<CoachingRubric> Rubric, CoachingArea Area = CoachingArea.Interview, int Seconds = 90);
 public sealed record ScenarioCoverage(string Dimension, int Score, int Maximum, string Basis);
 public sealed record ScenarioEvidence(Guid AttemptId, int Revision, Guid? VoiceTurnId, Guid? StoryId, int? StoryVersion);
 public sealed record CoachingScenarioDebrief(string ScenarioKey, string Title, string Status, int Answers,
@@ -23,6 +24,13 @@ public static class CoachingScenarios
         new("Trade-offs", "Explain an alternative, a constraint and a failure mode.", ["alternative", "constraint", "trade-off", "failure"]),
         new("Evidence", "Distinguish supplied evidence, a measurement and what is unknown.", ["evidence", "measured", "source", "unknown"])
     ];
+    // ADR 0076: whole-word markers that Score can actually find. The score is marker coverage, not a grade.
+    private static readonly CoachingRubric[] CommunicationRubric = [
+        new("Point", "Say the point or the ask plainly.", ["the point", "I need", "I'm working on", "my view"]),
+        new("Reason", "Give one reason or impact.", ["because", "so that", "impact", "means"]),
+        new("Example", "Use one concrete example or plain comparison.", ["for example", "for instance", "like", "such as"]),
+        new("Close", "End with a next step or ask.", ["next", "I'll", "can you", "let's", "by"])
+    ];
     public static IReadOnlyList<CoachingScenario> All { get; } = Array.AsReadOnly(new CoachingScenario[] {
         new("scenario-panel", "Panel interview", [new("chair", "Hiring manager", "Calm and concise"), new("engineer", "Senior engineer", "Sceptical about assumptions")], [
             new("chair", "Describe one real delivery, your contribution and its outcome. Use only facts you can defend.", "Opening"),
@@ -35,7 +43,7 @@ public static class CoachingScenarios
         new("scenario-presentation", "Presentation rehearsal", [new("audience", "Audience member", "Needs a clear recommendation"), new("stakeholder", "Stakeholder", "Challenges cost and impact")], [
             new("audience", "Present one recommendation: lead with the point, give one reason and name the decision you need.", "Opening"),
             new("stakeholder", "Remove the jargon. What changes for the listener, and which constraint matters most?", "Simplify under pressure"),
-            new("audience", "Which assumption is weakest, and what evidence or next step would resolve it?", "Question and close")], Rubric),
+            new("audience", "Which assumption is weakest, and what evidence or next step would resolve it?", "Question and close")], Rubric, CoachingArea.Communication),
         new("scenario-hostile-qa", "Hostile Q&A rehearsal", [new("skeptic", "Sceptical stakeholder", "Firm and respectful; challenges claims, never insults")], [
             new("skeptic", "I am not convinced by your recommendation. State the point and the evidence you can defend.", "Sceptical opening"),
             new("skeptic", "Your preferred approach might fail. Explain a rejected alternative and the recovery plan.", "Escalating challenge"),
@@ -76,16 +84,23 @@ public static class CoachingScenarios
         new("scenario-phone-screen", "Mock phone screen", [new("screener", "Technical screener", "Brisk, fifteen-minute call")], [
             new("screener", "In two minutes: your current role, your strongest skill, and one example that proves it.", "Opening"),
             new("screener", "Explain one technical concept from your work to someone outside your team.", "Clarity"),
-            new("screener", "Any questions for me? Ask the one that would most change your decision.", "Your question")], Rubric)
+            new("screener", "Any questions for me? Ask the one that would most change your decision.", "Your question")], Rubric),
+        // ADR 0076: requirement §4.5's five-question rapid communication drill, about 20 seconds per answer.
+        new("scenario-rapid-communication", "Rapid communication", [new("colleague", "Colleague", "Friendly and quick")], [
+            new("colleague", "In one sentence, what are you working on today?", "Point first"),
+            new("colleague", "Something has slipped. Tell me the impact and what you need, briefly.", "Impact and ask"),
+            new("colleague", "Explain what you do to someone outside tech in two sentences.", "Plain words"),
+            new("colleague", "Disagree politely with a plan you think is too risky.", "Polite disagreement"),
+            new("colleague", "Close the conversation with a clear next step.", "Clear close")], CommunicationRubric, CoachingArea.Communication, 20)
     }.Select(s => s with { Personas = Array.AsReadOnly(s.Personas.ToArray()), Turns = Array.AsReadOnly(s.Turns.ToArray()),
         Rubric = Array.AsReadOnly(s.Rubric.Select(r => r with { Markers = Array.AsReadOnly(r.Markers.ToArray()) }).ToArray()) }).ToArray());
     public static CoachingScenario Get(string key) => All.FirstOrDefault(s => s.Key == key) ?? throw new DomainException(404, "Coaching scenario is not installed.");
     public static bool Contains(string key) => All.Any(s => s.Key == key);
     public static string ExerciseId(string key, int index) => index == 0 ? key : key + "-turn-" + (index + 1);
     public static IReadOnlyList<CoachingExercise> Exercises { get; } = All.SelectMany(s => s.Turns.Select((turn, i) => new CoachingExercise(
-        ExerciseId(s.Key, i), 1, s.Key == "scenario-presentation" ? CoachingArea.Communication : CoachingArea.Interview,
+        ExerciseId(s.Key, i), 1, s.Area,
         s.Title + " · " + (i + 1), s.Personas.Single(p => p.Id == turn.PersonaId).Name + ": " + turn.Question,
-        ["Point", "Reason", "Personal contribution", "Evidence or uncertainty", "Stop"], [turn.Pressure], 90))).ToArray();
+        ["Point", "Reason", "Personal contribution", "Evidence or uncertainty", "Stop"], [turn.Pressure], s.Seconds))).ToArray();
     public static IReadOnlyList<ScenarioCoverage> Score(CoachingScenario scenario, IEnumerable<string> answers)
     {
         var text = string.Join("\n", answers);

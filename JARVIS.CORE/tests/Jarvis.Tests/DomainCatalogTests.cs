@@ -46,8 +46,8 @@ public sealed class DomainCatalogTests
             return (language, state.Versions[language.LatestVersionId], state.UserStates[DomainPolicy.OwnerSubject + ":" + language.Id]);
         });
         IDomainRegistry restarted = new DomainRegistryService(services.GetRequiredService<IDomainRegistryStore>(), services.GetRequiredService<ICapabilityCatalog>(), services.GetRequiredService<TimeProvider>());
-        var all = await restarted.ListAsync(default); Assert.Equal(27, all.Count);   // ADR 0070: nine more installed scenario seeds
-        Assert.Equal(13, all.Count(d => d.Definition.Key.StartsWith("scenario-", StringComparison.Ordinal)));
+        var all = await restarted.ListAsync(default); Assert.Equal(28, all.Count);   // ADR 0070: nine more installed scenario seeds; ADR 0076: the rapid communication drill
+        Assert.Equal(14, all.Count(d => d.Definition.Key.StartsWith("scenario-", StringComparison.Ordinal)));
         Assert.Equal(original.language, all.Single(d => d.Definition.Key == "languages").Definition);
         Assert.Equal(JsonSerializer.Serialize(original.Item2, DomainPolicy.Json), JsonSerializer.Serialize(all.Single(d => d.Definition.Key == "languages").Version, DomainPolicy.Json));
         Assert.Equal(original.Item3, await runtime.ReadAsync(s => s.DomainRegistry.UserStates[DomainPolicy.OwnerSubject + ":" + original.language.Id]));
