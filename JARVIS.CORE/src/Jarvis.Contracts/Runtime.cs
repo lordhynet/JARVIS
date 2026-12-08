@@ -27,3 +27,5 @@ public sealed record TransitLine(string Id, string Name, IReadOnlyList<string> S
 public sealed record IntegrationStatus(string Name, bool Configured, string Detail);
 public sealed record BriefingSection(string Name, bool Available, object? Data, string? Error);
 public sealed record DailyBriefing(DateTimeOffset GeneratedAt, IReadOnlyList<BriefingSection> Sections);
+/// <summary>ADR 0077 slice 1: one due or overdue job follow-up in the owner's briefing.</summary>
+public sealed record BriefingFollowUp(Guid ApplicationId, string Company, string Role, DateOnly Due, int DaysOverdue);

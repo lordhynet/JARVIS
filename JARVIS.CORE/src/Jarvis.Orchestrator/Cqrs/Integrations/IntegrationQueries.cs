@@ -29,7 +29,7 @@ public sealed class DailyBriefingQueryHandler(
     IQueryHandler<GetTransit, IReadOnlyList<TransitLine>> transit,
     IQueryHandler<GetCalendar, IReadOnlyList<CalendarEntry>> calendars,
     IQueryHandler<ListLearningItems, IReadOnlyList<LearningItem>> learning,
-    TimeProvider clock) : IQueryHandler<GetDailyBriefing, DailyBriefing>
+    TimeProvider clock, Jarvis.Orchestrator.Career.JobApplicationService? applications = null) : IQueryHandler<GetDailyBriefing, DailyBriefing>
 {
     public async Task<DailyBriefing> HandleAsync(GetDailyBriefing query, CancellationToken ct = default)
     {
@@ -45,7 +45,11 @@ public sealed class DailyBriefingQueryHandler(
             Section("TfL", async () => await transit.HandleAsync(new GetTransit(null), ct)),
             Section("Google Calendar", async () => await calendars.HandleAsync(new GetCalendar("google", now, now.AddDays(1)), ct)),
             Section("Microsoft Calendar", async () => await calendars.HandleAsync(new GetCalendar("microsoft", now, now.AddDays(1)), ct)),
-            Section("Learning due", async () => await learning.HandleAsync(new ListLearningItems(true), ct)));
+            Section("Learning due", async () => await learning.HandleAsync(new ListLearningItems(true), ct)),
+            // ADR 0077 slice 1: due and overdue job follow-ups, in this owner-only view. Notices stay generic (ADR 0057).
+            Section("Job follow-ups", async () => applications is null ? Array.Empty<BriefingFollowUp>() :
+                (await applications.OwnerFollowUpsAsync(ct)).Select(f => new BriefingFollowUp(f.Application.Id, f.Application.Company, f.Application.Role,
+                    f.Application.NextFollowUp!.Value, f.DaysOverdue)).ToArray()));
         return new(now, sections);
     }
 }
