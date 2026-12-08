@@ -43,15 +43,17 @@ var migrateOnly = args.Contains("--migrate-only", StringComparer.Ordinal);
 if (migrateOnly) args = args.Where(x => x != "--migrate-only").ToArray();
 // ADR 0073: owner-run D1 modes. --write-protected-marker uses the live settings; --verify-protected-records <keys.json> is read-only
 // against a restored jarvis_restore_* copy, with the retained keys file's ProtectedRecords section. Both print content-free JSON.
+// The restored database is named on the command line (--verify-protected-records <keys.json> <database>), so no settings copy is needed.
 var writeMarker = args.Contains("--write-protected-marker", StringComparer.Ordinal);
 if (writeMarker) args = args.Where(x => x != "--write-protected-marker").ToArray();
-string? verifyKeys = null;
+string? verifyKeys = null, verifyDatabase = null;
 var verifyAt = Array.IndexOf(args, "--verify-protected-records");
 if (verifyAt >= 0)
 {
-    Guard.Require(verifyAt + 1 < args.Length, 400, "Name the retained keys file after --verify-protected-records.");
-    verifyKeys = Path.GetFullPath(args[verifyAt + 1]);
-    args = args.Where((_, i) => i != verifyAt && i != verifyAt + 1).ToArray();
+    Guard.Require(verifyAt + 2 < args.Length && ProtectedMarkers.IsRestoreDatabase(args[verifyAt + 2]), 400,
+        "Use --verify-protected-records <retained keys file> <jarvis_restore_* database>.");
+    verifyKeys = Path.GetFullPath(args[verifyAt + 1]); verifyDatabase = args[verifyAt + 2];
+    args = args.Where((_, i) => i < verifyAt || i > verifyAt + 2).ToArray();
 }
 Guard.Require(!(migrateOnly && (writeMarker || verifyKeys is not null)) && !(writeMarker && verifyKeys is not null), 400, "Use one command-line mode at a time.");
 var builder = WebApplication.CreateBuilder(args);
@@ -116,6 +118,8 @@ if (storageProvider.Equals("Postgres", StringComparison.OrdinalIgnoreCase))
     }.ConnectionString;
     if (string.IsNullOrWhiteSpace(connection))
         throw new InvalidOperationException("Postgres storage requires ConnectionStrings:Jarvis.");
+    // ADR 0073: verification connects only to the named restored copy, never to the configured live database.
+    if (verifyDatabase is not null) connection = new Npgsql.NpgsqlConnectionStringBuilder(connection) { Database = verifyDatabase }.ConnectionString;
     builder.Services.AddDbContextFactory<SessionDbContext>(o => o.UseNpgsql(connection));
     builder.Services.AddSingleton<ISessionStore, PostgresSessionStore>();
     builder.Services.AddSingleton<IDeviceGrantStore, PostgresDeviceGrantStore>();
