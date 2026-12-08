@@ -40,7 +40,8 @@ if ($ConfigurationPath) { $restoreArgs.ConfigurationPath = $ConfigurationPath }
 
 $previousEnvironment = Set-JarvisComposeEnvironment $configuration
 Push-Location (Split-Path $PSScriptRoot -Parent)
-$created = $false; $verification = $null; $liveCounts = $null; $copyCounts = $null; $failure = $null
+# PowerShell names are case-insensitive: measured values never reuse a parameter's name (RD-M1).
+$attempted = $false; $verification = $null; $verifyExit = $null; $liveCounts = $null; $copyCounts = $null; $failure = $null
 try {
     $compose = @('compose'); foreach ($file in $ComposeFiles) { $compose += @('-f', $file) }
     if ($configuration.Server.Tls.Enabled -and ($ComposeFiles -notcontains 'compose.mobile.yaml')) { $compose += @('-f', 'compose.mobile.yaml') }
@@ -53,8 +54,12 @@ try {
         return (($json -join '') | ConvertFrom-Json)
     }
 
+    # Refuse a name that already exists, so the cleanup below can only ever drop a database this run created (RD-L1).
+    $exists = & docker @compose exec -T postgres psql -U $user -d postgres -tA -v ON_ERROR_STOP=1 -c "SELECT 1 FROM pg_database WHERE datname = '$database'"
+    if ($LASTEXITCODE -ne 0) { throw 'Could not check for an existing drill database.' }
+    if (($exists -join '').Trim() -eq '1') { throw "$database already exists; run the drill again in a second." }
+    $attempted = $true
     & (Join-Path $PSScriptRoot 'restore-database.ps1') @restoreArgs
-    $created = $true
     $copyCounts = Get-DrillCounts $database
     $liveCounts = Get-DrillCounts $configuration.Database.Name
 
@@ -67,20 +72,21 @@ try {
     $verification = $line | ConvertFrom-Json
 } catch { $failure = $_.Exception.Message }
 finally {
-    if ($created -and !$Keep) {
-        & docker @compose exec -T postgres dropdb -U $configuration.Database.Username $database
+    # Also after a partial restore: the name was checked unused before the attempt and matches the drill pattern.
+    if ($attempted -and !$Keep -and $database -match '^jarvis_restore_[a-z0-9_]{1,40}$') {
+        & docker @compose exec -T postgres dropdb --if-exists -U $configuration.Database.Username $database
         if ($LASTEXITCODE -ne 0) { Write-Warning "Could not drop $database; drop it by hand." }
     }
     Restore-JarvisComposeEnvironment $previousEnvironment; Pop-Location
 }
 
-$rtoHours = [math]::Round(((Get-Date) - $started).TotalHours, 3)
+$elapsedRtoHours = [math]::Round(((Get-Date) - $started).TotalHours, 3)
 $rpoPassed = $backupAgeHours -le $RpoHours
-$rtoPassed = $rtoHours -le $RtoHours
-$passed = !$failure -and $verification -and $verification.Passed -and $rpoPassed -and $rtoPassed
+$rtoPassed = $elapsedRtoHours -le $RtoHours
+$passed = !$failure -and $verifyExit -eq 0 -and $verification -and $verification.Passed -and $rpoPassed -and $rtoPassed
 $report = [ordered]@{
     drill = $database; at = (Get-Date).ToUniversalTime().ToString('o'); backup = $backup.Name; backupAgeHours = $backupAgeHours
-    rpoHours = $RpoHours; rpoPassed = $rpoPassed; rtoHours = $rtoHours; rtoTargetHours = $RtoHours; rtoPassed = $rtoPassed
+    rpoTargetHours = $RpoHours; rpoPassed = $rpoPassed; rtoElapsedHours = $elapsedRtoHours; rtoTargetHours = $RtoHours; rtoPassed = $rtoPassed
     copyCounts = $copyCounts; liveCounts = $liveCounts; protected = $verification; kept = [bool]$Keep; failure = $failure; passed = [bool]$passed
 }
 New-Item -ItemType Directory -Path $ReportDirectory -Force | Out-Null
