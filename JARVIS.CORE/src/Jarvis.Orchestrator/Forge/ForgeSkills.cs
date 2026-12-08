@@ -22,7 +22,7 @@ public static class ForgeSkills
     private static ForgeSkillQuestion Q(int number) => new(Guid.Parse($"735a3100-44bf-4f9b-8db5-{number:000000000000}"), 1);
     private static ForgeSkill Tech(string key, string title, string[] prerequisites, params int[] questions) =>
         Tech(1, key, title, prerequisites, questions);
-    // Content breadth 4 added questions 66-81, so the skills that gained questions are version 2.
+    // Content breadth 4 (66-81) and 5 (82-97) added questions; each skill's version counts the changes to its question list.
     private static ForgeSkill Tech(int version, string key, string title, string[] prerequisites, params int[] questions) =>
         new("tech." + key, "forge.tech", version, title, Array.AsReadOnly(prerequisites.Select(p => "tech." + p).ToArray()), RubricVersion,
             TrainingAttempts, Array.AsReadOnly(questions.Select(Q).ToArray()));
@@ -30,20 +30,20 @@ public static class ForgeSkills
     public static IReadOnlyList<ForgeSkill> All { get; } = Array.AsReadOnly(new[]
     {
         Tech("async", ".NET async and cancellation", [], 1, 17, 50),
-        Tech(2, "dotnet-runtime", ".NET runtime and resources", [], 2, 18, 33, 34, 49, 66, 67),
-        Tech(2, "data-structures", "Data structures", [], 15, 16, 63, 64, 81),
-        Tech(2, "algorithms", "Algorithm patterns", ["data-structures"], 31, 32, 47, 48, 80),
+        Tech(3, "dotnet-runtime", ".NET runtime and resources", [], 2, 18, 33, 34, 49, 66, 67, 82, 83),
+        Tech(3, "data-structures", "Data structures", [], 15, 16, 63, 64, 81, 97),
+        Tech(3, "algorithms", "Algorithm patterns", ["data-structures"], 31, 32, 47, 48, 80, 96),
         Tech(2, "sql-performance", "SQL performance", [], 6, 21, 37, 71),
-        Tech(2, "transactions", "Transactions and isolation", ["sql-performance"], 5, 38, 70),
-        Tech("data-operations", "Operating data safely", ["transactions"], 22, 53, 54),
-        Tech(2, "api-security", "API security", [], 7, 23, 24, 39, 40, 55, 56, 72, 73),
+        Tech(3, "transactions", "Transactions and isolation", ["sql-performance"], 5, 38, 70, 86),
+        Tech(2, "data-operations", "Operating data safely", ["transactions"], 22, 53, 54, 87),
+        Tech(3, "api-security", "API security", [], 7, 23, 24, 39, 40, 55, 56, 72, 73, 88, 89),
         Tech(2, "messaging", "Messaging and retries", [], 3, 19, 51, 68, 69),
         Tech("idempotency", "Idempotency", ["messaging"], 8),
-        Tech("consistency", "Consistency across services", ["idempotency", "transactions"], 4, 20, 35, 36, 52),
-        Tech(2, "payments", "Payments", ["idempotency"], 11, 12, 27, 28, 43, 44, 59, 60, 76, 77),
-        Tech(2, "operations", "Production operations", [], 9, 10, 25, 26, 41, 42, 57, 58, 74, 75),
+        Tech(2, "consistency", "Consistency across services", ["idempotency", "transactions"], 4, 20, 35, 36, 52, 95),
+        Tech(3, "payments", "Payments", ["idempotency"], 11, 12, 27, 28, 43, 44, 59, 60, 76, 77, 92, 93),
+        Tech(3, "operations", "Production operations", [], 9, 10, 25, 26, 41, 42, 57, 58, 74, 75, 84, 90, 91),
         Tech(2, "system-design-basics", "System design basics", [], 13, 46, 65, 79),
-        Tech(2, "system-design-components", "System design components", ["system-design-basics", "messaging"], 29, 30, 45, 78),
+        Tech(3, "system-design-components", "System design components", ["system-design-basics", "messaging"], 29, 30, 45, 78, 85, 94),
         Tech("system-design-scale", "System design at scale", ["system-design-components", "consistency"], 14, 61, 62),
     });
 
