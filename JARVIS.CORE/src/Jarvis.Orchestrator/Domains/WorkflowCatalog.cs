@@ -30,6 +30,8 @@ public sealed class WorkflowCatalog : IWorkflowCatalog
         new("personal-plan", [AgentRole.PersonalPlanner, AgentRole.Review], true),
         // ADR 0077 slice 4: runs without cloud consent too (a deterministic result); no personal context; never device actions.
         new(Jarvis.Orchestrator.Workflows.AgentCoaches.FinanceWorkflow, [AgentRole.FinanceCoach, AgentRole.Review], false),
+        // ADR 0077 slice 6: the same shape for the health coach.
+        new(Jarvis.Orchestrator.Workflows.AgentCoaches.HealthWorkflow, [AgentRole.HealthCoach, AgentRole.Review], false),
         new("practice-reminder", [AgentRole.TechnicalTrainer], false, true, true)
     }.Select(Freeze).ToArray());
     private readonly ConcurrentDictionary<string, WorkflowDescriptor> entries = new(StringComparer.Ordinal);
