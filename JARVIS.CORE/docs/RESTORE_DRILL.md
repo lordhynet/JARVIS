@@ -18,10 +18,15 @@ is dropped at the end unless you pass `-Keep`.
    ```
 
    This file holds secrets: never commit it, and keep it as carefully as the database backup.
-2. **Write the marker once.** With Core stopped or running, from the live checkout:
+2. **Write the marker once.** With Core stopped or running, from the live checkout. Compose needs the `JARVIS_*` environment from the
+   private settings, so set it first and restore it afterwards, as `migrate-schema.ps1` does:
 
    ```powershell
-   docker compose -f compose.yaml -f compose.app.yaml run --rm --no-deps api --write-protected-marker
+   . .scriptsackend-configuration.ps1
+   $previous = Set-JarvisComposeEnvironment (Get-JarvisConfiguration)
+   try {
+       docker compose -f compose.yaml -f compose.app.yaml run --rm --no-deps api --write-protected-marker
+   } finally { Restore-JarvisComposeEnvironment $previous }
    ```
 
    Add the live image file (`-f <image>.yaml`) and `-f compose.mobile.yaml` if TLS is enabled, as for `migrate-schema.ps1`. It prints
@@ -62,5 +67,13 @@ Common failures:
 
 ## Afterwards
 
-Keep the report with your records. Drop a kept copy with
-`docker compose exec -T postgres dropdb -U <user> jarvis_restore_drill_<time>`.
+Keep the report with your records. Drop a kept copy with the Compose environment set the same way:
+
+```powershell
+. .scriptsackend-configuration.ps1
+$configuration = Get-JarvisConfiguration
+$previous = Set-JarvisComposeEnvironment $configuration
+try {
+    docker compose -f compose.yaml exec -T postgres dropdb --if-exists -U $configuration.Database.Username jarvis_restore_drill_<time>
+} finally { Restore-JarvisComposeEnvironment $previous }
+```
