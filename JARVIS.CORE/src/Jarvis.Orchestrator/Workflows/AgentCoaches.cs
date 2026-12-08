@@ -22,8 +22,15 @@ public static partial class AgentCoaches
     [GeneratedRegex(@"\b(?:\d+\s*mg|mg|milligrams?|dose|doses|dosage|dosing|overdose|medication|medicines?|tablets?|pills?|painkillers?|" +
         @"ibuprofen|paracetamol|aspirin|codeine|antibiotics?|antidepressants?|prescription|prescribed|diagnos\w*|symptoms?|chest pain|" +
         @"bleeding|lump|rash|fever|infection|faint(?:ed|ing)?|can't breathe|cannot breathe|suicid\w*|self[- ]harm)\b",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 200)]
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 2000)]
     private static partial Regex ClinicalCues();
+
+    // A timeout (a slow or busy machine, or a pathological input) counts as clinical: the check refuses safely rather than throwing.
+    public static bool LooksClinical(string? input)
+    {
+        try { return ClinicalCues().IsMatch(input ?? ""); }
+        catch (RegexMatchTimeoutException) { return true; }
+    }
     public const string ClinicalRefusalText = "JARVIS can't help with medication, doses, symptoms or diagnosis. Please ask a GP or pharmacist, " +
         "use NHS 111 if it's urgent, and call 999 in an emergency.";
 
@@ -32,7 +39,7 @@ public static partial class AgentCoaches
     /// consent. Null for other workflows and for ordinary wellbeing requests.
     /// </summary>
     public static object? ClinicalRefusal(string workflow, string? input, string role) =>
-        IsHealth(workflow) && ClinicalCues().IsMatch(input ?? "")
+        IsHealth(workflow) && LooksClinical(input)
             ? new { schemaVersion = 1, source = "clinical-refusal", role, summary = HealthSafetyLine + " " + ClinicalRefusalText,
                 drills = Array.Empty<string>(), storyIds = Array.Empty<Guid>() }
             : null;

@@ -59,4 +59,14 @@ public sealed class HealthCoachTests
         Assert.Contains(AgentCoaches.HealthSafetyLine, output);
         Assert.Contains("habit", output); Assert.DoesNotContain("clinical-refusal", output);
     }
+
+    // The clinical check never throws: it answers within its time limit, and a timeout would count as clinical (a safe refusal).
+    [Fact]
+    public void The_clinical_check_answers_for_long_and_ordinary_input()
+    {
+        Assert.False(AgentCoaches.LooksClinical(string.Concat(Enumerable.Repeat("walk a little further each day ", 66))));   // about the brief's 2,000-character cap
+        Assert.False(AgentCoaches.LooksClinical(null));
+        Assert.True(AgentCoaches.LooksClinical("What DOSE should I take?"));
+        Assert.True(AgentCoaches.LooksClinical("I keep fainting after runs"));
+    }
 }
