@@ -22,7 +22,7 @@ is dropped at the end unless you pass `-Keep`.
    private settings, so set it first and restore it afterwards, as `migrate-schema.ps1` does:
 
    ```powershell
-   . .scriptsackend-configuration.ps1
+   . .\scripts\backend-configuration.ps1
    $previous = Set-JarvisComposeEnvironment (Get-JarvisConfiguration)
    try {
        docker compose -f compose.yaml -f compose.app.yaml run --rm --no-deps api --write-protected-marker
@@ -70,7 +70,7 @@ Common failures:
 Keep the report with your records. Drop a kept copy with the Compose environment set the same way:
 
 ```powershell
-. .scriptsackend-configuration.ps1
+. .\scripts\backend-configuration.ps1
 $configuration = Get-JarvisConfiguration
 $previous = Set-JarvisComposeEnvironment $configuration
 try {
