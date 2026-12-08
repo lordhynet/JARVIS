@@ -36,8 +36,12 @@ public sealed class AgentExecutor(AgentToolGateway tools, IRuntimeStore reader, 
             var run = s.AgentRuns[task.RunId];
             var policy = run.WorkflowPolicy ?? WorkflowCatalog.Snapshot(workflowCatalog.Get(run.Workflow));
             var personal = policy.UsesPersonalContext && (domain is null || (domain.ApprovedRiskClass ?? DomainPolicy.Risk(domain.Version.Manifest)) == DomainRiskClass.General);
-            var selected = ContextSelector.Select(s.Stories.Values.Where(_ => personal), s.Learning.Values.Where(_ => personal), task.Input, clock.GetUtcNow());
+            // CM-M1: career-material drafts get no learning cards (a needs-work claim's card would leak its text); stories and defended claims only.
+            var material = run.Workflow == Jarvis.Orchestrator.Career.CareerMaterial.Workflow;
+            var selected = ContextSelector.Select(s.Stories.Values.Where(_ => personal), s.Learning.Values.Where(_ => personal && !material), task.Input, clock.GetUtcNow());
             var stories = selected.Stories;
+            // ADR 0077 slice 3: defended CV claims only, each a cv-claim source ref, for career-material runs with personal context.
+            var claims = personal && material ? Jarvis.Orchestrator.Career.CareerMaterial.DefendedClaims(s) : [];
             var due = selected.Due.Select(x => new { x.Id, x.Domain, x.Prompt, Version = AgentRuntime.LearningVersion(s.Learning[x.Id]) }).ToList();
             var drafts = task.Role == AgentRole.Review ? run.TaskIds.Where(id => id != task.Id).Select(id => s.AgentTasks[id]).Select(x => new { x.Role, x.Output }).ToList() : null;
             // Private sources need this run's explicit cloud consent and a General domain. Research remains public-only.
@@ -52,8 +56,9 @@ public sealed class AgentExecutor(AgentToolGateway tools, IRuntimeStore reader, 
                 .Concat(due.Select(x => new AgentSourceRef("learning", x.Id, x.Version)))
                 .Concat(memories.Select(m => new AgentSourceRef("memory", m.Id, ContextMemoryService.Version(m))))
                 .Concat(imports.Select(d => new AgentSourceRef("import", d.Id, d.ContentHash)))
+                .Concat(claims.Select(c => Jarvis.Orchestrator.Career.CareerMaterial.Ref(s, c)))
                 .Concat(task.Role == AgentRole.Review ? run.TaskIds.Where(id => id != task.Id).SelectMany(id => s.AgentTasks[id].SourceRefs ?? []) : []).Distinct().ToList();
-            return new { Run = run, Policy = policy, Stories = stories, Due = due, Drafts = drafts, Refs = refs, Memories = memories, Imports = imports };
+            return new { Run = run, Policy = policy, Stories = stories, Due = due, Drafts = drafts, Refs = refs, Memories = memories, Imports = imports, Claims = claims };
         }, ct);
         using var domainScope = input.Policy.DomainKey is { } domainKey ? DomainExecutionContext.Enter(domainKey) : null;
         if (input.Policy.DomainKey is { } key)

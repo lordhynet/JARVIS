@@ -225,6 +225,7 @@ public sealed partial class AgentRuntime(IRuntimeStore store, TimeProvider clock
             PrivacyData.Hash(System.Text.Json.JsonSerializer.Serialize(turn)) == source.Version,
         "memory" => s.ContextMemories.TryGetValue(source.Id, out var memory) && Jarvis.Orchestrator.Intelligence.ContextMemoryService.Version(memory) == source.Version &&
             memory.ExpiresAt > (at ?? DateTimeOffset.UtcNow) && Jarvis.Orchestrator.Intelligence.ContextMemoryService.Current(s, memory),
+        Jarvis.Orchestrator.Career.CareerMaterial.RefKind => Jarvis.Orchestrator.Career.CareerMaterial.Current(s, source),   // ADR 0077 slice 3
         _ => false
     };
     public static void InvalidateSource(RuntimeState s, string kind, Guid id)

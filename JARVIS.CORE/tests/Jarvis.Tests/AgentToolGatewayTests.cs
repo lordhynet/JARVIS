@@ -174,6 +174,7 @@ public sealed class AgentToolGatewayTests
     [Theory]
     [InlineData("career-plan", "Agent", false)]
     [InlineData("research-review", "Research", true)]
+    [InlineData("career-material", "Agent", false)] // ADR 0077 slice 3
     [InlineData("finance-coach", "Agent", false)]   // ADR 0077 slice 4
     [InlineData("health-coach", "Agent", false)]    // ADR 0077 slice 6
     public async Task Real_agent_executor_enters_gateway_reserves_once_and_reuses_existing_cache(string workflow, string profile, bool research)

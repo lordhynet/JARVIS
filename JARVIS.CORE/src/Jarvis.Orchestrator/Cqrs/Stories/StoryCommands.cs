@@ -55,6 +55,7 @@ public sealed class StoryCommandHandlers(IRuntimeStore store, TimeProvider clock
             Jarvis.Orchestrator.Coaching.CvClaims.Retire(s, command.Id, clock.GetUtcNow());
             foreach (var claim in s.SourceClaims.Values.Where(x => x.StoryId == command.Id).ToList()) s.SourceClaims.Remove(claim.Id);
             Jarvis.Orchestrator.Workflows.AgentRuntime.InvalidateSource(s, "story", command.Id);
+            Jarvis.Orchestrator.Career.CareerMaterial.PurgeForStory(s, command.Id, clock.GetUtcNow());   // ADR 0077 R3: whole drafts, every task
             return new CommandCompleted();
         }, clock, ct);
 

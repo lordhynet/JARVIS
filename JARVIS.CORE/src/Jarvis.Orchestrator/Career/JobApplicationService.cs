@@ -88,6 +88,7 @@ public sealed class JobApplicationService(ICoreTransaction transaction, TimeProv
         var at = clock.GetUtcNow();                                                                              // JAPP-L1: one instant
         await w.SaveJobApplicationAsync(current with { DeletedAt = at, UpdatedAt = at, Revision = current.Revision + 1 });
         RetireNotice(w.Runtime, current, at);
+        CareerMaterial.Retire(w.Runtime, current.Id, at);   // ADR 0077 R3: its drafts are purged with it
         return true;
     }, ct);
 
