@@ -29,6 +29,8 @@ public sealed class WorkflowCatalog : IWorkflowCatalog
         new("career-plan", [AgentRole.CareerPlanner, AgentRole.Review], true),
         new("personal-plan", [AgentRole.PersonalPlanner, AgentRole.Review], true),
         // ADR 0077 slice 4: runs without cloud consent too (a deterministic result); no personal context; never device actions.
+        // ADR 0077 slice 3: read-only drafts from defended claims and the Story Bank; not in AgentActions, so never device actions.
+        new(Jarvis.Orchestrator.Career.CareerMaterial.Workflow, [AgentRole.CareerPlanner, AgentRole.Review], true, true),
         new(Jarvis.Orchestrator.Workflows.AgentCoaches.FinanceWorkflow, [AgentRole.FinanceCoach, AgentRole.Review], false),
         // ADR 0077 slice 6: the same shape for the health coach.
         new(Jarvis.Orchestrator.Workflows.AgentCoaches.HealthWorkflow, [AgentRole.HealthCoach, AgentRole.Review], false),

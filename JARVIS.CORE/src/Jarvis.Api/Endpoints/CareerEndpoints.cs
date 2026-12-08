@@ -22,6 +22,16 @@ public static class CareerEndpoints
             return Results.NoContent();
         });
         group.MapGet("/follow-ups", (string? timeZone, JobApplicationService service, CancellationToken ct) => service.FollowUpsAsync(timeZone ?? "Europe/London", ct));
+        // ADR 0077 slice 3: application material drafts (read-only; never fetches the link; nothing is submitted).
+        group.MapPost("/applications/{id:guid}/material", async (Guid id, CareerMaterialRequest request, JobApplicationService service,
+            Jarvis.Orchestrator.Cqrs.ICommandHandler<Jarvis.Orchestrator.Cqrs.Agents.StartAgentRun, AgentRunView> runs, CancellationToken ct) =>
+            await runs.HandleAsync(new(CareerMaterial.Start(await service.GetAsync(id, ct), request)), ct));
+        group.MapGet("/applications/{id:guid}/material", async (Guid id, JobApplicationService service, Jarvis.Orchestrator.Runtime.IRuntimeReader reader, CancellationToken ct) =>
+        {
+            var application = await service.GetAsync(id, ct);   // 404 when deleted
+            var view = await reader.ReadAsync(s => CareerMaterial.Latest(s, application), ct);
+            return view is null ? Results.NotFound(new { error = "There's no draft for that application." }) : Results.Ok(view);
+        });
         // ADR 0077 slice 2: role research through the existing research-review workflow (public sources, no device actions).
         group.MapPost("/role-research", (RoleResearchRequest request, Jarvis.Orchestrator.Cqrs.ICommandHandler<Jarvis.Orchestrator.Cqrs.Agents.StartAgentRun, AgentRunView> runs,
             CancellationToken ct) => runs.HandleAsync(new(RoleResearch.Start(request)), ct));
