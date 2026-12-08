@@ -46,7 +46,7 @@ public sealed class QuestionBankTests
     [Fact]
     public void Adding_questions_never_moves_or_renames_an_earlier_one()
     {
-        Assert.True(QuestionBank.All.Count >= 97);
+        Assert.True(QuestionBank.All.Count >= 100);
         for (var number = 1; number <= QuestionBank.All.Count; number++) Assert.Equal(Id(number), QuestionBank.All[number - 1].Id);
         Assert.Equal(("Async without extra threads", LearningDomain.CSharpDotNet), (QuestionBank.All[0].Title, QuestionBank.All[0].Domain));
         Assert.Equal(("Binary search invariant", LearningDomain.LeetCode), (QuestionBank.All[15].Title, QuestionBank.All[15].Domain));
@@ -62,5 +62,6 @@ public sealed class QuestionBankTests
             (QuestionBank.All[48].Title, QuestionBank.All[63].Title, QuestionBank.All[64].Title));
         Assert.Equal(("Tracking you didn't need", "The next warmer day"), (QuestionBank.All[65].Title, QuestionBank.All[80].Title));
         Assert.Equal(("Catching everything", "Merging many sorted lists"), (QuestionBank.All[81].Title, QuestionBank.All[96].Title));
+        Assert.Equal(("Repaid from a share of sales", "Refunds after repayment"), (QuestionBank.All[97].Title, QuestionBank.All[99].Title));
     }
 }
