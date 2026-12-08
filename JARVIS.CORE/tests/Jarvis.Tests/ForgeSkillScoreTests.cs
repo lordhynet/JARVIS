@@ -130,7 +130,7 @@ public sealed class ForgeSkillScoreTests
         var reader = new PortReader(state, [card]);
         var map = await new ForgeSkillService(new ForgeTodayReviewTests.AvailabilityFixture(true), reader).BuildAsync(Now);
         Assert.Equal(1, map!.Skills.Single(x => x.Key == "tech.async").Retention);
-        Assert.Equal(65, reader.RequestedIds);
+        Assert.Equal(QuestionBank.All.Count, reader.RequestedIds);
         Assert.False(state.AreLearningPropertiesLoaded);
     }
 

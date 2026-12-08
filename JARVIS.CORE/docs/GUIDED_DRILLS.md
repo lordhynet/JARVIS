@@ -4,9 +4,9 @@ Nine modes now create saved drill plans rather than only assigning a label to an
 
 | Mode | Workflow | Current authored coverage |
 |---|---|---|
-| Rapid drill | One answer with a 20–40 second target | All authored questions (64) |
-| Deep dive | Core question plus two follow-ups | All authored questions (64) |
-| Explain simply | Junior audience, example/analogy and its limits | All authored questions (64) |
+| Rapid drill | One answer with a 20–40 second target | All authored questions (81) |
+| Deep dive | Core question plus two follow-ups | All authored questions (81) |
+| Explain simply | Junior audience, example/analogy and its limits | All authored questions (81) |
 | Architecture challenge | Requirements → design/trade-offs → failure/recovery | Notification service and cross-device ownership |
 | Failure injection | Normal path → explicit injected failure | Consumer acknowledgement, outbox relay, command retry, payment ambiguity and device ownership |
 | Production incident | Triage → bounded mitigation → verify/learn | Mixed-version schema rollout and release-related latency |
