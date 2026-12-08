@@ -31,12 +31,12 @@ public sealed class QuestionBankTests
     }
 
     [Fact]
-    public void Every_practice_topic_has_at_least_ten_questions()
+    public void Every_practice_topic_has_at_least_twelve_questions()
     {
         var perTopic = QuestionBank.All.GroupBy(q => q.Domain).ToDictionary(g => g.Key, g => g.Count());
         Assert.Equal(new[] { LearningDomain.ApiSecurity, LearningDomain.CSharpDotNet, LearningDomain.Databases, LearningDomain.DistributedSystems,
             LearningDomain.LeetCode, LearningDomain.PaymentsFintech, LearningDomain.ProductionDevOps, LearningDomain.SystemDesign }.Order(), perTopic.Keys.Order());
-        Assert.All(perTopic, topic => Assert.True(topic.Value >= 10, $"{topic.Key} has {topic.Value}"));
+        Assert.All(perTopic, topic => Assert.True(topic.Value >= 12, $"{topic.Key} has {topic.Value}"));
         // The product catalogue states the bank's real size, so the two can't drift apart.
         Assert.Contains($"{QuestionBank.All.Count} questions across eight domains", Jarvis.Orchestrator.Coaching.ProductModules.All.Single(m => m.Id == "technical").Available);
         Assert.Equal(perTopic.Keys.ToHashSet(), TrainingDrillService.Topics.ToHashSet());
@@ -46,7 +46,7 @@ public sealed class QuestionBankTests
     [Fact]
     public void Adding_questions_never_moves_or_renames_an_earlier_one()
     {
-        Assert.True(QuestionBank.All.Count >= 81);
+        Assert.True(QuestionBank.All.Count >= 97);
         for (var number = 1; number <= QuestionBank.All.Count; number++) Assert.Equal(Id(number), QuestionBank.All[number - 1].Id);
         Assert.Equal(("Async without extra threads", LearningDomain.CSharpDotNet), (QuestionBank.All[0].Title, QuestionBank.All[0].Domain));
         Assert.Equal(("Binary search invariant", LearningDomain.LeetCode), (QuestionBank.All[15].Title, QuestionBank.All[15].Domain));
@@ -61,5 +61,6 @@ public sealed class QuestionBankTests
         Assert.Equal(("Null where you didn't expect it", "A loop in a linked list", "From address bar to page"),
             (QuestionBank.All[48].Title, QuestionBank.All[63].Title, QuestionBank.All[64].Title));
         Assert.Equal(("Tracking you didn't need", "The next warmer day"), (QuestionBank.All[65].Title, QuestionBank.All[80].Title));
+        Assert.Equal(("Catching everything", "Merging many sorted lists"), (QuestionBank.All[81].Title, QuestionBank.All[96].Title));
     }
 }
