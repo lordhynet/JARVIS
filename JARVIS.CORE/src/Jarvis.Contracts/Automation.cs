@@ -1,6 +1,6 @@
 namespace Jarvis.Contracts;
 
-public enum AgentRole { InterviewCoach, TechnicalTrainer, CommunicationCoach, Research, Review, CareerPlanner, PersonalPlanner }
+public enum AgentRole { InterviewCoach, TechnicalTrainer, CommunicationCoach, Research, Review, CareerPlanner, PersonalPlanner, FinanceCoach }
 public enum AgentTaskStatus { Queued, Running, RetryScheduled, Succeeded, Failed, Cancelled, NeedsReconciliation, AwaitingApproval, AwaitingReceipt }
 public sealed record AgentSourceRef(string Kind, Guid Id, string Version);
 public sealed record AgentSchedule(Guid Id, string Title, string Workflow, string TimeZone, string LocalTime,

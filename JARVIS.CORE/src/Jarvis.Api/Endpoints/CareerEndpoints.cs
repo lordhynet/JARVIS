@@ -22,5 +22,8 @@ public static class CareerEndpoints
             return Results.NoContent();
         });
         group.MapGet("/follow-ups", (string? timeZone, JobApplicationService service, CancellationToken ct) => service.FollowUpsAsync(timeZone ?? "Europe/London", ct));
+        // ADR 0077 slice 2: role research through the existing research-review workflow (public sources, no device actions).
+        group.MapPost("/role-research", (RoleResearchRequest request, Jarvis.Orchestrator.Cqrs.ICommandHandler<Jarvis.Orchestrator.Cqrs.Agents.StartAgentRun, AgentRunView> runs,
+            CancellationToken ct) => runs.HandleAsync(new(RoleResearch.Start(request)), ct));
     }
 }
