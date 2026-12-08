@@ -41,6 +41,22 @@ public sealed class RetentionCatalogTests
         Assert.Empty(RetentionCatalog.Runtime.Keys.Except(properties));
     }
 
+    // RC-L2: an indexer initializer silently keeps the last of two equal keys, so the source itself must list each key once.
+    [Fact]
+    public void The_catalogue_source_lists_each_store_once()
+    {
+        string? path = null;
+        for (var root = new DirectoryInfo(AppContext.BaseDirectory); root is not null && path is null; root = root.Parent)
+        {
+            var candidate = Path.Combine(root.FullName, "src", "Jarvis.Orchestrator", "Runtime", "RetentionCatalog.cs");
+            if (File.Exists(candidate)) path = candidate;
+        }
+        Assert.NotNull(path);
+        var keys = System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(path!), @"\[""([A-Za-z]+)""\] =").Select(m => m.Groups[1].Value).ToArray();
+        Assert.Equal(RetentionCatalog.Tables.Count + RetentionCatalog.Runtime.Count, keys.Length);
+        Assert.Empty(keys.GroupBy(k => k).Where(g => g.Count() > 1).Select(g => g.Key));
+    }
+
     [Fact]
     public void Rules_are_complete_and_pending_work_points_at_an_adr_slice()
     {
