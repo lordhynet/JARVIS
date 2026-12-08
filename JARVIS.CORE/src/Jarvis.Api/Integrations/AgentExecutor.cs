@@ -65,6 +65,9 @@ public sealed class AgentExecutor(AgentToolGateway tools, IRuntimeStore reader, 
         }, ct);
         if (input.Policy.PracticeTemplate is { } template && (!input.Run.AllowCloudProcessing || input.Policy.Deterministic))
             return await Artifact(task, new { schemaVersion = 1, source = "authored-template", domain = input.Policy.DomainKey, versionId = input.Policy.DomainVersionId, summary = template.Title, drills = template.Prompts, assessment = (string?)null }, ct);
+        // HC-M1: clinical health requests are refused before anything else, so they never reach a model or the budget.
+        if (AgentCoaches.ClinicalRefusal(input.Run.Workflow, task.Input, task.Role.ToString()) is { } refusal)
+            return await Artifact(task, refusal, ct);
         if ((!input.Run.AllowCloudProcessing || input.Policy.Deterministic) && AgentCoaches.Deterministic(input.Run.Workflow, task.Role.ToString()) is { } coach)
             return await Artifact(task, coach, ct);
         if (!input.Run.AllowCloudProcessing || input.Policy.Deterministic)

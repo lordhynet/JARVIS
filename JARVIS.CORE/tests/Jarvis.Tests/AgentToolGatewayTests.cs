@@ -175,6 +175,7 @@ public sealed class AgentToolGatewayTests
     [InlineData("career-plan", "Agent", false)]
     [InlineData("research-review", "Research", true)]
     [InlineData("finance-coach", "Agent", false)]   // ADR 0077 slice 4
+    [InlineData("health-coach", "Agent", false)]    // ADR 0077 slice 6
     public async Task Real_agent_executor_enters_gateway_reserves_once_and_reuses_existing_cache(string workflow, string profile, bool research)
     {
         IRuntimeStore? store = null; var calls = 0;
@@ -206,6 +207,7 @@ public sealed class AgentToolGatewayTests
         Assert.Contains(research ? "provider-grounded-search" : "Scoped fixture artifact", first);
         Assert.Contains(research ? "provider-grounded-search" : "Scoped fixture artifact", replay);
         if (workflow == AgentCoaches.FinanceWorkflow) Assert.Contains(AgentCoaches.FinanceDisclaimer, first);   // added by JARVIS, whatever the model said
+        if (workflow == AgentCoaches.HealthWorkflow) Assert.Contains(AgentCoaches.HealthSafetyLine, first);
         Assert.Equal(1, calls); Assert.Single(await store.ReadAsync(s => s.UsageReservations));
         Assert.Equal(AgentToolStatus.Succeeded, Assert.Single(await store.ReadAsync(s => s.AgentToolInvocations.Values.ToArray())).Status);
         Assert.Equal(ProviderAttemptOutcome.Cached, Assert.Single(await store.ReadAsync(s => s.ProviderAttempts.Values.ToArray())).Outcome);
