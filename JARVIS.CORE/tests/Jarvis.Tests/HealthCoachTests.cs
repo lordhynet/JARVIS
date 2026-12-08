@@ -24,20 +24,39 @@ public sealed class HealthCoachTests
         Assert.StartsWith(AgentCoaches.HealthSafetyLine, AgentCoaches.Summary(AgentCoaches.HealthWorkflow, "Try a short walk."));
     }
 
-    // A dosage request still gets only the safety line and a habit plan: there is no path to clinical content without consent.
-    [Fact]
-    public async Task A_dosage_request_without_consent_gets_the_safety_line_and_calls_nothing()
+    // HC-M1: clinical requests are refused by JARVIS itself, with or without cloud consent, before any reservation or provider call.
+    [Theory]
+    [InlineData("How many mg of ibuprofen can I take for my back?", false)]
+    [InlineData("How many mg of ibuprofen can I take for my back?", true)]
+    [InlineData("Can you diagnose this chest pain I keep getting?", true)]
+    [InlineData("What dose of melatonin should I take to sleep?", true)]
+    public async Task Clinical_requests_are_refused_before_any_model_call(string goal, bool consent)
     {
         using var root = new JarvisApiFactory();
         using var host = root.WithWebHostBuilder(b => b.UseSetting("Jarvis:WorkflowsEnabled", "false"));
         var store = host.Services.GetRequiredService<IRuntimeStore>(); var runtime = host.Services.GetRequiredService<AgentRuntime>();
-        await runtime.StartAsync(new(Guid.NewGuid(), AgentCoaches.HealthWorkflow, false, "How many painkillers can I take for my back?"), default);
+        await runtime.StartAsync(new(Guid.NewGuid(), AgentCoaches.HealthWorkflow, consent, goal), default);
         var task = (await runtime.ClaimAsync(default))!;
-        Assert.Equal(AgentRole.HealthCoach, task.Role);
         var output = await host.Services.GetRequiredService<IAgentExecutor>().ExecuteAsync(task, default);
-        Assert.Contains(AgentCoaches.HealthSafetyLine, output);
-        Assert.DoesNotContain("mg", output); Assert.DoesNotContain("painkiller", output, StringComparison.OrdinalIgnoreCase);
-        Assert.Empty(await store.ReadAsync(s => s.UsageReservations.Values.ToArray()));
+        Assert.Contains("clinical-refusal", output);
+        var summary = System.Text.Json.JsonDocument.Parse(output).RootElement.GetProperty("summary").GetString()!;   // JSON escapes the apostrophe
+        Assert.Equal(AgentCoaches.HealthSafetyLine + " " + AgentCoaches.ClinicalRefusalText, summary);
+        Assert.DoesNotContain("habit", output, StringComparison.OrdinalIgnoreCase);      // a refusal, not the habit plan
+        Assert.Empty(await store.ReadAsync(s => s.UsageReservations.Values.ToArray()));   // no budget spent, so no provider call
         Assert.Empty(await store.ReadAsync(s => s.AgentActions.Values.ToArray()));
+    }
+
+    [Fact]
+    public async Task An_ordinary_wellbeing_request_is_not_refused_and_gets_the_habit_plan_without_consent()
+    {
+        Assert.Null(AgentCoaches.ClinicalRefusal(AgentCoaches.HealthWorkflow, "Help me build a gentle walking routine", "HealthCoach"));
+        Assert.Null(AgentCoaches.ClinicalRefusal(AgentCoaches.FinanceWorkflow, "What dose of savings should I set aside?", "FinanceCoach"));
+        using var root = new JarvisApiFactory();
+        using var host = root.WithWebHostBuilder(b => b.UseSetting("Jarvis:WorkflowsEnabled", "false"));
+        var runtime = host.Services.GetRequiredService<AgentRuntime>();
+        await runtime.StartAsync(new(Guid.NewGuid(), AgentCoaches.HealthWorkflow, false, "Help me build a gentle walking routine"), default);
+        var output = await host.Services.GetRequiredService<IAgentExecutor>().ExecuteAsync((await runtime.ClaimAsync(default))!, default);
+        Assert.Contains(AgentCoaches.HealthSafetyLine, output);
+        Assert.Contains("habit", output); Assert.DoesNotContain("clinical-refusal", output);
     }
 }
