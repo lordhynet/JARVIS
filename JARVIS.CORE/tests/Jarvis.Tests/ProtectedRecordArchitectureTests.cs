@@ -13,7 +13,8 @@ public sealed class ProtectedRecordArchitectureTests
     // Add future approved Forge command/query handlers individually after independent review.
     // No namespace-wide exemption for agents, briefing, snapshots, workers or devices.
     private static readonly HashSet<Type> Allowed = [typeof(IProtectedRecordProtector), typeof(ProtectedRecordProtector),
-        typeof(ForgeProtectedJson), typeof(PostgresPrivacyStore), typeof(InMemoryPrivacyStore), typeof(ProtectedRecordsRegistration)];
+        typeof(ForgeProtectedJson), typeof(PostgresPrivacyStore), typeof(InMemoryPrivacyStore), typeof(ProtectedRecordsRegistration),
+        typeof(ProtectedMarkers), typeof(ProtectedMarkersCli)];   // ADR 0073: the D1 marker and its owner-run modes
     private const BindingFlags Declared = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
     private static readonly Dictionary<short, OpCode> Opcodes = typeof(OpCodes).GetFields(BindingFlags.Public | BindingFlags.Static)
         .Where(f => f.FieldType == typeof(OpCode)).Select(f => (OpCode)f.GetValue(null)!).ToDictionary(x => x.Value);

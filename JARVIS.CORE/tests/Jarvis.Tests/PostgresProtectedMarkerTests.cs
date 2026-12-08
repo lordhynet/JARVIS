@@ -64,6 +64,31 @@ public sealed partial class PostgresSessionTests
         }
     }
 
+    // PM-L1: verification also decrypts every seeded Forge check-in and capacity revision, and fails when their key is missing.
+    [PostgresFact]
+    public async Task ProtectedMarker_verification_covers_seeded_forge_check_ins_and_capacity()
+    {
+        await using var database = await TestDatabase.CreateAsync(prefix: "jarvis_restore_t");
+        using var root = new PostgresApiFactory(database.ConnectionString, manualAgents: true);
+        using var host = root.WithWebHostBuilder(ForgeExportFixture.Configure);
+        await ForgeExportFixture.Seed(host.Services);
+        var factory = new MarkerFactory(database.ConnectionString);
+        var markerKey = RandomNumberGenerator.GetBytes(32);
+        await ProtectedMarkers.WriteAsync(factory, MarkerKeys("m", ("m", markerKey)), TimeProvider.System);
+        await using var db = factory.CreateDbContext();
+        // Retained keys: the Forge keys and the marker key.
+        var retained = new ProtectedRecordProtector(() => new() { ActiveKeyId = "m", Keys = new Dictionary<string, string> {
+            ["old"] = ForgeExportFixture.OldKey, ["new"] = ForgeExportFixture.NewKey, ["m"] = Convert.ToBase64String(markerKey) } });
+        var all = await ProtectedMarkers.VerifyAsync(db, retained);
+        Assert.True(all.Passed, string.Join("; ", all.Failures));
+        Assert.Equal(2, all.Kinds.Single(k => k.Kind == "check-in").Revisions);
+        Assert.Equal(2, all.Kinds.Single(k => k.Kind == "capacity").Revisions);
+        // Only the marker key retained: the marker still opens, but every Forge revision fails.
+        var markerOnly = await ProtectedMarkers.VerifyAsync(db, MarkerKeys("m", ("m", markerKey)));
+        Assert.False(markerOnly.Passed);
+        Assert.Equal(["check-in revision did not verify", "capacity revision did not verify"], markerOnly.Failures);
+    }
+
     [PostgresFact]
     public async Task ProtectedMarker_verification_refuses_a_database_that_is_not_a_restored_copy()
     {

@@ -287,19 +287,14 @@ if (storageProvider.Equals("Postgres", StringComparison.OrdinalIgnoreCase))
     if (verifyKeys is not null)
     {
         // Read-only: no migration or schema lock. The database name and the retained keys are checked inside.
-        var retained = new ConfigurationBuilder().AddJsonFile(verifyKeys, optional: false).Build()
-            .GetSection(ConfigKeys.ProtectedRecords).Get<ProtectedRecordKeyOptions>() ?? new();
-        var result = await ProtectedMarkers.VerifyAsync(db, new ProtectedRecordProtector(() => retained));
-        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(result));
-        await app.DisposeAsync(); Environment.ExitCode = result.Passed ? 0 : 2; return;
+        var exit = await ProtectedMarkersCli.VerifyAsync(db, verifyKeys);
+        await app.DisposeAsync(); Environment.ExitCode = exit; return;
     }
     if (migrateOnly) await PostgresSchemaCompatibility.MigrateAsync(db);
     else await PostgresSchemaCompatibility.RequireCurrentAsync(db);
     if (writeMarker)
     {
-        var written = await ProtectedMarkers.WriteAsync(app.Services.GetRequiredService<IDbContextFactory<SessionDbContext>>(),
-            app.Services.GetRequiredService<IProtectedRecordProtector>(), TimeProvider.System);
-        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(written));
+        Environment.ExitCode = await ProtectedMarkersCli.WriteAsync(app.Services);
         await app.DisposeAsync(); return;
     }
 }
