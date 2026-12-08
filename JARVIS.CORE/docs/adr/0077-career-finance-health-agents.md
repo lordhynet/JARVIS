@@ -1,6 +1,7 @@
 # ADR 0077: the career, finance and health agents
 
-Status: **proposed, revision 2** (8 December 2026). R2 answers ADR77-M1 to M3 and L1 to L2. Owner request: "Deploy first then handle career health and finance agent". Requirements
+Status: **proposed, revision 3** (8 December 2026). R2 answers ADR77-M1 to M3 and L1 to L2. R3 specifies how a slice 3 draft
+becomes stale (§"Slice 3 staleness"). Owner request: "Deploy first then handle career health and finance agent". Requirements
 §"Specialist agents" (Career Agent, Finance Agent, Health/Fitness Coach: all "Planned extension") and the remaining-work audit
 ("Career agent: Partial … no role research or monitoring"; "Finance … health/fitness agents: Missing … Me (design) + You (data
 consent)"). Each implementation slice needs its own exact-source review. Owner answers below gate the finance and health slices.
@@ -49,6 +50,18 @@ consent)"). Each implementation slice needs its own exact-source review. Owner a
    unmarked claims are excluded. It never fetches `JobApplication.Link`, and a draft is marked stale if the entry or a used claim
    changes afterwards. It returns a draft the owner copies; nothing is submitted.
 
+### Slice 3 staleness (R3)
+Job applications live in relational tables, outside the runtime state that `AgentRuntime.SourceCurrent` reads, so a draft's freshness
+has two parts:
+- **Claims (runtime):** each defended claim supplied to the run is an `AgentSourceRef` of a new kind, `cv-claim`: `Id` = the story id,
+  `Version` = `<claim hash>:<mark revision>:<story version>`. `SourceCurrent` treats it as current only while the story still holds that
+  claim, its mark is still `defended` at that revision, and the story version is unchanged. Editing the story, re-marking or
+  un-defending the claim makes it stale through the existing source-ref mechanism.
+- **The board entry (relational):** the run's brief records the application id and its revision. The career endpoint that returns a
+  draft (`GET /api/career/applications/{id}/material`) reads the current application and reports `stale: true` when its revision differs,
+  it is closed or deleted, or any `cv-claim` ref is no longer current. A stale draft is still shown, labelled stale; it is never
+  silently refreshed (a new draft is a new request and a new run).
+
 ### Finance agent (slices 4–5, owner-gated)
 4. **New role `FinanceCoach`** with only the template and reasoning capabilities (no device or payment actions, ever), run by a
    dedicated built-in workflow, **`finance-coach`** (`[FinanceCoach, Review]`, personal context off). It works on figures the owner
@@ -86,6 +99,8 @@ consent)"). Each implementation slice needs its own exact-source review. Owner a
   ADR 0057 notices are unchanged.
 - Role research runs only as `research-review` with no device capability; material drafts run only as `career-material`, absent from
   `AgentActions`; drafts use only `defended` claims and never fetch the board link; nothing is submitted.
+- Staleness: editing the story, re-marking a used claim, or changing, closing or deleting the application each make the returned draft
+  `stale: true`; an untouched draft is `stale: false`.
 - Finance and health roles: the capability list excludes every device and action capability; their instructions contain the fixed
   disclaimer or safety line; a test refuses a dosage or diagnosis request with the safety line.
 - Protected finance and health records: refused until protected entry is enabled after D1.
