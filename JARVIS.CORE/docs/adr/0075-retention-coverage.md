@@ -38,10 +38,12 @@ policy: Partial"). Each implementation slice needs its own exact-source review.
    - **`Ephemeral`:** short-lived state that expires by its own rule (hub and voice tickets, pairing codes, audio leases, wake
      candidate attempts), with that rule named.
    - **`Marker`:** the ADR 0073 restore marker (never exported; cleared by erasure).
-   - **`Cascade(<parent>)`:** removed when its named parent is purged (for example `AiCoachAssessments` with `TrainingAttempts`),
+   - **`Cascade(<parent>)`:** removed when its named parent is purged (for example `AiCoachAssessments` with `CoachingAttempts` and `ImportedDocuments`),
      with a test that the parent's purge removes it.
    - **`ReplayRecord`:** a content-free receipt or decision that keeps an idempotent request from running twice. It is **never deleted
      before erasure**; at most it is retired to a tombstone (see §3).
+   - **`Container`:** a table that holds runtime state (for example `RuntimeDocuments`, `RuntimeTrainingRows`); its contents are
+     classified per `RuntimeState` property instead (added in slice 1).
    Erasure still clears everything regardless of class.
 2. **A coverage test** fails if any store is missing from `RetentionCatalog` or listed twice. Its boundary is:
    - **Tables:** EF Core's compiled model, `IModel.GetEntityTypes()`, so `internal` sets and shared-type entities (the Forge protected
