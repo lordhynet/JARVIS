@@ -75,6 +75,8 @@ public sealed class LabAskService(ICoreTransaction transaction, IPrivacyReader p
             var hash = SelectionHash(selection, question, png);
             if (await writes.ReadLabAskRequestAsync(OwnerScope, input.RequestId) is { } earlier)
             {
+                // ADR 0075: a retired tombstone never replays or runs again, whatever was sent.
+                Guard.Require(earlier.State != LabAskState.Retired, 410, LabRetention.RetiredRequest);
                 Guard.Require(earlier.NotebookId == notebookId && earlier.Incarnation == input.Incarnation && earlier.Revision == input.Revision &&
                     earlier.SelectionHash == hash, 409, "That request ID was already used for a different question.");
                 Guard.Require(earlier.State is not (LabAskState.Preparing or LabAskState.Dispatched), 409,

@@ -52,6 +52,8 @@ public sealed class LabIngestionService(ICoreTransaction transaction, IPrivacyRe
         {
             if (await writes.ReadLabIngestionRequestAsync(OwnerScope, requestId) is { } earlier)
             {
+                // ADR 0075: checked first, because retirement scrubs the requested address the next check compares.
+                Guard.Require(earlier.State != LabIngestionState.Retired, 410, LabRetention.RetiredRequest);
                 Guard.Require(earlier.SourceKey == sourceKey && earlier.RequestedUrl == url, 409, "That request ID was already used for a different page.");
                 Guard.Require(earlier.State != LabIngestionState.Started, 409,
                     "That request is still in progress or was interrupted. It is never retried automatically; send a new request.");

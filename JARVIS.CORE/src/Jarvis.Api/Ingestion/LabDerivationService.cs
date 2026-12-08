@@ -54,6 +54,7 @@ public sealed class LabDerivationService(ICoreTransaction transaction, IPrivacyR
         {
             if (await writes.ReadLabDerivationRequestAsync(OwnerScope, requestId) is { } earlier)
             {
+                Guard.Require(earlier.State != LabDerivationState.Retired, 410, LabRetention.RetiredRequest);   // ADR 0075
                 Guard.Require(earlier.SourceKey == sourceKey && earlier.VersionSequence == versionSequence, 409, "That request ID was already used for a different page.");
                 Guard.Require(earlier.State is not (LabDerivationState.Preparing or LabDerivationState.Dispatched), 409,
                     "That request is still in progress or was interrupted. It is never retried automatically; send a new request.");
