@@ -105,7 +105,18 @@ has two parts:
   disclaimer or safety line; a test refuses a dosage or diagnosis request with the safety line.
 - Protected finance and health records: refused until protected entry is enabled after D1.
 
-## Owner questions
+## Owner answers (8 December 2026)
+
+The owner answered "1 storee / 2 yes / 3 yes 4 yes":
+1. **Finance:** stored records. Slice 5 (protected monthly budget and debt records) is wanted, after D1.
+2. **Health:** yes, read as the same choice. Slice 7 (protected weekly activity and sleep entries) is wanted, after D1.
+3. **Paid AI for the finance and health coaches:** allowed, with the owner's per-run cloud consent. Without consent they give their
+   deterministic results.
+4. **Career follow-ups:** keep the ADR 0057 push notices alongside the new briefing line.
+
+So slices 4 and 6 are unblocked, and slices 5 and 7 wait only for D1 (the owner's restore drill).
+
+## Owner questions (as asked)
 
 1. **Finance data:** should the finance agent work only from figures you type into a conversation for now (slice 4), or do you also
    want stored monthly budget and debt records (slice 5, after the restore drill)?
