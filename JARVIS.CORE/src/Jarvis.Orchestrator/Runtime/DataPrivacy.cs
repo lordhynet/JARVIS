@@ -82,9 +82,30 @@ public static class PrivacyData
     public sealed record Selection(HashSet<Guid> Sessions, HashSet<Guid> Training, HashSet<Guid> Coaching, HashSet<Guid> Voice,
         HashSet<Guid> Providers, HashSet<Guid> Workflows, HashSet<Guid> Agents, HashSet<Guid> Imports, HashSet<Guid> Memories, HashSet<Guid> CreationReceipts)
     {
-        public PrivacyCounts Counts => new(Sessions.Count, Training.Count, Coaching.Count, Voice.Count, Providers.Count, Workflows.Count, Agents.Count, Imports.Count, ContextMemories: Memories.Count, CreationReceipts: CreationReceipts.Count);
+        /// <summary>ADR 0075 slice 2: orphaned assessments, actions and tool invocations past their age.</summary>
+        public HashSet<Guid> OrphanAssessments { get; init; } = [];
+        public HashSet<Guid> OrphanActions { get; init; } = [];
+        public HashSet<Guid> OrphanInvocations { get; init; } = [];
+        public PrivacyCounts Counts => new(Sessions.Count, Training.Count, Coaching.Count, Voice.Count, Providers.Count, Workflows.Count, Agents.Count, Imports.Count, ContextMemories: Memories.Count, CreationReceipts: CreationReceipts.Count,
+            OrphanedRecords: OrphanAssessments.Count + OrphanActions.Count + OrphanInvocations.Count);
     }
+    // A run is gone when it is missing or already purged; an assessment's parent is a live coaching attempt or imported document.
+    private static bool RunGone(RuntimeState state, Guid runId) => !state.AgentRuns.TryGetValue(runId, out var run) || run.DeletedAt is not null;
+    private static bool AssessmentParentGone(RuntimeState state, Guid parent) =>
+        !(state.CoachingAttempts.TryGetValue(parent, out var attempt) && attempt.DeletedAt is null) &&
+        !(state.ImportedDocuments.TryGetValue(parent, out var document) && document.DeletedAt is null);
+    public static (HashSet<Guid> Assessments, HashSet<Guid> Actions, HashSet<Guid> Invocations) SelectOrphans(RuntimeState state, RetentionPolicy p, DateTimeOffset at) => (
+        state.AiCoachAssessments.Values.Where(x => x.At < at.AddDays(-p.AnswerDays) && AssessmentParentGone(state, x.AttemptId)).Select(x => x.Id).ToHashSet(),
+        state.AgentActions.Values.Where(x => x.ExpiresAt < at.AddDays(-p.ArtifactDays) && RunGone(state, x.RunId)).Select(x => x.Id).ToHashSet(),
+        state.AgentToolInvocations.Values.Where(x => (x.CompletedAt ?? x.At) < at.AddDays(-p.ArtifactDays) && x.ExpiresAt <= at && RunGone(state, x.RunId))
+            .Select(x => x.Id).ToHashSet());
     public static Selection Select(RuntimeState state, IReadOnlyList<ConversationSession> sessions, IReadOnlyList<WorkflowRun> workflows, RetentionPolicy p, DateTimeOffset at)
+    {
+        var selected = SelectCore(state, sessions, workflows, p, at);
+        var (assessments, actions, invocations) = SelectOrphans(state, p, at);
+        return selected with { OrphanAssessments = assessments, OrphanActions = actions, OrphanInvocations = invocations };
+    }
+    private static Selection SelectCore(RuntimeState state, IReadOnlyList<ConversationSession> sessions, IReadOnlyList<WorkflowRun> workflows, RetentionPolicy p, DateTimeOffset at)
     {
         var deadSessions = sessions.Where(x => x.Status == SessionStatus.Ended && x.UpdatedAt < at.AddDays(-p.SessionDays)).Select(x => x.Id).ToHashSet();
         var training = state.TrainingAttempts.Values.Where(x => x.DeletedAt is null && (AnswerAt(x) < at.AddDays(-p.AnswerDays) || deadSessions.Contains(x.SessionId))).Select(x => x.Id).ToHashSet();
@@ -155,6 +176,10 @@ public static class PrivacyData
             }
             foreach (var notice in state.AgentOutbox.Values.Where(x => x.RunId == run.Id).ToList()) state.AgentOutbox.Remove(notice.Id);
         }
+        // ADR 0075 slice 2: orphans are selected before this sweep's own purges, so records it just cascaded aren't double counted.
+        foreach (var id in selection.OrphanAssessments) state.AiCoachAssessments.Remove(id);
+        foreach (var id in selection.OrphanActions) state.AgentActions.Remove(id);
+        foreach (var id in selection.OrphanInvocations) state.AgentToolInvocations.Remove(id);
         foreach (var ticket in state.VoiceTickets.Where(x => x.Value.ExpiresAt <= at).Select(x => x.Key).ToList()) state.VoiceTickets.Remove(ticket);
         foreach (var notice in state.AgentOutbox.Values.Where(x => x.Category == NotificationCategories.Travel && x.ExpiresAt <= at).ToArray()) state.AgentOutbox.Remove(notice.Id);
         return voiceIds;
