@@ -1,6 +1,7 @@
 # ADR 0077: the career, finance and health agents
 
-Status: **proposed, revision 2** (8 December 2026). R2 answers ADR77-M1 to M3 and L1 to L2. Owner request: "Deploy first then handle career health and finance agent". Requirements
+Status: **proposed, revision 3** (8 December 2026). R2 answers ADR77-M1 to M3 and L1 to L2. R3 specifies how a slice 3 draft
+becomes stale or is purged (§"Slice 3 staleness"), revised for ADR77R3-M1 and L1. Owner request: "Deploy first then handle career health and finance agent". Requirements
 §"Specialist agents" (Career Agent, Finance Agent, Health/Fitness Coach: all "Planned extension") and the remaining-work audit
 ("Career agent: Partial … no role research or monitoring"; "Finance … health/fitness agents: Missing … Me (design) + You (data
 consent)"). Each implementation slice needs its own exact-source review. Owner answers below gate the finance and health slices.
@@ -49,6 +50,23 @@ consent)"). Each implementation slice needs its own exact-source review. Owner a
    unmarked claims are excluded. It never fetches `JobApplication.Link`, and a draft is marked stale if the entry or a used claim
    changes afterwards. It returns a draft the owner copies; nothing is submitted.
 
+### Slice 3 staleness (R3, revised after ADR77R3-M1 and L1)
+**One rule: a draft whose sources changed is never shown.** It follows the existing `AgentRuntime.View` behaviour (a non-current source
+ref hides the output with `source_changed`) and ADR 0057 §1a (deleted or edited claim text leaves Core and its exports).
+
+- **Binding:** a `career-material` run's brief starts with a fixed, machine-readable first line, `application: <id> revision: <n>`, written
+  by Core (never by the model). `GET /api/career/applications/{id}/material` returns the **latest non-deleted** `career-material` run
+  whose first line names that id; 404 when there is none or the application is deleted.
+- **Claims (runtime):** each defended claim supplied is an `AgentSourceRef` of a new kind, `cv-claim`: `Id` = the story id, `Version` =
+  `<claim hash>:<mark revision>:<story version>`. `SourceCurrent` treats it as current only while the story holds the claim, its mark is
+  still `defended` at that revision, and the story version is unchanged.
+- **Deletion and retirement purge** (never just a label): `DeleteStory` and `CvClaims.Retire` (story edit removing or changing a claim)
+  also call `AgentRuntime.InvalidateSource(s, "cv-claim", storyId)`, and `JobApplicationService.DeleteAsync` retires that application's
+  `career-material` runs (outputs cleared like other retired runs), so deleted claim or application text is neither served nor exported.
+- **Other changes hide the draft:** if the application's current revision differs from the bound one, it is closed (rejected or
+  withdrawn), or any `cv-claim` ref is not current, the endpoint returns `stale: true`, `output: null` and reason `source_changed`, as
+  `AgentRuntime.View` does. The owner asks for a new draft (a new request and a new run); nothing is refreshed silently.
+
 ### Finance agent (slices 4–5, owner-gated)
 4. **New role `FinanceCoach`** with only the template and reasoning capabilities (no device or payment actions, ever), run by a
    dedicated built-in workflow, **`finance-coach`** (`[FinanceCoach, Review]`, personal context off). It works on figures the owner
@@ -86,11 +104,26 @@ consent)"). Each implementation slice needs its own exact-source review. Owner a
   ADR 0057 notices are unchanged.
 - Role research runs only as `research-review` with no device capability; material drafts run only as `career-material`, absent from
   `AgentActions`; drafts use only `defended` claims and never fetch the board link; nothing is submitted.
+- Staleness: re-marking a used claim, or editing or closing the application, returns `stale: true` with `output: null`; an untouched
+  draft returns its output with `stale: false`. Deleting the story, editing a used claim's text, or deleting the application purges the
+  draft (`InvalidateSource` or run retirement), and it is absent from the export; a deleted application gives 404.
+- Binding: two drafts for one application return the latest; a run for another application is never returned.
 - Finance and health roles: the capability list excludes every device and action capability; their instructions contain the fixed
   disclaimer or safety line; a test refuses a dosage or diagnosis request with the safety line.
 - Protected finance and health records: refused until protected entry is enabled after D1.
 
-## Owner questions
+## Owner answers (8 December 2026)
+
+The owner answered "1 storee / 2 yes / 3 yes 4 yes":
+1. **Finance:** stored records. Slice 5 (protected monthly budget and debt records) is wanted, after D1.
+2. **Health:** yes, read as the same choice. Slice 7 (protected weekly activity and sleep entries) is wanted, after D1.
+3. **Paid AI for the finance and health coaches:** allowed, with the owner's per-run cloud consent. Without consent they give their
+   deterministic results.
+4. **Career follow-ups:** keep the ADR 0057 push notices alongside the new briefing line.
+
+So slices 4 and 6 are unblocked, and slices 5 and 7 wait only for D1 (the owner's restore drill).
+
+## Owner questions (as asked)
 
 1. **Finance data:** should the finance agent work only from figures you type into a conversation for now (slice 4), or do you also
    want stored monthly budget and debt records (slice 5, after the restore drill)?
