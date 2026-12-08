@@ -23,6 +23,19 @@ public sealed class CareerRoleResearchTests
         Assert.Equal(400, Assert.Throws<DomainException>(() => RoleResearch.Start(new(Guid.Empty, "Engineer", "London", false))).StatusCode);
     }
 
+    // CRR-L1: invisible control and format characters never reach the brief.
+    [Fact]
+    public void Control_and_format_characters_are_removed()
+    {
+        var role = "Data" + (char)0 + " engineer" + (char)0x1B + "[31m" + (char)0x200B;
+        var place = "Leeds" + (char)0x202E + (char)0x7F;
+        var start = RoleResearch.Start(new(Guid.NewGuid(), role, place, false));
+        Assert.Contains("Role: \"Data engineer[31m\"", start.Brief);
+        Assert.Contains("Place: \"Leeds\"", start.Brief);
+        Assert.DoesNotContain(start.Brief!, c => char.IsControl(c) && c != '\n');
+        Assert.Equal(400, Assert.Throws<DomainException>(() => RoleResearch.Start(new(Guid.NewGuid(), "" + (char)0 + (char)0x200B, "Leeds", false))).StatusCode);
+    }
+
     [Fact]
     public void Research_review_roles_hold_no_device_actions()
     {
