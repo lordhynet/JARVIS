@@ -115,7 +115,7 @@ public static partial class CvClaims
         var retired = state.CvClaimStatuses.Where(p => p.Value.StoryId == storyId && !kept.Contains(p.Value.ClaimHash)).ToArray();
         foreach (var (key, _) in retired) state.CvClaimStatuses.Remove(key);
         // ADR 0077 R3: a draft that used a retired claim's text is purged, not just hidden.
-        if (retired.Length > 0) Workflows.AgentRuntime.InvalidateSource(state, Career.CareerMaterial.RefKind, storyId);
+        if (retired.Length > 0) Career.CareerMaterial.PurgeForStory(state, storyId, at);
         var cards = state.Learning.Values.Where(c => c.CvClaimStoryId == storyId && !kept.Contains(c.CvClaimHash!)).Select(c => c.Id).ToHashSet();
         if (cards.Count > 0) LearningCardRemoval.Remove(state, cards, at);
         // Its CV Attack answers too: the coaching purge (answers, assessments and reasoning). Other claims' answers stay.

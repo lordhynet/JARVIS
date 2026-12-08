@@ -54,7 +54,9 @@ public static partial class CareerMaterial
 
     private static string Field(string value)
     {
-        var visible = new string(value.Where(c => char.IsWhiteSpace(c) || !char.IsControl(c)).ToArray());
+        // CM-L1: control and Unicode format characters are dropped, as in role research.
+        var visible = new string(value.Where(c => char.IsWhiteSpace(c) || !(char.IsControl(c) ||
+            CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.Format)).ToArray());
         var text = string.Join(' ', visible.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).Replace('"', '\'');
         return text.Length <= MaximumField ? text : text[..MaximumField];
     }
@@ -105,17 +107,31 @@ public static partial class CareerMaterial
     /// <summary>Deleting the application purges its drafts (inputs and outputs cleared, runs deleted), like a deleted agent run.</summary>
     public static void Retire(RuntimeState state, Guid applicationId, DateTimeOffset at)
     {
-        foreach (var run in RunsFor(state, applicationId).ToArray())
+        foreach (var run in RunsFor(state, applicationId).ToArray()) RetireRun(state, run, at);
+    }
+
+    /// <summary>
+    /// CM-M2: a deleted story or a retired claim's text purges every career-material run that used it, the whole run (every task, queued
+    /// ones included), so nothing of it stays bound, served or exported.
+    /// </summary>
+    public static void PurgeForStory(RuntimeState state, Guid storyId, DateTimeOffset at)
+    {
+        AgentRuntime.InvalidateSource(state, RefKind, storyId);
+        foreach (var run in state.AgentRuns.Values.Where(r => r.Workflow == Workflow && r.DeletedAt is null && r.Status == AgentRunStatus.SourceDeleted).ToArray())
+            RetireRun(state, run, at);
+    }
+
+    private static void RetireRun(RuntimeState state, AgentRun run, DateTimeOffset at)
+    {
+        AgentToolLifecycle.Retire(state, run.Id, at, true);
+        state.AgentRuns[run.Id] = run with { Status = AgentRunStatus.Cancelled, DeletedAt = at };
+        foreach (var taskId in run.TaskIds)
         {
-            AgentToolLifecycle.Retire(state, run.Id, at, true);
-            state.AgentRuns[run.Id] = run with { Status = AgentRunStatus.Cancelled, DeletedAt = at };
-            foreach (var taskId in run.TaskIds)
-            {
-                var task = state.AgentTasks[taskId];
-                state.AgentTasks[taskId] = task with { Status = AgentTaskStatus.Cancelled, ClaimToken = null, Input = "", Output = null };
-                ReasoningLifecycle.Retire(state, taskId);
-            }
-            foreach (var notice in state.AgentOutbox.Values.Where(x => x.RunId == run.Id).ToArray()) state.AgentOutbox.Remove(notice.Id);
+            var task = state.AgentTasks[taskId];
+            state.AgentTasks[taskId] = task with { Status = AgentTaskStatus.Cancelled, ClaimToken = null, Input = "", Output = null, SourceRefs = null,
+                ErrorCode = "source_deleted" };
+            ReasoningLifecycle.Retire(state, taskId);
         }
+        foreach (var notice in state.AgentOutbox.Values.Where(x => x.RunId == run.Id).ToArray()) state.AgentOutbox.Remove(notice.Id);
     }
 }
