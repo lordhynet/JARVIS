@@ -40,7 +40,7 @@ public static class ForgeSkills
         Tech(2, "messaging", "Messaging and retries", [], 3, 19, 51, 68, 69),
         Tech("idempotency", "Idempotency", ["messaging"], 8),
         Tech(2, "consistency", "Consistency across services", ["idempotency", "transactions"], 4, 20, 35, 36, 52, 95),
-        Tech(3, "payments", "Payments", ["idempotency"], 11, 12, 27, 28, 43, 44, 59, 60, 76, 77, 92, 93),
+        Tech(4, "payments", "Payments", ["idempotency"], 11, 12, 27, 28, 43, 44, 59, 60, 76, 77, 92, 93, 98, 99, 100),
         Tech(3, "operations", "Production operations", [], 9, 10, 25, 26, 41, 42, 57, 58, 74, 75, 84, 90, 91),
         Tech(2, "system-design-basics", "System design basics", [], 13, 46, 65, 79),
         Tech(3, "system-design-components", "System design components", ["system-design-basics", "messaging"], 29, 30, 45, 78, 85, 94),
