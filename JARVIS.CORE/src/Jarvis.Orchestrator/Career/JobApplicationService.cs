@@ -95,14 +95,19 @@ public sealed class JobApplicationService(ICoreTransaction transaction, TimeProv
     /// ADR 0057 §2: open applications (not rejected or withdrawn) whose follow-up date is today or earlier, by date, oldest first. The date
     /// is compared in the given time zone.
     /// </summary>
-    public Task<IReadOnlyList<JobApplicationFollowUp>> FollowUpsAsync(string timeZone, CancellationToken ct)
+    public Task<IReadOnlyList<JobApplicationFollowUp>> FollowUpsAsync(string timeZone, CancellationToken ct) =>
+        transaction.ExecuteAsync<IReadOnlyList<JobApplicationFollowUp>>(async w => Due(await w.ListJobApplicationsAsync(Owner), timeZone), ct);
+
+    /// <summary>ADR 0077 slice 1: the same list in the owner's own time zone (the one the follow-up notices use), for the briefings.</summary>
+    public Task<IReadOnlyList<JobApplicationFollowUp>> OwnerFollowUpsAsync(CancellationToken ct) =>
+        transaction.ExecuteAsync<IReadOnlyList<JobApplicationFollowUp>>(async w => Due(await w.ListJobApplicationsAsync(Owner), w.Runtime.AgentControls.TimeZone), ct);
+
+    private JobApplicationFollowUp[] Due(IEnumerable<JobApplication> applications, string timeZone)
     {
-        var zone = Training.TrainingProjection.Zone(timeZone);
-        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(clock.GetUtcNow(), zone).DateTime);
-        return transaction.ExecuteAsync<IReadOnlyList<JobApplicationFollowUp>>(async w =>
-            (await w.ListJobApplicationsAsync(Owner)).Where(a => a.DeletedAt is null && a.Status is not (Rejected or Withdrawn) && a.NextFollowUp is { } due && due <= today)
-                .OrderBy(a => a.NextFollowUp).ThenBy(a => a.Company, StringComparer.OrdinalIgnoreCase).ThenBy(a => a.Id)
-                .Select(a => new JobApplicationFollowUp(a, today.DayNumber - a.NextFollowUp!.Value.DayNumber)).ToArray(), ct);
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(clock.GetUtcNow(), Training.TrainingProjection.Zone(timeZone)).DateTime);
+        return applications.Where(a => a.DeletedAt is null && a.Status is not (Rejected or Withdrawn) && a.NextFollowUp is { } due && due <= today)
+            .OrderBy(a => a.NextFollowUp).ThenBy(a => a.Company, StringComparer.OrdinalIgnoreCase).ThenBy(a => a.Id)
+            .Select(a => new JobApplicationFollowUp(a, today.DayNumber - a.NextFollowUp!.Value.DayNumber)).ToArray();
     }
 
     /// <summary>
