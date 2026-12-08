@@ -1,5 +1,6 @@
 using Jarvis.Contracts;
 using Jarvis.Orchestrator.Runtime;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Jarvis.Tests;
 
@@ -54,5 +55,40 @@ public sealed class RetentionOrphanTests
         Assert.Empty(PrivacyData.SelectOrphans(state, Policy, Now).Assessments);
         state.ImportedDocuments[document.Id] = document with { DeletedAt = Now.AddDays(-50) };
         Assert.Equal([assessment.Id], PrivacyData.SelectOrphans(state, Policy, Now).Assessments);
+    }
+
+    // RO-L1: a parent purged in the same sweep cascades its records; they are not counted again as orphans.
+    [Fact]
+    public void Records_of_a_run_purged_in_the_same_sweep_cascade_and_are_not_counted_as_orphans()
+    {
+        var state = new RuntimeState();
+        var old = Now.AddDays(-40);
+        var run = new AgentRun(Guid.NewGuid(), null, "o", "w", 1, false, old, old.AddDays(1), AgentRunStatus.Succeeded, []);
+        state.AgentRuns[run.Id] = run;
+        var action = Action(run.Id, old); var invocation = Invocation(run.Id, old);
+        state.AgentActions[action.Id] = action; state.AgentToolInvocations[invocation.Id] = invocation;
+        var selection = PrivacyData.Select(state, [], [], Policy, Now);
+        Assert.Contains(run.Id, selection.Agents);
+        Assert.Equal(0, selection.Counts.OrphanedRecords);
+        PrivacyData.RetainRuntime(state, Policy, Now, selection);
+        Assert.Empty(state.AgentActions); Assert.Empty(state.AgentToolInvocations);   // removed by the run's own purge
+    }
+
+    // RO-L1: the store's preview count equals what its apply removes, through the real in-memory privacy store.
+    [Fact]
+    public async Task The_store_preview_counts_what_retention_then_removes()
+    {
+        using var host = new JarvisApiFactory();
+        var store = host.Services.GetRequiredService<IRuntimeStore>();
+        var privacy = host.Services.GetRequiredService<IPrivacyStore>();
+        var now = DateTimeOffset.UtcNow; var old = now.AddDays(-40);
+        var assessment = Assessment(Guid.NewGuid(), old); var action = Action(Guid.NewGuid(), old);
+        await store.UpdateAsync(s => { s.AiCoachAssessments[assessment.Id] = assessment; s.AgentActions[action.Id] = action; return true; });
+        var policy = new RetentionPolicy(Enabled: true, AnswerDays: 30, ArtifactDays: 30);
+        var preview = await privacy.PreviewAsync(policy, now);
+        Assert.Equal(2, preview.Eligible.OrphanedRecords);
+        var job = await privacy.RetainAsync(new(Guid.NewGuid(), now, preview.PolicyFingerprint, PrivacyData.RetentionPhrase), policy, now);
+        Assert.Equal(2, job.Removed.OrphanedRecords);
+        Assert.False(await store.ReadAsync(s => s.AiCoachAssessments.ContainsKey(assessment.Id) || s.AgentActions.ContainsKey(action.Id)));
     }
 }
