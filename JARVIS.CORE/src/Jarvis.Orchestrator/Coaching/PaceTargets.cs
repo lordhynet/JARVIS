@@ -34,6 +34,7 @@ public static class PaceTargets
         ["scenario-panel"] = Technical, ["scenario-hostile-qa"] = Technical,
         ["scenario-senior-engineer"] = SystemDesign, ["scenario-staff-principal"] = SystemDesign,
         ["scenario-presentation"] = Presentation,
+        ["scenario-rapid-communication"] = Social,   // ADR 0076
     };
     public static IReadOnlyDictionary<string, string?> Exercises { get; } = new Dictionary<string, string?>(StringComparer.Ordinal)
     {

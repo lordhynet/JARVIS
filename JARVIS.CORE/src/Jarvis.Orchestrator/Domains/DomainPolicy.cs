@@ -116,8 +116,9 @@ public static class DomainPolicy
         if (Jarvis.Orchestrator.Coaching.CoachingScenarios.Contains(domain.Key)) {
             var scenario = Jarvis.Orchestrator.Coaching.CoachingScenarios.Get(domain.Key);
             return Validate(new(1, domain.Key, scenario.Title, domain.Instructions, [],
-                [domain.Key == "scenario-presentation" ? AgentRole.CommunicationCoach : AgentRole.InterviewCoach], [new("core_template_practice")],
-                scenario.Turns.Select(t => t.Question).ToArray(), DomainExecutionMode.Template,
+                [scenario.Area == Jarvis.Contracts.CoachingArea.Communication ? AgentRole.CommunicationCoach : AgentRole.InterviewCoach], [new("core_template_practice")],
+                // ADR 0076: the domain template is a preview capped at three prompts; the scenario itself runs every turn.
+                scenario.Turns.Take(3).Select(t => t.Question).ToArray(), DomainExecutionMode.Template,
                 Configuration: new Dictionary<string, string> { ["coachingScenarioId"] = scenario.Key }));
         }
         return Validate(new(1, domain.Key,
