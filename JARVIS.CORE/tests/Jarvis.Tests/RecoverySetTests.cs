@@ -215,8 +215,11 @@ public sealed class RecoverySetTests
     [PosixSudoFact]
     public void Under_umask_022_a_file_in_the_private_directory_is_unreadable_by_another_user()
     {
-        var script = $"umask 022; pwsh -NoProfile -NonInteractive -Command \". '{Path.Combine(Scripts(), "recovery-set-lib.ps1")}'; $d = New-PrivateDirectory /tmp; 'SYNTHETIC-KEY' | Set-Content (Join-Path $d keys.json); $d\"";
-        var made = Run("bash", "-c", script);
+        // The PowerShell goes in its own file so the shell running it under umask 022 never expands its variables.
+        var ps1 = Path.Combine(Path.GetTempPath(), "jarvis-umask-" + Guid.NewGuid().ToString("N") + ".ps1");
+        File.WriteAllText(ps1, $". '{Path.Combine(Scripts(), "recovery-set-lib.ps1")}'\n$d = New-PrivateDirectory /tmp\n'SYNTHETIC-KEY' | Set-Content (Join-Path $d 'keys.json')\n$d\n");
+        var made = Run("bash", "-c", $"umask 022; pwsh -NoProfile -NonInteractive -File '{ps1}'");
+        File.Delete(ps1);
         Assert.True(made.Exit == 0, made.Out);
         var dir = made.Out.Trim().Split('\n').Last().Trim();
         try
@@ -293,7 +296,7 @@ public sealed class RecoverySetTests
                 '--entrypoint id .* -u$'                { '1654'; return }
                 '--entrypoint id .* -g$'                { '1654'; return }
                 'restore-sql-atomic'                    { if ($env:STUB_SQL_FAIL) { $global:LASTEXITCODE = 3 }; return }
-                'find /r -mindepth 1'                   { $env:STUB_COUNT; return }
+                'APP_UID='                              { $env:STUB_COUNT; return }
             }
         }
         """;

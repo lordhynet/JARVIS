@@ -204,10 +204,14 @@ function Copy-RecordingsToVolume([string]$Volume, [string]$Image, [string]$Sourc
 }
 
 # Checked AS the application user: every entry is its own and readable, every directory writable (so supported deletion works).
-# Returns the file count, or -1 when anything is not usable.
+# Returns the file count, or -1 when anything is not usable. The volume root is included, and any error (for example a directory
+# the user cannot list) counts as unusable rather than as an empty volume.
 function Get-UsableRecordingCount([string]$Volume, [string]$Image, [string]$Uid, [string]$Gid) {
-    $check = 'if [ -n "$(find /r -mindepth 1 \( ! -user "$APP_UID" -o ! -readable -o \( -type d ! -writable \) \) -print -quit)" ]; then echo -1; else find /r -type f | wc -l; fi'
+    $check = 'bad=$(find /r \( ! -user "$APP_UID" -o ! -readable -o \( -type d ! -writable \) \) -print -quit 2>&1) || bad=error; ' +
+             'if [ -n "$bad" ]; then echo -1; else n=$(find /r -type f 2>&1 | wc -l) && echo "$n"; fi'
     $out = [string](& docker run --rm --log-driver none --user "${Uid}:${Gid}" -e "APP_UID=$Uid" --entrypoint sh -v "${Volume}:/r" $Image -c $check)
     if ($LASTEXITCODE -ne 0) { return -1 }
-    return [int]$out.Trim()
+    $count = 0
+    if (-not [int]::TryParse($out.Trim(), [ref]$count)) { return -1 }
+    return $count
 }
