@@ -55,7 +55,20 @@ if (verifyAt >= 0)
     verifyKeys = Path.GetFullPath(args[verifyAt + 1]); verifyDatabase = args[verifyAt + 2];
     args = args.Where((_, i) => i < verifyAt || i > verifyAt + 2).ToArray();
 }
-Guard.Require(!(migrateOnly && (writeMarker || verifyKeys is not null)) && !(writeMarker && verifyKeys is not null), 400, "Use one command-line mode at a time.");
+// ADR 0078: owner-run hosting modes. --hosting-mark-restored <set id> (the restore tooling), --hosting-clear-restored (cutover on the
+// new host), --hosting-retire (cutover on the old host) and --hosting-unretire (the rollback runbook). Each prints content-free JSON.
+string? hostingAction = null, hostingSetId = null;
+foreach (var flag in new[] { "--hosting-clear-restored", "--hosting-retire", "--hosting-unretire" })
+    if (args.Contains(flag, StringComparer.Ordinal)) { Guard.Require(hostingAction is null, 400, "Use one hosting mode at a time."); hostingAction = flag; args = args.Where(x => x != flag).ToArray(); }
+var markAt = Array.IndexOf(args, "--hosting-mark-restored");
+if (markAt >= 0)
+{
+    Guard.Require(hostingAction is null && markAt + 1 < args.Length && HostingStates.IsSetId(args[markAt + 1]), 400,
+        "Use --hosting-mark-restored <recovery-set id> on its own.");
+    hostingAction = "--hosting-mark-restored"; hostingSetId = args[markAt + 1];
+    args = args.Where((_, i) => i < markAt || i > markAt + 1).ToArray();
+}
+Guard.Require(new[] { migrateOnly, writeMarker, verifyKeys is not null, hostingAction is not null }.Count(x => x) <= 1, 400, "Use one command-line mode at a time.");
 var builder = WebApplication.CreateBuilder(args);
 var testing = builder.Environment.IsEnvironment("Testing");
 var fixtureOverrides = testing ? builder.Configuration.AsEnumerable().ToList() : null;
@@ -282,8 +295,14 @@ builder.Services.AddSingleton<Jarvis.Api.Privacy.RetentionSettings>();
 builder.Services.AddHostedService<Jarvis.Api.Privacy.RetentionWorker>();
 
 builder.Services.AddCoreObservability(builder.Configuration);
+// ADR 0078 §5: every Core hosted service waits for the startup hosting decision and never starts on an isolated instance.
+builder.Services.AddSingleton<Jarvis.Api.Hosting.HostingMode>();
+builder.Services.AddTransient<Jarvis.Api.Hosting.IsolatedOutboundHandler>();
+builder.Services.ConfigureHttpClientDefaults(b => b.AddHttpMessageHandler<Jarvis.Api.Hosting.IsolatedOutboundHandler>());
+Jarvis.Api.Hosting.GatedHostedService.GateAll(builder.Services);
 var app = builder.Build();
 
+var hostingState = HostingStateSnapshot.Legacy;
 if (storageProvider.Equals("Postgres", StringComparison.OrdinalIgnoreCase))
 {
     await using var db = await app.Services.GetRequiredService<IDbContextFactory<SessionDbContext>>()
@@ -301,13 +320,38 @@ if (storageProvider.Equals("Postgres", StringComparison.OrdinalIgnoreCase))
         Environment.ExitCode = await ProtectedMarkersCli.WriteAsync(app.Services);
         await app.DisposeAsync(); return;
     }
+    if (hostingAction is not null)
+    {
+        var change = hostingAction switch
+        {
+            "--hosting-mark-restored" => await HostingStates.MarkRestoredAsync(db, hostingSetId!, TimeProvider.System),
+            "--hosting-clear-restored" => await HostingStates.ClearRestoredAsync(db),
+            "--hosting-retire" => await HostingStates.RetireAsync(db, TimeProvider.System),
+            _ => await HostingStates.UnretireAsync(db)
+        };
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(change));
+        await app.DisposeAsync(); return;
+    }
+    if (!migrateOnly) hostingState = await HostingStates.ReadAsync(db);
 }
 else
 {
-    Guard.Require(!migrateOnly && !writeMarker && verifyKeys is null, 503, "The designated migrator and the protected-record modes require PostgreSQL storage.");
+    Guard.Require(!migrateOnly && !writeMarker && verifyKeys is null && hostingAction is null, 503,
+        "The designated migrator, the protected-record modes and the hosting modes require PostgreSQL storage.");
     app.Logger.LogWarning("InMemory storage selected. Sessions will be lost when the API stops.");
 }
 if (migrateOnly) { await app.DisposeAsync(); return; }
+// ADR 0078 §5: decide the hosting authority once, before any request or hosted service runs. A refusal stops startup.
+var hostingDecision = Jarvis.Api.Hosting.HostingRoles.Decide(Jarvis.Api.Hosting.HostingRoleSetting.Read(app.Configuration), hostingState);
+if (hostingDecision.Authority is not { } hostingAuthority)
+{
+    app.Logger.LogCritical("Hosting refused to start: {Reason}", hostingDecision.Refusal);
+    Console.Error.WriteLine(hostingDecision.Refusal);
+    await app.DisposeAsync(); Environment.ExitCode = 3; return;
+}
+app.Services.GetRequiredService<Jarvis.Api.Hosting.HostingMode>().Set(hostingAuthority);
+if (hostingAuthority == Jarvis.Api.Hosting.HostingAuthority.Isolated)
+    app.Logger.LogWarning("Isolated hosting: no owner entry, devices, voice, background work or provider dispatch. Health reads only.");
 
 var startedAt = DateTimeOffset.UtcNow;
 var version = Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "0.0.0";
@@ -316,6 +360,7 @@ if (string.IsNullOrWhiteSpace(app.Configuration[ConfigKeys.CoreApiKey]))
     app.Logger.LogWarning("No API key set. Protected endpoints will return 503. Configure {Key} in the private root appsettings.json.",
         ConfigKeys.CoreApiKey);
 
+app.UseMiddleware<Jarvis.Api.Hosting.IsolatedHostingMiddleware>();
 app.UseWebSockets();
 app.UseMiddleware<OperationsMiddleware>();
 app.Use(async (context, next) =>

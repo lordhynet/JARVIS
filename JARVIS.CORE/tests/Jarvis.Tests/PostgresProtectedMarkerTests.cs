@@ -111,7 +111,12 @@ public sealed partial class PostgresSessionTests
 
         // Down() refuses while the marker exists.
         await using (var db = factory.CreateDbContext())
+        {
             await Assert.ThrowsAnyAsync<Exception>(() => db.GetService<IMigrator>().MigrateAsync("20261206044951_InterviewQuestionLineage"));
+            // Later migrations (ADR 0078 HostingState, empty here) roll back before the refusal; restore the current schema.
+            await db.GetService<IMigrator>().MigrateAsync();
+            Assert.Equal(1, await db.ProtectedMarkers.CountAsync());
+        }
 
         using var host = new PostgresApiFactory(database.ConnectionString, manualAgents: true);   // no protection keys configured
         var privacy = host.Services.GetRequiredService<IPrivacyStore>();
