@@ -31,17 +31,29 @@ isolation depends on the **whole** policy.
 1. Open the tailnet policy file and review **every** `acls` and `grants` entry.
 2. Start from `scripts/cloud-host/tailnet-policy.template.json`:
    - replace `owner@example.com` with the owner's login;
-   - tag the Dell (the admin device) `tag:admin`.
-3. **Remove or narrow every broad rule.** Keep only the access you still need, scoped to named users or tags. The template keeps
-   the owner's own devices able to reach each other (`owner@example.com:*`), so nothing unrelated breaks.
-4. Keep the template's `tests` section. When you save, Tailscale runs these tests and **refuses** the policy if a phone or browser
-   (an ordinary owner device) could reach `tag:jarvis-isolated`, or if the admin device couldn't reach it on SSH. A leftover
-   wildcard rule makes the save fail.
+   - set `hosts.jarvis-admin` to the Dell's tailnet IP (`tailscale ip -4` on the Dell), as a `/32`.
+
+   **Do not tag the Dell.** A tagged device loses its user identity, so it would lose the owner's HTTPS access to Core, and
+   during the rehearsal the phones would lose their access to the Dell, which is still the live Core. The Dell stays an ordinary
+   owner device and is picked out as the admin machine by its IP.
+3. **Remove or narrow every broad rule.** Keep only the access you still need, scoped to named users, tags or hosts. The template
+   keeps the owner's own devices able to reach each other (`owner@example.com:*`), so phones still reach the Dell's Core during
+   the rehearsal, and nothing unrelated breaks.
+4. Keep the template's `tests` section. When you save, Tailscale runs these tests and **refuses** the policy if any of these
+   holds:
+   - an ordinary owner device could reach `tag:jarvis-isolated`;
+   - the admin host couldn't reach it on SSH;
+   - an owner device couldn't reach Core's HTTPS (`tag:jarvis-core:443`) or the owner's own devices on 443 (the Dell during the
+     rehearsal).
+
+   A leftover wildcard rule makes the save fail.
 5. After the VM joins:
    - from a phone, check the isolated VM can't be reached;
-   - from the Dell, check `ssh root@<vm>` works.
+   - from the Dell, check `ssh root@<vm>` works;
+   - from a phone, check the Dell's JARVIS still works.
 
-   Record both results; the policy tests alone are not device acceptance.
+   Record all three results; the policy tests alone are not device acceptance.
+6. If the Dell's tailnet IP ever changes, update `hosts.jarvis-admin` before relying on admin SSH.
 
 The repository tests check the template's own `tests` against a simple model of these rules, and check that a copy which keeps a
 wildcard rule fails them.

@@ -37,9 +37,12 @@ public sealed class CloudHostScriptTests
         throw new InvalidOperationException("scripts/cloud-host was not found.");
     }
 
-    private static (int Exit, string Out, string Err) Bash(params string[] args)
+    private static (int Exit, string Out, string Err) Bash(params string[] args) => BashWithPath(null, args);
+
+    private static (int Exit, string Out, string Err) BashWithPath(string? prependPath, params string[] args)
     {
         var start = new ProcessStartInfo("bash") { RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Scripts() };
+        if (prependPath is not null) start.Environment["PATH"] = prependPath + ":" + Environment.GetEnvironmentVariable("PATH");
         foreach (var a in args) start.ArgumentList.Add(a);
         using var process = Process.Start(start)!;
         var output = process.StandardOutput.ReadToEndAsync(); var error = process.StandardError.ReadToEndAsync();
@@ -163,6 +166,92 @@ public sealed class CloudHostScriptTests
         finally { dir.Delete(true); }
     }
 
+    // A fake docker that records every call and answers "id -u/-g" with 1654; a read check succeeds only for 1654.
+    private static DirectoryInfo DockerSpy()
+    {
+        var dir = Directory.CreateTempSubdirectory("jarvis-docker-spy-");
+        var spy = Path.Combine(dir.FullName, "docker");
+        File.WriteAllText(spy, "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"$(dirname \"$0\")/calls.log\"\n" +
+            "case \"$*\" in *'id '*'-u'*|*'-u') echo 1654 ;; *'-g') echo 1654 ;; *'--user 1654:1654'*) exit 0 ;; *) exit 1 ;; esac\n");
+        File.SetUnixFileMode(spy, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return dir;
+    }
+
+    [PosixFact]
+    public void A_settings_preview_runs_no_docker_command_and_writes_nothing()
+    {
+        var spy = DockerSpy(); var dir = Directory.CreateTempSubdirectory("jarvis-preview-");
+        try
+        {
+            var good = TempJson(dir, "good.json", """{ "Hosting": { "Role": "isolated" } }""");
+            var target = Path.Combine(dir.FullName, "out", "appsettings.json");
+            var result = BashWithPath(spy.FullName, "install-settings.sh", good, "--image", "jarvis-api:test", "--target", target, "--dry-run");
+            Assert.Equal(0, result.Exit);
+            Assert.False(File.Exists(Path.Combine(spy.FullName, "calls.log")));   // zero docker executions
+            Assert.False(File.Exists(target));
+            Assert.Contains("PREVIEW ONLY, nothing verified", result.Out);
+            Assert.Contains("-g '<image-gid>' -m 0640", result.Out);
+        }
+        finally { spy.Delete(true); dir.Delete(true); }
+    }
+
+    [PosixSudoFact]
+    public void The_docker_read_check_discards_the_bytes_inside_the_container_with_logging_off()
+    {
+        var spy = DockerSpy(); var dir = Directory.CreateTempSubdirectory("jarvis-dockercheck-");
+        try
+        {
+            var source = TempJson(dir, "settings.json", """{ "Hosting": { "Role": "isolated" }, "Marker": "SYNTHETIC-SECRET-7f3a" }""");
+            var target = "/tmp/jarvis-dockercheck-" + Guid.NewGuid().ToString("N") + "/appsettings.json";
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            var start = new ProcessStartInfo("sudo") { RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Scripts() };
+            foreach (var a in new[] { "-n", "env", "PATH=" + spy.FullName + ":/usr/bin:/bin:/usr/sbin:/sbin", "bash", "install-settings.sh", source,
+                         "--image", "jarvis-api:test", "--target", target })
+                start.ArgumentList.Add(a);
+            using var p = Process.Start(start)!;
+            var output = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd(); p.WaitForExit(60_000);
+            Assert.True(p.ExitCode == 0, output);
+            Assert.DoesNotContain("SYNTHETIC-SECRET-7f3a", output);
+            var calls = File.ReadAllLines(Path.Combine(spy.FullName, "calls.log"));
+            Assert.All(calls, c => Assert.Contains("--log-driver none", c));
+            var reads = calls.Where(c => c.Contains("/probe")).ToList();
+            Assert.Equal(2, reads.Count);   // the app identity, then 65534
+            Assert.All(reads, c => Assert.Contains("cat /probe >/dev/null 2>&1", c));
+            using var cleanup = Process.Start("sudo", ["-n", "rm", "-rf", Path.GetDirectoryName(target)!]); cleanup.WaitForExit(10_000);
+        }
+        finally { spy.Delete(true); dir.Delete(true); }
+    }
+
+    [PosixFact]
+    public void Ssh_check_refuses_a_match_block_or_any_login_that_keeps_passwords()
+    {
+        const string sshd = "/usr/sbin/sshd";
+        if (!File.Exists(sshd) || !File.Exists("/usr/bin/ssh-keygen")) return;   // not installed on this runner
+        var dir = Directory.CreateTempSubdirectory("jarvis-sshcheck-");
+        try
+        {
+            var conf = Directory.CreateDirectory(Path.Combine(dir.FullName, "conf.d"));
+            var key = Path.Combine(dir.FullName, "host_ed25519");
+            using (var keygen = Process.Start("/usr/bin/ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", key])) keygen!.WaitForExit(30_000);
+            var main = Path.Combine(dir.FullName, "sshd_config");
+            File.WriteAllText(main, $"Include {conf.FullName}/*.conf\nHostKey {key}\n");
+            File.Copy(Path.Combine(Scripts(), "sshd-00-jarvis.conf"), Path.Combine(conf.FullName, "00-jarvis.conf"));
+            File.WriteAllText(Path.Combine(conf.FullName, "50-cloud-init.conf"), "PasswordAuthentication yes\nKbdInteractiveAuthentication yes\n");
+            (int Exit, string Out, string Err) Check() => Bash("check-sshd.sh", "--config", main, "--sshd", sshd, "--users", "root ubuntu");
+
+            Assert.Equal(0, Check().Exit);   // the global 50-versus-00 case passes
+
+            var userMatch = Path.Combine(conf.FullName, "70-user.conf");
+            File.WriteAllText(userMatch, "Match User ubuntu\n    PasswordAuthentication yes\n");
+            var refusedUser = Check(); Assert.Equal(4, refusedUser.Exit); Assert.Contains("Match block", refusedUser.Err);
+            File.Delete(userMatch);
+
+            File.WriteAllText(Path.Combine(conf.FullName, "70-address.conf"), "Match Address 203.0.113.0/24\n    KbdInteractiveAuthentication yes\n");
+            var refusedAddress = Check(); Assert.Equal(4, refusedAddress.Exit); Assert.Contains("Match block", refusedAddress.Err);
+        }
+        finally { dir.Delete(true); }
+    }
+
     [PosixFact]
     public void The_ssh_drop_in_wins_over_a_later_password_enabling_snippet()
     {
@@ -198,8 +287,10 @@ public sealed class CloudHostScriptTests
     }
 
     // A minimal model of Tailscale ACL accept rules: users own their untagged devices; tags name tagged devices; "*" matches all.
-    private sealed record Device(string? User, string? Tag);
-    private static bool Selects(string selector, Device d) => selector == "*" || (selector.StartsWith("tag:") ? d.Tag == selector : d.Tag is null && d.User == selector);
+    private sealed record Device(string? User, string? Tag, string? Host = null);
+    // Host aliases (names in "hosts", no "@" and no "tag:") select a device by its IP; users select their untagged devices.
+    private static bool Selects(string selector, Device d) => selector == "*" ||
+        (selector.StartsWith("tag:") ? d.Tag == selector : selector.Contains('@') ? d.Tag is null && d.User == selector : d.Host == selector);
     private static bool Allows(System.Text.Json.JsonElement policy, Device src, Device dst, int port) =>
         policy.GetProperty("acls").EnumerateArray().Any(rule =>
             rule.GetProperty("action").GetString() == "accept" &&
@@ -211,7 +302,8 @@ public sealed class CloudHostScriptTests
                 return Selects(selector, dst) && (ports == "*" || ports.Split(',').Contains(port.ToString()));
             }));
 
-    private static Device Named(string selector) => selector.StartsWith("tag:") ? new(null, selector) : new(selector, null);
+    private static Device Named(string selector) =>
+        selector.StartsWith("tag:") ? new(null, selector) : selector.Contains('@') ? new(selector, null) : new(null, null, selector);
 
     private static List<string> FailedPolicyTests(System.Text.Json.JsonElement policy)
     {
@@ -236,6 +328,14 @@ public sealed class CloudHostScriptTests
         var json = File.ReadAllText(Path.Combine(Scripts(), "tailnet-policy.template.json"));
         using var template = System.Text.Json.JsonDocument.Parse(json);
         Assert.Empty(FailedPolicyTests(template.RootElement));
+        // E350-7: the Dell stays an owner device and is the admin host by IP; it keeps Core HTTPS and gets SSH. A phone gets neither isolated port.
+        var dell = new Device("owner@example.com", null, "jarvis-admin"); var phone = new Device("owner@example.com", null);
+        Assert.True(Allows(template.RootElement, dell, Named("tag:jarvis-core"), 443));
+        Assert.True(Allows(template.RootElement, dell, Named("tag:jarvis-isolated"), 22));
+        Assert.True(Allows(template.RootElement, phone, dell, 443));          // phones still reach the Dell during the rehearsal
+        Assert.False(Allows(template.RootElement, phone, Named("tag:jarvis-isolated"), 22));
+        Assert.False(Allows(template.RootElement, phone, Named("tag:jarvis-isolated"), 443));
+        Assert.False(json.Contains("tag:admin"));
         Assert.False(template.RootElement.TryGetProperty("grants", out _));
         Assert.DoesNotContain("\"*\"", json);
         Assert.DoesNotContain("*:*", json);
