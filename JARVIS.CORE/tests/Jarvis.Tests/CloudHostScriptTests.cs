@@ -24,6 +24,16 @@ public sealed class PosixSudoFactAttribute : FactAttribute
     }
 }
 
+/// <summary>Linux with OpenSSH server tools; otherwise reported as skipped, never as a silent pass.</summary>
+public sealed class PosixSshdFactAttribute : FactAttribute
+{
+    public PosixSshdFactAttribute()
+    {
+        if (OperatingSystem.IsWindows()) Skip = "POSIX only.";
+        else if (!File.Exists("/usr/sbin/sshd") || !File.Exists("/usr/bin/ssh-keygen")) Skip = "Needs /usr/sbin/sshd and ssh-keygen.";
+    }
+}
+
 /// <summary>ADR 0078 slice 3: the cloud host scripts are dry-run checked and fail closed. No command is executed for real.</summary>
 public sealed class CloudHostScriptTests
 {
@@ -222,11 +232,10 @@ public sealed class CloudHostScriptTests
         finally { spy.Delete(true); dir.Delete(true); }
     }
 
-    [PosixFact]
+    [PosixSshdFact]
     public void Ssh_check_refuses_a_match_block_or_any_login_that_keeps_passwords()
     {
         const string sshd = "/usr/sbin/sshd";
-        if (!File.Exists(sshd) || !File.Exists("/usr/bin/ssh-keygen")) return;   // not installed on this runner
         var dir = Directory.CreateTempSubdirectory("jarvis-sshcheck-");
         try
         {
@@ -250,6 +259,13 @@ public sealed class CloudHostScriptTests
             File.WriteAllText(address, "Match Address 198.51.100.0/24\n    KbdInteractiveAuthentication yes\n");   // not a sampled address
             var refusedAddress = Check(); Assert.Equal(4, refusedAddress.Exit); Assert.Contains("Match block", refusedAddress.Err);
             File.Delete(address);
+            // Quoted values are valid sshd syntax; each auth directive, quoted, in an unsampled tailnet range, refuses.
+            foreach (var directive in new[] { "PasswordAuthentication", "KbdInteractiveAuthentication", "ChallengeResponseAuthentication" })
+            {
+                File.WriteAllText(address, "Match Address 100.64.88.0/24\n    " + directive + " \"yes\"\n");
+                var quoted = Check(); Assert.Equal(4, quoted.Exit); Assert.Contains("other than no", quoted.Err);
+            }
+            File.Delete(address);
             Assert.Equal(0, Check().Exit);
 
             // A drop-in that includes a second file holding the Match: refused as a nested Include, before reload.
@@ -271,11 +287,10 @@ public sealed class CloudHostScriptTests
         finally { dir.Delete(true); }
     }
 
-    [PosixFact]
+    [PosixSshdFact]
     public void The_ssh_drop_in_wins_over_a_later_password_enabling_snippet()
     {
         const string sshd = "/usr/sbin/sshd";
-        if (!File.Exists(sshd) || !File.Exists("/usr/bin/ssh-keygen")) return;   // not installed on this runner
         var dir = Directory.CreateTempSubdirectory("jarvis-sshd-");
         try
         {

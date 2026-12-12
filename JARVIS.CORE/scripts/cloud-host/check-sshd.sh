@@ -47,8 +47,10 @@ scan_file() { # file depth
           for f in $pattern; do [[ -f "$f" ]] && scan_file "$f" 1; done
         done ;;
       passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication)
-        if [[ $in_match -eq 1 && "${value,,}" == yes* ]]; then
-          refuse "a Match block re-enables password or keyboard-interactive login ($file)."
+        # Quotes are valid sshd syntax ("yes"), so strip them; then inside a Match accept only exactly "no", whatever the spelling.
+        local v="${value,,}"; v="${v//\"/}"; v="${v//\'/}"; v="${v%%[[:space:]]*}"
+        if [[ $in_match -eq 1 && "$v" != "no" ]]; then
+          refuse "a Match block sets password or keyboard-interactive login to something other than no ($file)."
         fi ;;
     esac
   done < "$file"
