@@ -79,6 +79,8 @@ jobs:
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           global-json-file: JARVIS.CORE/global.json
+      - name: age for the recovery-set tests (Ubuntu archive)
+        run: sudo apt-get install -y --no-install-recommends age
       - name: Core and PostgreSQL tests
         working-directory: JARVIS.CORE
         run: dotnet test Jarvis.sln --logger 'trx;LogFileName=ci.trx' -- xUnit.MaxParallelThreads=2

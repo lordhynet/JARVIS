@@ -10,7 +10,7 @@ here is automated against live data.
 4. D1 is accepted.
 5. The owner gives the go-ahead for cutover.
 
-Slice 1 (the encrypted recovery set) is **not built yet**. The steps that need it are marked *(slice 1)*.
+The recovery-set scripts (slice 1) are `scripts/capture-recovery-set.ps1`, `decrypt-recovery-set.ps1` and `restore-recovery-set.ps1`, described in §5.
 
 ## 0. Before creating anything
 
@@ -94,8 +94,8 @@ wildcard rule fails them.
 
 ## 5. Rehearsal and D1 (isolated)
 
-1. *(slice 1)* On the Dell, briefly stop the API, capture the recovery set, then start the API again.
-2. *(slice 1)* On the admin device, decrypt the set and stream it to the VM's restore over SSH.
+1. On the Dell, run `pwsh scripts/capture-recovery-set.ps1 -Recipient <age1... public key>`. It stops the API for the dump and the recordings copy, starts it again even if a step fails, and writes `<set id>.age` plus a secret-free `<set id>.manifest.json` to `backups/`. The public key comes from `age-keygen -y <identity file>`.
+2. On the admin device (the Dell), run `pwsh scripts/decrypt-recovery-set.ps1 -SetPath <set>.age -IdentityPath <identity file> -OutputPath set.tar`. It verifies every file, the recording count and the key inventory. Copy `set.tar` to the VM over SSH and run `pwsh scripts/restore-recovery-set.ps1 -ArchivePath set.tar -ProjectName <isolated project> -NewDatabaseName jarvis_restore_<name> -KeysOutput /opt/jarvis/retained-keys.json`, with the api container created but stopped. Before changing anything it proves the target: the settings say `isolated`, the project's api is stopped, and its recordings volume belongs to that project and is empty. It refuses an encrypted archive or anything that looks like an identity. It commits the data and its restored marker in one transaction, copies the recordings owned by the app user (checked as that user), and writes the retained keys owner-only. Delete `set.tar` on both machines afterwards.
 3. Start Core on the VM. It must log the isolated warning. `GET /health` answers; everything else returns 503.
 4. Run `--hosting-mark-restored <set id>` if the restore tooling didn't, then run the complete `docs/PROTECTED_RECOVERY.md`
    checklist. Record three things separately: the script passed, D1 accepted, and cutover approved.
@@ -106,7 +106,7 @@ Run these tests:
 - `sudo reboot`, then check Core comes back isolated, with no duplicate work;
 - a Droplet power off and on;
 - a short tailnet cut;
-- nightly recovery sets arriving off the VM *(slice 1)*, with one of them restored.
+- nightly recovery sets (`capture-recovery-set.ps1` on the VM) arriving off the VM, with one of them restored.
 
 The Dell stays authoritative throughout.
 
@@ -114,7 +114,7 @@ The Dell stays authoritative throughout.
 
 **On the Dell (fence it first):**
 1. Stop the API.
-2. Capture the final recovery set *(slice 1)*.
+2. Capture the final recovery set (`capture-recovery-set.ps1`).
 3. Run `--hosting-retire` against the Dell's database.
 4. Run `docker update --restart=no jarvis-api-1 jarvis-postgres-1`.
 5. Run `tailscale serve reset` on the Dell.
@@ -122,7 +122,7 @@ The Dell stays authoritative throughout.
    authoritative.
 
 **On the VM:**
-1. Restore the final set *(slice 1)* and run `--hosting-clear-restored`.
+1. Decrypt the final set on the admin device, restore it on the VM (`restore-recovery-set.ps1`), and run `--hosting-clear-restored`.
 2. Set `"Role": "authoritative"` and production settings.
 3. Change the VM's tag to `tag:jarvis-core`.
 4. Run `sudo bash configure-serve.sh --role authoritative`.
