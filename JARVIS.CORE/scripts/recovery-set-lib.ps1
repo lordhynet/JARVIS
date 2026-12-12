@@ -10,6 +10,68 @@ $script:RecoveryFiles = @('db.dump', 'recordings.tar', 'keys.json')
 # Windows ships bsdtar in System32, which understands drive paths; a Git-for-Windows tar earlier on PATH does not.
 $script:Tar = if ($IsWindows) { Join-Path $env:SystemRoot 'System32' 'tar.exe' } else { 'tar' }
 
+# E351-1: every plaintext file (staging, the archive, a verification copy) lives in a directory that is owner-only from creation.
+# Linux: mkdir -m 0700, then the mode is checked. Windows: an owner-only ACL with inheritance removed, set before any byte is
+# written. A failure to secure the directory removes it and throws before any key or database byte is written.
+function New-PrivateDirectory([string]$Parent = [IO.Path]::GetTempPath()) {
+    if (-not (Test-Path -LiteralPath $Parent -PathType Container)) { throw "The parent directory $Parent does not exist." }
+    $path = Join-Path $Parent ('jarvis-private-' + [guid]::NewGuid().ToString('N'))
+    if ($IsWindows) {
+        New-Item -ItemType Directory -Path $path | Out-Null
+        try {
+            $acl = [System.Security.AccessControl.DirectorySecurity]::new()
+            $acl.SetAccessRuleProtection($true, $false)
+            $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($me, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+            Set-Acl -LiteralPath $path -AclObject $acl
+            $rules = @((Get-Acl -LiteralPath $path).Access)
+            if ($rules.Count -ne 1 -or $rules[0].IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]) -ne $me) { throw 'unexpected access rules' }
+        } catch { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue; throw "Could not make $path owner-only: $($_.Exception.Message)" }
+    } else {
+        & mkdir -m 0700 -- $path
+        if ($LASTEXITCODE -ne 0) { throw "Could not create the private directory $path." }
+        $mode = (& stat -c '%a' -- $path)
+        if ($mode -ne '700') { Remove-Item -LiteralPath $path -Recurse -Force; throw "Could not make $path owner-only (mode $mode)." }
+    }
+    return $path
+}
+
+# Publish a file owner-only without a permissive intermediate: Linux creates it with mode 0600 (install); Windows creates it
+# empty, makes it owner-only, then writes. Refuses to overwrite.
+function Publish-PrivateFile([string]$Source, [string]$Target) {
+    if (Test-Path -LiteralPath $Target) { throw "Refusing to overwrite $Target." }
+    if ($IsWindows) {
+        [IO.File]::WriteAllBytes($Target, [byte[]]::new(0))
+        try {
+            $acl = [System.Security.AccessControl.FileSecurity]::new()
+            $acl.SetAccessRuleProtection($true, $false)
+            $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($me, 'FullControl', 'Allow'))
+            Set-Acl -LiteralPath $Target -AclObject $acl
+            [IO.File]::WriteAllBytes($Target, [IO.File]::ReadAllBytes($Source))
+        } catch { Remove-Item -LiteralPath $Target -Force -ErrorAction SilentlyContinue; throw }
+    } else {
+        & install -m 0600 -T -- $Source $Target
+        if ($LASTEXITCODE -ne 0) { throw "Could not publish $Target owner-only." }
+    }
+}
+
+# E351-2: one explicit Compose project names the whole target: its single api container, that container's image and its named
+# /app/recordings volume, which must carry the same project label. The database is reached through the same project.
+function Resolve-JarvisTarget([string]$ProjectName) {
+    if ($ProjectName -notmatch '^[a-z0-9][a-z0-9_-]{0,62}$') { throw 'Give an explicit Compose project name (-ProjectName).' }
+    $names = @(& docker ps -a --filter "label=com.docker.compose.project=$ProjectName" --filter 'label=com.docker.compose.service=api' --format '{{.Names}}' | Where-Object { $_ })
+    if ($LASTEXITCODE -ne 0 -or $names.Count -ne 1) { throw "Expected exactly one api container in project $ProjectName; found $($names.Count)." }
+    $api = $names[0]
+    $running = ((& docker inspect -f '{{.State.Running}}' $api) -eq 'true')
+    $image = [string](& docker inspect -f '{{.Config.Image}}' $api)
+    $volume = [string](& docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/recordings"}}{{.Name}}{{end}}{{end}}' $api)
+    if (-not $volume) { throw "$api has no named /app/recordings volume." }
+    $owner = [string](& docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}' $volume)
+    if ($owner -ne $ProjectName) { throw "The recordings volume $volume belongs to project '$owner', not $ProjectName." }
+    return [pscustomobject]@{ Project = $ProjectName; Api = $api; Image = $image; RecordingsVolume = $volume; Running = $running }
+}
+
 function Test-AgeRecipient([string]$Recipient) {
     # Classic X25519 (age1 + 58 bech32 characters) or age 1.4's default post-quantum hybrid (age1pq1...).
     return $Recipient -cmatch '^age1(pq1)?[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58,2500}$'
@@ -82,9 +144,11 @@ function New-RecoveryManifest {
 
 # Tar the staging folder and encrypt it to the recipient. The plaintext tar is removed afterwards.
 function Protect-RecoverySet {
-    param([Parameter(Mandatory)][string]$Staging, [Parameter(Mandatory)][string]$Recipient, [Parameter(Mandatory)][string]$Target, [string]$Age = 'age')
+    param([Parameter(Mandatory)][string]$Staging, [Parameter(Mandatory)][string]$Recipient, [Parameter(Mandatory)][string]$Target,
+          [Parameter(Mandatory)][string]$WorkDirectory, [string]$Age = 'age')
     if (-not (Test-AgeRecipient $Recipient)) { throw 'The recipient must be an age public key (age1...). Never pass an identity here.' }
-    $plain = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Target))) ('.' + [guid]::NewGuid().ToString('N') + '.tar')
+    # The plaintext archive stays in the caller's private work directory; only the encrypted output goes to $Target.
+    $plain = Join-Path $WorkDirectory ('set-' + [guid]::NewGuid().ToString('N') + '.tar')
     try {
         & $script:Tar -cf $plain -C $Staging manifest.json db.dump recordings.tar keys.json
         if ($LASTEXITCODE -ne 0) { throw 'Could not build the recovery set archive.' }
@@ -128,4 +192,22 @@ function Test-RecoverySet([string]$Directory) {
         } catch { $failures.Add('keys.json is unreadable: ' + $_.Exception.Message) }
     }
     return $failures
+}
+
+# E351-4: copy recordings into a project's volume owned by the image's application user, with owner-only modes. Runs the image as
+# root only for the copy and chown; nothing broader than the application user gains access.
+function Copy-RecordingsToVolume([string]$Volume, [string]$Image, [string]$Source, [string]$Uid, [string]$Gid) {
+    if ($Uid -notmatch '^[1-9][0-9]*$' -or $Gid -notmatch '^[1-9][0-9]*$') { throw 'The application UID/GID must be non-root numbers.' }
+    & docker run --rm --log-driver none --user 0 --entrypoint sh -v "${Volume}:/dst" -v "${Source}:/src:ro" $Image `
+        -c "cp -a /src/. /dst/ && chown -R ${Uid}:${Gid} /dst && chmod -R u=rwX,go= /dst"
+    if ($LASTEXITCODE -ne 0) { throw "Could not copy the recordings into $Volume." }
+}
+
+# Checked AS the application user: every entry is its own and readable, every directory writable (so supported deletion works).
+# Returns the file count, or -1 when anything is not usable.
+function Get-UsableRecordingCount([string]$Volume, [string]$Image, [string]$Uid, [string]$Gid) {
+    $check = 'if [ -n "$(find /r -mindepth 1 \( ! -user "$APP_UID" -o ! -readable -o \( -type d ! -writable \) \) -print -quit)" ]; then echo -1; else find /r -type f | wc -l; fi'
+    $out = [string](& docker run --rm --log-driver none --user "${Uid}:${Gid}" -e "APP_UID=$Uid" --entrypoint sh -v "${Volume}:/r" $Image -c $check)
+    if ($LASTEXITCODE -ne 0) { return -1 }
+    return [int]$out.Trim()
 }
