@@ -403,7 +403,7 @@ public sealed class RecoverySetTests
             var log = Path.Combine(dir.FullName, "psql.log");
             void Exe(string name, string body) { var p = Path.Combine(bin, name); File.WriteAllText(p, "#!/bin/sh\n" + body); File.SetUnixFileMode(p, (UnixFileMode)0b111_101_101); }
             // psql stand-in: records every SQL stream it receives and answers the marker read-back with the set id.
-            Exe("psql", $"case \"$*\" in *-c*) echo set-x ;; *) cat >> '{log}' ;; esac\n");
+            Exe("psql", $"case \"$*\" in *-c*) echo set-x ;; *) while [ $# -gt 0 ]; do if [ \"$1\" = -f ]; then cat \"$2\" >> '{log}'; fi; shift; done ;; esac\n");
             var dump = Path.Combine(dir.FullName, "db.dump"); File.WriteAllText(dump, "synthetic");
             var script = Path.Combine(Scripts(), "restore-sql-atomic.sh");
             var env = new Dictionary<string, string> { ["PATH"] = bin + ":" + Environment.GetEnvironmentVariable("PATH") };
@@ -419,6 +419,18 @@ public sealed class RecoverySetTests
                 Assert.Contains("pg_restore did not complete", r.Out);
                 Assert.False(File.Exists(log));                                                     // nothing was sent to the database
             }
+
+            // E351-6: pg_restore completes, but reading its SQL fails after a valid prefix: no marker, no COMMIT, psql never starts.
+            Exe("fake-pg-restore", "printf 'CREATE TABLE public.\"HostingState\" (\"Id\" int PRIMARY KEY);\\nCREATE TABLE later (x int);\\n' > \"$4\"\n");
+            Exe("fake-cat", "head -n 1 \"$1\"; echo 'synthetic read error' >&2; exit 18\n");
+            env["PG_RESTORE"] = Path.Combine(bin, "fake-pg-restore");
+            env["JARVIS_TEST_CAT"] = Path.Combine(bin, "fake-cat");
+            var readFail = Run("sh", env, script, dump, "set-x");
+            Assert.Equal(5, readFail.Exit);
+            Assert.Contains("could not be read completely", readFail.Out);
+            Assert.DoesNotContain("Restored with marker", readFail.Out);
+            Assert.False(File.Exists(log));
+            env.Remove("JARVIS_TEST_CAT");
 
             Exe("fake-pg-restore", "echo 'SELECT 1;' > \"$4\"\n");                                  // control: a complete producer
             var ok = Run("sh", env, script, dump, "set-x");
@@ -533,6 +545,19 @@ public sealed partial class PostgresSessionTests
                     new() { ["PG_RESTORE"] = fake }, "sh", "/s/restore-sql-atomic.sh", "/d/db.dump", "set-producer");
                 Assert.True(r.Exit == 4, r.Out);
                 Assert.Contains("pg_restore did not complete", r.Out);
+                await using var conn = new NpgsqlConnection(target.ConnectionString); await conn.OpenAsync();
+                await using var tables = new NpgsqlCommand("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'", conn);
+                Assert.Equal(0L, (long)(await tables.ExecuteScalarAsync())!);
+            }
+
+            // E351-6: the complete SQL exists but reading it fails after a valid prefix (60 lines, then exit 18): nothing is kept.
+            File.WriteAllText(Path.Combine(dir.FullName, "fake-cat.sh"), "#!/bin/sh\nhead -n 60 \"$1\"\nexit 18\n");
+            File.SetUnixFileMode(Path.Combine(dir.FullName, "fake-cat.sh"), (UnixFileMode)0b111_101_101);
+            await using (var target = await TestDatabase.CreateAsync(initializeSchema: false))
+            {
+                var r = InPostgresImage(new NpgsqlConnectionStringBuilder(target.ConnectionString), dir.FullName,
+                    new() { ["JARVIS_TEST_CAT"] = "/d/fake-cat.sh" }, "sh", "/s/restore-sql-atomic.sh", "/d/db.dump", "set-read");
+                Assert.True(r.Exit == 5, r.Out);
                 await using var conn = new NpgsqlConnection(target.ConnectionString); await conn.OpenAsync();
                 await using var tables = new NpgsqlCommand("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'", conn);
                 Assert.Equal(0L, (long)(await tables.ExecuteScalarAsync())!);
