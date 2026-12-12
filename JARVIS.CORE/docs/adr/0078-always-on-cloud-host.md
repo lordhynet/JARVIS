@@ -1,6 +1,12 @@
 # ADR 0078: an always-on cloud host for Core
 
-Status: **proposed, revision 2** (12 December 2026). R2 answers E348-1 to E348-3:
+Status: **proposed, revision 3** (12 December 2026).
+
+R3 answers E348-2 (remaining) and E348-4:
+- an invalid `Hosting:Role` refuses to start, and a missing role is legacy-only, below the restored and retired rules (§5);
+- the age private identity never reaches the VM; decryption is on the admin device only (§4).
+
+R2 answered E348-1 to E348-3:
 - the recovery set now includes recordings and every key (§4);
 - one fail-closed mode separates an isolated rehearsal from the single authoritative Core, with a fence on the old host (§5 and
   §6);
@@ -79,8 +85,17 @@ schema version and a hash of the manifest. It contains:
 3. the key inventory from §3, as IDs, plus the encrypted key bundle;
 4. a manifest with counts, hashes, and the backup's age against the RPO.
 
-**Encryption:** the set is encrypted with age to the owner's public key. The private key never sits on the VM. To restore, the owner
-decrypts on the admin device, or in a one-time session on the VM that removes the key afterwards and records that it did.
+**Encryption:** the set is encrypted with age to the owner's public key. The VM holds only the public recipient. The age private
+identity **never reaches the cloud VM**: not as a file, a temporary file, an environment variable, a command-line argument or a log
+line.
+
+**Restoring:**
+- the owner decrypts on the admin device;
+- the decrypted data goes to the VM over SSH on Tailscale (the reviewed encrypted channel), directly into the restore;
+- decrypted copies on the admin device are removed afterwards.
+
+Deleting a key after use is not offered as a substitute for this boundary. The application keys that Core needs while running are
+separate (§3).
 
 **Where it's stored:**
 - on the VM, where only the last few are kept;
@@ -103,8 +118,17 @@ There is no global isolation guard today, so slice 2 adds one setting, **`Hostin
 | Value | What Core does |
 |---|---|
 | `isolated` | **Closed:** normal owner entry, device connections, voice, every background producer (workflow, agent, calendar, career follow-up, push, travel, FX refresh, Home Assistant) and every provider dispatch. **Open:** health, the restore-drill and diagnostic routes, reachable only from the admin device. |
-| `authoritative` | Today's behaviour. |
-| missing or invalid | `authoritative` on an existing install, for compatibility with the Dell. A **restored** database (one carrying a recovery-set identity that hasn't been cleared) refuses to start unless the value is set explicitly. |
+| `authoritative` | Today's behaviour, unless the database is restored or retired (below). |
+| **supplied but invalid** (any other string, including typos, empty, whitespace or a different case) | **Core refuses to start**, on every database, before any route, producer or provider starts. An invalid value never grants authority or dispatch. |
+| **missing** (the key is absent) | **Legacy compatibility only:** the Dell's existing install, whose database carries neither a recovery-set identity nor a retirement marker, keeps today's behaviour, so the release that adds the setting doesn't break live. A database that **is** restored or retired refuses to start without an explicit valid role. The VM setup scripts always write the role explicitly. |
+
+**Precedence:**
+1. a retirement marker forces `isolated`, whatever the role says;
+2. a restored identity that hasn't been cleared requires an explicit valid role and allows `authoritative` only after the owner
+   clears it at cutover;
+3. only then does the role apply.
+
+Missing-role compatibility can't override 1 or 2.
 
 **Retirement marker.** At cutover, after the final recovery set is captured, the old host's database gets a **retirement marker**.
 A Core whose database carries the marker refuses `authoritative` and behaves as `isolated`. Only the rollback runbook clears it,
@@ -163,6 +187,13 @@ doesn't assume a durable deletion journal exists. If evidence is missing, normal
 - **Recordings:** a synthetic recovery set with a non-empty recording and its database row restores and decrypts through the
   recording path. A missing file, a missing key or a hash mismatch fails the restore.
 - **Old host can't regain authority:** a database with the retirement marker refuses `authoritative` after a restart.
+- **The role matrix:** each supported role, a typo, empty, whitespace, a different case and other invalid values is tested against
+  legacy, restored, promoted (restored identity cleared) and retired databases:
+  - invalid values always refuse to start;
+  - a missing role works only on a legacy database;
+  - the retired and restored rules win over the role.
+- **Backup key boundary:** the VM backup path needs only the public recipient. The restore interface runs the decryption on the
+  admin device, and a test fails if the restore script on the VM asks for or accepts an age identity.
 - **Restored database needs a role:** a restored database with no role set refuses to start.
 - **Isolated is closed:** in `isolated`, a device or owner-entry request is refused, every producer stays idle, and a provider
   dispatch is refused before any HTTP call (no paid call in tests).
