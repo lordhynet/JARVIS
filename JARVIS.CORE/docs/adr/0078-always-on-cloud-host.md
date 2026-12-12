@@ -187,11 +187,19 @@ doesn't assume a durable deletion journal exists. If evidence is missing, normal
 - **Limits:** Docker log rotation, and a warning at 80% disk.
 - **Deploys:** the existing image override file and rehearsal, run on the VM.
 
+## Owner answers
+
+1. **Provider:** "Go with digital ocean" (12 December), the GitHub Student Developer Pack credit. **Region:** London (`LON1`), as
+   proposed alongside it. Section 1 still applies: a plain Droplet with Docker Engine and no DigitalOcean-specific service in the
+   runtime path, so another provider remains a re-run of the same migration. The owner creates the account and claims the credit;
+   no account or resource is created on their behalf.
+
 ## Owner questions
 
-1. **Provider and region:** which provider, and must it be a UK region?
-2. **Monthly hosting limit:** for the VM plus backup storage.
-3. **Off-site backups:** object storage with the same provider in another region, or a different provider?
+1. **Region confirmation:** London is assumed. Say if another region is preferred.
+2. **Monthly hosting limit:** for the VM plus backup storage, once the credit runs out.
+3. **Off-site backups:** DigitalOcean Spaces in another region (for example Amsterdam, `AMS3`) with a separate access key, or a
+   different provider? The proposal is Spaces in Amsterdam.
 4. **Rollback window:** is 14 days right?
 5. **Pauses:** may the nightly recovery set pause JARVIS for a minute or two at a quiet hour (for example 04:00)?
 
