@@ -704,6 +704,29 @@ namespace Jarvis.Persistence.Migrations
                     b.ToTable("GeneratedPracticeQuestions", (string)null);
                 });
 
+            modelBuilder.Entity("Jarvis.Persistence.HostingStateRow", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("RestoredAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("RestoredSetId")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<DateTimeOffset?>("RetiredAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("HostingState", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_HostingState_Single", "\"Id\"=1");
+                        });
+                });
+
             modelBuilder.Entity("Jarvis.Persistence.InterviewQuestionRow", b =>
                 {
                     b.Property<string>("OwnerScope")

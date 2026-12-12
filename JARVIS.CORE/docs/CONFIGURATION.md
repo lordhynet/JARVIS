@@ -332,3 +332,32 @@ Travel can bypass quiet hours only during opted-in saved-route windows. Set Noti
 Authentication:RequireEnrolledBrowser defaults false. Enroll the owner browser and verify reconnect, audio and five-minute scoped owner elevation before enabling it. Native kind/tags never confer owner-browser identity. See ADR 0013 for revocation, erasure, Core-key rotation and recovery; changing the flag is a separate operator rollout, not part of local implementation.
 
 An invalid Authentication:RequireEnrolledBrowser value fails Core startup. Invalid values introduced by configuration reload return 503 until corrected to true/false; this remains fail-closed. Browser enrollment refuses reuse of a non-browser registration ID, including a native identity with a revoked credential. Choose a new browser ID instead.
+
+## Hosting role (ADR 0078)
+
+`Hosting:Role` decides whether this Core is the single authoritative JARVIS or an isolated copy. Core decides it once at startup,
+before any request or background work.
+
+| Value | Behaviour |
+|---|---|
+| `"authoritative"` | Normal operation. |
+| `"isolated"` | Only `GET /health` and `GET /health/ready` answer. Every other request gets 503. No Core background service starts, so nothing schedules, pushes, prunes or calls a provider. |
+| Missing | Normal operation, **only** on a database that is neither restored nor retired (today's Dell install). |
+| Anything else (typo, empty, spaces, a different case) | **Core refuses to start** (exit code 3). |
+
+The database's hosting state takes precedence over the role:
+- **A retired database** always runs isolated. Without an explicit role, it refuses to start.
+- **A restored database** (with a recovery-set identity that hasn't been cleared) needs an explicit role. It refuses
+  `authoritative` until its identity is cleared at cutover.
+
+Owner-run modes print content-free JSON and exit. They need PostgreSQL storage, and you use one per run:
+
+| Mode | Run by | When |
+|---|---|---|
+| `--hosting-mark-restored <set id>` | The restore tooling | On a restored copy |
+| `--hosting-clear-restored` | The cutover runbook | On the new host, after D1 acceptance and the owner's go-ahead |
+| `--hosting-retire` | The cutover runbook | On the old host, after the final recovery set |
+| `--hosting-unretire` | The rollback runbook | Only after the reconciliation in ADR 0078 §8 |
+
+The `HostingState` table holds no personal data. It is never exported and is kept through erasure, so a retired host stays
+retired. The migration's rollback refuses while it holds a marker or an identity.

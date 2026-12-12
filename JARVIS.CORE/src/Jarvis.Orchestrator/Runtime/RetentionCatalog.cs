@@ -13,6 +13,8 @@ public enum RetentionClass
     Ephemeral,
     /// <summary>The ADR 0073 restore marker: never exported, cleared by erasure.</summary>
     Marker,
+    /// <summary>ADR 0078 hosting state: no personal data, never exported, and kept through erasure so a retired host stays retired.</summary>
+    Hosting,
     /// <summary>Removed when its named parent is purged.</summary>
     Cascade,
     /// <summary>A content-free receipt or tombstone that stops a request running twice; never deleted before erasure.</summary>
@@ -51,6 +53,7 @@ public static class RetentionCatalog
         ["LabSourceChanges"] = Accounting("append-only, content-free audit of source actions, kept"),
         ["ForgeProgrammes"] = Owner(), ["ForgeCheckIns"] = Owner(), ["ForgeCapacity"] = Owner(),
         ["ProtectedMarkers"] = new(RetentionClass.Marker, "never exported; cleared by erasure"),
+        ["HostingState"] = new(RetentionClass.Hosting, "no personal data; never exported; kept through erasure (ADR 0078)"),
         ["GeneratedPracticeQuestions"] = Cascade("their retired conversation (text purged)"),
         ["InterviewRecords"] = Owner(), ["InterviewQuestions"] = Owner(), ["JobApplications"] = Owner(),
         ["InterviewRecordings"] = Aged("RecordingRetention: audio after 30 days"),
