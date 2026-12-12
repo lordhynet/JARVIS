@@ -1,140 +1,204 @@
 # ADR 0078: an always-on cloud host for Core
 
-Status: **proposed** (12 December 2026).
+Status: **proposed, revision 2** (12 December 2026). R2 answers E348-1 to E348-3:
+- the recovery set now includes recordings and every key (§4);
+- one fail-closed mode separates an isolated rehearsal from the single authoritative Core, with a fence on the old host (§5 and
+  §6);
+- the move satisfies the full D1 checklist, and rollback never resumes stale privacy or accounting state (§7 and §8).
 
 **Owner decision:** "I want to host on cloud", so that JARVIS keeps running when the Dell is off, asleep or restarting.
 
 **Requirements:**
 - §"Operations": "For continuous operation independent of that laptop, deploy Core, worker and PostgreSQL to an always-on mini-PC
   or hosted environment ... Verify power-loss recovery, database restore and WAN interruption before rolling out 24/7 schedules".
-- Rollout step 4: "Always-on rollout ... pass reboot, deduplication, restore, budget and soak gates".
+- Rollout step 4: "pass reboot, deduplication, restore, budget and soak gates".
 
-**Scope:** this ADR is design only. It creates no cloud resource, changes no live setting and moves no data. Each slice below
-needs its own exact-source review, and the cutover needs the owner's explicit go-ahead.
+**Scope:** this ADR is design only. It creates no cloud resource, changes no live setting, moves no data and performs no erasure or
+key operation. Each slice needs its own exact-source review, and the cutover needs the owner's explicit go-ahead.
 
 ## Why now
 
 On 11 December at 22:30 the Dell restarted. Docker Desktop didn't start again, so Core, the database and every scheduled job were
-down for about three hours until Docker was started by hand. Phones and browsers couldn't reach JARVIS during that time.
+down for about three hours until Docker was started by hand.
 
 ## What stays the same
 
-- **One Core, one database.** The same Linux image (built on GitHub, fetched by digest), the same `compose.yaml` and
-  `compose.app.yaml`, the same 42 migrations. No new service, queue, cache or orchestrator. No Kubernetes, Redis or Kafka.
-- **Business logic stays in Core.** Wake-word detection, Bluetooth audio and any future Windows device control stay on their
-  devices.
-- **The AI budget is unchanged.** Hosting cost is infrastructure, outside the AI budget, and set by the owner.
+- **One Core, one database.** The same Linux image (built on GitHub, fetched by digest), the same compose files and the same 42
+  migrations. No new service, queue, cache, scheduler, budget service or orchestrator.
+- **Existing recovery paths stay.** The backup and restore scripts, the restore drill (ADR 0073) and the protected recovery
+  checklist (`docs/PROTECTED_RECOVERY.md`) are reused and extended, not replaced.
+- **Business logic stays in Core.** Wake word, Bluetooth audio and any future Windows device control stay on their devices.
+- **The AI budget is unchanged.** Hosting is infrastructure, outside the AI budget, and set by the owner.
 
 ## Decision
 
 ### 1. One small Linux VM
 
-- **One virtual machine** in a **UK or EU region**, running Docker Engine with the existing compose files.
-- **Size:** at least 2 vCPU, 4 GB memory and 40 GB disk. Today's live use is about 0.2 GB for the API and 0.1 GB for PostgreSQL.
-  The headroom covers migrations, backups and growth.
-- **Provider:** the owner's choice. Any provider that offers a plain Linux VM in the UK or EU, encrypted disks and snapshots will
-  do. Nothing in this design depends on a provider-specific service.
-- **Restarts:** Docker starts at boot (systemd), and both containers keep `restart: unless-stopped`. This is the fix for the
-  11 December outage.
+- **One virtual machine** in a UK or EU region, running Docker Engine with the existing compose files.
+- **Starting size:** 2 vCPU, 4 GB memory and 40 GB disk. This is a starting size, not a measured capacity guarantee. Live today
+  uses about 0.2 GB for the API and 0.1 GB for PostgreSQL. The soak measures actual use.
+- **Provider:** the owner's choice. The design needs only a Linux VM, encrypted disks and snapshots; no provider-specific service.
+- **Restarts:** Docker starts at boot (systemd). Both containers keep `restart: unless-stopped`.
 
-### 2. Private access only
+### 2. Private access, least privilege
 
-- **No public ports.** The provider firewall allows no inbound traffic. Ports stay bound to `127.0.0.1`, as today.
-- **The VM joins the owner's tailnet.** Tailscale Serve terminates HTTPS with the tailnet certificate, the same way the Dell does
-  now. Funnel stays off.
-- **Admin access** is SSH over Tailscale only, key-based, with password login disabled.
-- **Phone and browser:** the Android app already stores its server address (`SavedConnection`, validated by `CoreAddress`). The
-  owner re-saves the connection with the new HTTPS name. Device credentials live in the database, so they move with the restore.
-  No app change is needed.
+- **No public ports.** The provider firewall allows no inbound traffic. Ports stay bound to `127.0.0.1`.
+- **Two tailnet tags:**
+  - `tag:jarvis-isolated` for the rehearsal and soak instance;
+  - `tag:jarvis-core` for the single authoritative instance.
+- **Tailnet access rules:**
+  - Only the owner's admin device may reach `tag:jarvis-isolated` (SSH and diagnostics). The phone, browsers and other devices
+    get no access.
+  - `tag:jarvis-core` admits the owner's devices on HTTPS. Admin SSH comes from the admin device only.
+- **HTTPS:** Tailscale Serve (Funnel off) is enabled only on the authoritative instance. The isolated instance serves no HTTPS
+  name. Serve follows tailnet access rules ([Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)).
+- **Admin access:** SSH over Tailscale only, key-based, password login disabled.
+- **Phone and browser:** the Android app stores its server address (`SavedConnection`, validated by `CoreAddress`). The owner
+  re-saves it after cutover. Device credentials live in the database and move with it. No app change is needed.
 
-### 3. Secrets
+### 3. Secrets and keys
 
-- **`appsettings.json`** (provider keys, `ProtectedRecords` keys, budgets, routing) is copied to the VM once over SSH. It gets
-  owner-only permissions (`0600`) and is never committed, logged or baked into an image.
-- **`ProtectedRecords` keys** also keep the separate offline copy the restore drill already requires. Losing them makes protected
-  records unreadable.
-- **Rotation after the move:** once the cloud host is live and the Dell copy is retired, the owner rotates the OpenAI and
-  Anthropic keys, so that no key stays valid on two machines.
+- **`appsettings.json`** (provider keys, budgets, routing) is copied to the VM over SSH with owner-only permissions (`0600`). It is
+  never committed, logged or baked into an image.
+- **Key inventory.** The recovery set lists, by ID only and never by value:
+  - every active and retained `ProtectedRecords` key needed by envelopes and retry proofs;
+  - `Recordings:EncryptionKey` where recordings apply.
+- **Offline copies:** keys keep the separate offline copy the restore drill already requires. Removing a retained key that old
+  records or proofs still need is refused.
+- **Rotation:** after the 14-day rollback window closes, the owner rotates the OpenAI and Anthropic keys, so that neither stays
+  valid on two machines.
 
-### 4. Backups that work on Linux
+### 4. The recovery set (E348-1)
 
-Today's backups are encrypted with Windows DPAPI (`backup-protection.ps1`), which only works for one Windows user. The VM can't
-decrypt them.
+A **recovery set** is one consistent capture, taken with writers stopped. It has one identity: the source host, the time, the
+schema version and a hash of the manifest. It contains:
+1. the database (`pg_dump` custom format);
+2. **the recording volume:** every file under `/app/recordings`, which is already encrypted by Core, or a **verified-absence
+   record** (file count 0, with `Recordings:Enabled` and the volume checked). On 12 December live had recordings off and 0 files.
+   The set records that rather than assuming it;
+3. the key inventory from §3, as IDs, plus the encrypted key bundle;
+4. a manifest with counts, hashes, and the backup's age against the RPO.
 
-- **New format:** `pg_dump` custom format, encrypted with age to the owner's public key. The private key never sits on the VM; the
-  owner keeps it offline.
-- **Schedule:** nightly, plus before every deploy and migration (as today).
-- **Where:**
-  - on the VM, where only the last few are kept;
-  - **off the VM**, in object storage in a different region or account from the VM, with versioning on;
-  - optionally, a copy pulled down to the Dell.
-- **Old backups stay readable:** the restore script keeps accepting DPAPI files on Windows.
+**Encryption:** the set is encrypted with age to the owner's public key. The private key never sits on the VM. To restore, the owner
+decrypts on the admin device, or in a one-time session on the VM that removes the key afterwards and records that it did.
 
-### 5. Moving the data (this is also the restore drill)
+**Where it's stored:**
+- on the VM, where only the last few are kept;
+- off the VM, in object storage in another region or account, with versioning on;
+- optionally, a copy on the Dell.
 
-The move restores a Dell backup onto a clean machine, which is exactly what the restore drill (D1) proves. So D1 and the rehearsal
-are one exercise.
+**Schedule:** nightly, plus before every deploy and migration. The nightly set briefly stops the API so that it captures a
+consistent state.
 
-1. **Rehearsal:**
-   - take a backup on the Dell;
-   - restore it on the VM;
-   - start Core with paid AI, workers, push and integrations **off** (the same scratch settings as the deploy rehearsal);
-   - run the drill script's checks (counts, protected-record decryption, RPO and RTO);
-   - read the main routes.
-   - **The Dell stays live throughout.**
-2. **Seven-day soak** on the VM, with real settings but agents paused. **Pass conditions:**
-   - no fail or crit log lines;
-   - a reboot test and a VM stop/start test, each coming back healthy with no duplicate jobs;
-   - a WAN interruption test;
-   - nightly backups arriving off the VM, and one of them restored successfully.
-3. **Cutover (owner go-ahead):**
-   - stop the Dell API;
-   - take a final backup and restore it on the VM;
-   - migrate and start the VM;
-   - re-save the phone and browser connection;
-   - check a voice session and a practice answer.
-4. **Rollback:**
-   - keep the Dell's database and image **stopped but intact for 14 days**;
-   - if the VM fails, stop it and start the Dell from its last state;
-   - work recorded on the VM after cutover is lost in a rollback unless it's restored back, and the runbook says so.
+**Old backups:** the restore script keeps accepting Windows DPAPI files on Windows.
 
-### 6. Never two Cores at once
+### 5. One mode switch, fail-closed (E348-2)
 
-Two running Cores would double scheduled jobs and contend for the audio lease. Two controls prevent it:
-- the rehearsal and soak run with workers, push and paid AI off;
-- the cutover stops the Dell API **before** the VM starts with real settings.
+Today's switches are separate: `Jarvis:WorkflowsEnabled`, `Push:Enabled`, `Recordings:Enabled`, `Forge:Enabled`, provider keys
+and integrations. None of them is a global fence. `RuntimeWorker` still writes state, and owner HTTP routes stay open when
+workflows are off.
 
-Once the VM is live, the Dell's compose project is set not to start at boot.
+There is no global isolation guard today, so slice 2 adds one setting, **`Hosting:Role`**.
 
-### 7. Operations
+| Value | What Core does |
+|---|---|
+| `isolated` | **Closed:** normal owner entry, device connections, voice, every background producer (workflow, agent, calendar, career follow-up, push, travel, FX refresh, Home Assistant) and every provider dispatch. **Open:** health, the restore-drill and diagnostic routes, reachable only from the admin device. |
+| `authoritative` | Today's behaviour. |
+| missing or invalid | `authoritative` on an existing install, for compatibility with the Dell. A **restored** database (one carrying a recovery-set identity that hasn't been cleared) refuses to start unless the value is set explicitly. |
 
-- **Unattended OS security updates,** with reboots in a quiet window.
-- **A health check every five minutes from outside the VM,** over Tailscale. Two failures in a row send the owner a push alert.
-  This alert must not depend on JARVIS itself, because JARVIS is what's being checked.
-- **Log and disk limits:** Docker log rotation, and a warning at 80% disk.
-- **Deploys:** the existing image override file and rehearsal, run on the VM instead of the Dell.
+**Retirement marker.** At cutover, after the final recovery set is captured, the old host's database gets a **retirement marker**.
+A Core whose database carries the marker refuses `authoritative` and behaves as `isolated`. Only the rollback runbook clears it,
+after the reconciliation in §8.
+
+### 6. States and transitions
+
+| State | Dell | VM | Preconditions (all fail-closed) |
+|---|---|---|---|
+| **A. Today** | authoritative | none | — |
+| **B. Rehearsal** | authoritative | isolated, no HTTPS name, `tag:jarvis-isolated` | The recovery set was captured with Dell writers stopped (a short, owner-acknowledged pause) |
+| **C. Infrastructure soak (7 days)** | authoritative | isolated | B passed. VM reboots, stop/start, WAN cut and nightly off-VM sets are tested. **Measures infrastructure only; it cannot accept real deduplication or budget behaviour** |
+| **D. Cutover** | **retired**: marker written, containers set to `restart: no`, Serve off | authoritative, `tag:jarvis-core`, Serve on | C passed; the owner says go. Before the VM gets production settings, the Dell is fenced and **verified by rebooting the Dell**: Core either doesn't start or refuses `authoritative` |
+| **E. Production acceptance (7 days)** | retired | authoritative | Real workload, owner-authorised. Deduplication, budgets and accounting are accepted here |
+| **F. Rollback** | authoritative after §8 | retired (marker) | See §8 |
+
+**Never two Cores in authority:**
+- every move into `authoritative` requires the other host to be `isolated` or retired, and verified so;
+- a reboot in any state can't restore authority, because of the marker, the restart policy and the absence of a Serve name.
+
+### 7. The move satisfies D1 in full (E348-3)
+
+Rehearsal B runs the complete `docs/PROTECTED_RECOVERY.md` checklist on the isolated VM, not a subset:
+1. **Stopped-writer capture:** the recovery set from §4.
+2. **Restore:** the database, keys and recordings. The schema check runs, and a synthetic marker is decrypted through the restored
+   key path.
+3. **Privacy deletions re-applied:** every erasure or source deletion accepted after the set was captured is re-applied
+   through the supported paths, using current owner evidence. If that evidence is missing, the result is **unverified**.
+4. **Reconciliation verified:** epochs and tombstones are checked. An old source request returns its retired response and can't
+   recreate deleted text, even after another restart. Restored recording files are checked through the supported recording path.
+5. **Content-free evidence:** the set identity, key IDs, the marker result and the reconciliation evidence.
+
+The result separates three levels:
+- the **script passed**;
+- **D1 accepted** (the owner reviewed steps 3 and 4);
+- **cutover approved** (the owner's go-ahead).
+
+Passing one doesn't imply the next.
+
+### 8. Rollback without resurrecting deletions (E348-3)
+
+A stale copy must never resume normal use. Rollback restores the newest state, in this order:
+1. **The VM's own final recovery set,** taken with writers stopped. This is the normal case.
+2. **The newest off-VM nightly set,** if the VM is lost.
+3. **The Dell's stopped copy,** as a last resort only.
+
+For 2 and 3:
+- every privacy deletion and erasure accepted after that set must be reconciled (§7 step 3);
+- **accounting must be reconciled before any paid work:** uncertain provider dispatches and the usage ledger after the set's time.
+
+Until both are recorded, the restored Core stays `isolated`. Normal entry, devices, schedules and providers stay closed. The design
+doesn't assume a durable deletion journal exists. If evidence is missing, normal use stays blocked pending the owner.
+
+## Tests (each implementation slice brings its own)
+
+- **Recordings:** a synthetic recovery set with a non-empty recording and its database row restores and decrypts through the
+  recording path. A missing file, a missing key or a hash mismatch fails the restore.
+- **Old host can't regain authority:** a database with the retirement marker refuses `authoritative` after a restart.
+- **Restored database needs a role:** a restored database with no role set refuses to start.
+- **Isolated is closed:** in `isolated`, a device or owner-entry request is refused, every producer stays idle, and a provider
+  dispatch is refused before any HTTP call (no paid call in tests).
+- **No resurrection:** a deletion made between capture and rollback stays deleted after restore and reconciliation, including after a
+  restart. Resumption is refused when the deletion or key evidence is missing.
 
 ## Slices
 
 | # | Slice | Needs |
 |---|---|---|
-| 1 | Linux encrypted backup and restore (age), with tests; DPAPI restore kept | Review |
-| 2 | VM setup runbook and scripts (Docker at boot, firewall, Tailscale Serve, log rotation, unattended updates), checked by a dry run | Review |
-| 3 | Restore drill and rehearsal on the VM (§5.1) | Owner creates the VM; slices 1 and 2 merged |
-| 4 | Seven-day soak (§5.2) | Slice 3 passed |
-| 5 | Cutover and the 14-day rollback window (§5.3 and §5.4) | Owner go-ahead |
+| 1 | Recovery set: capture, encrypt (age), manifest, restore and verify, including recordings and the key inventory; DPAPI restore kept | Review |
+| 2 | `Hosting:Role`, the retirement marker and the restored-database start rule, with the tests above | Review |
+| 3 | VM setup runbook and scripts (Docker at boot, firewall, tailnet tags and rules, Serve on the authoritative host only, log rotation, unattended updates); dry-run checked | Review |
+| 4 | Rehearsal B and full D1 (§7), then the infrastructure soak C | Owner creates the VM; slices 1 to 3 merged |
+| 5 | Cutover D, production acceptance E, the 14-day rollback window | Owner go-ahead; D1 accepted |
+
+## Operations
+
+- **Unattended OS security updates,** with reboots in a quiet window. Each reboot is a recovery test.
+- **A health check every five minutes from outside the VM** over Tailscale, with a push alert after two failures. The alert must
+  not depend on JARVIS, since JARVIS is what's being checked.
+- **Limits:** Docker log rotation, and a warning at 80% disk.
+- **Deploys:** the existing image override file and rehearsal, run on the VM.
 
 ## Owner questions
 
-1. **Provider and region:** which provider, and must it be a UK region, or is the EU fine?
-2. **Monthly hosting limit:** what's the most you want to pay for the VM plus backup storage?
+1. **Provider and region:** which provider, and must it be a UK region?
+2. **Monthly hosting limit:** for the VM plus backup storage.
 3. **Off-site backups:** object storage with the same provider in another region, or a different provider?
-4. **Rollback window:** is 14 days with the Dell copy stopped right?
+4. **Rollback window:** is 14 days right?
+5. **Pauses:** may the nightly recovery set pause JARVIS for a minute or two at a quiet hour (for example 04:00)?
 
 ## Risks
 
-- **Provider breach or misconfiguration.** Mitigations: no public ports, an encrypted disk, owner-only secrets, Core's existing
-  protected-record encryption, and backup keys that never sit on the VM.
+- **Provider breach or misconfiguration.** Mitigations: no public ports, tailnet rules, an encrypted disk, owner-only secrets,
+  Core's protected-record encryption, and backup keys that never sit on the VM.
 - **Tailscale is the only way in.** If it's down, JARVIS is unreachable but keeps running scheduled work. Admin access falls back
-  to the provider's console.
-- **Cost overrun.** Controlled by a fixed VM size, storage lifecycle limits and the owner's monthly cap.
+  to the provider console.
+- **Cost overrun.** Controlled by a fixed VM size, storage lifecycle limits and the owner's cap.
