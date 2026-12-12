@@ -265,6 +265,20 @@ public sealed class CloudHostScriptTests
                 File.WriteAllText(address, "Match Address 100.64.88.0/24\n    " + directive + " \"yes\"\n");
                 var quoted = Check(); Assert.Equal(4, quoted.Exit); Assert.Contains("other than no", quoted.Err);
             }
+            // E350-8: assignment and quoted keyword spellings that sshd accepts, for auth keywords and for Match itself.
+            foreach (var fixture in new[]
+            {
+                "Match Address 100.64.88.0/24\n    PasswordAuthentication=yes\n    KbdInteractiveAuthentication=yes\n",
+                "Match Address 100.64.88.0/24\n    \"PasswordAuthentication\" yes\n",
+                "Match=Address 100.64.88.0/24\n    PasswordAuthentication yes\n    KbdInteractiveAuthentication yes\n",
+                "Match Address 100.64.88.0/24\n    KbdInteractiveAuthentication = yes\n"
+            })
+            {
+                File.WriteAllText(address, fixture);
+                var spelled = Check(); Assert.Equal(4, spelled.Exit); Assert.Contains("other than no", spelled.Err);
+            }
+            File.WriteAllText(address, "Match Address 100.64.88.0/24\n    PasswordAuthentication=no\n    \"KbdInteractiveAuthentication\" \"no\"\n");
+            Assert.Equal(0, Check().Exit);   // the same spellings with "no" pass
             File.Delete(address);
             Assert.Equal(0, Check().Exit);
 

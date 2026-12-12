@@ -32,7 +32,16 @@ in_match=0
 scan_file() { # file depth
   local file="$1" depth="$2" line key value
   while IFS= read -r line || [[ -n "$line" ]]; do
-    line="${line%%#*}"; read -r key value <<<"$line" || true
+    line="${line%%#*}"
+    # E350-8: sshd accepts "Keyword value", "Keyword=value", "Keyword = value" and a quoted keyword. Normalise all of them
+    # before dispatch: split at the first "=" or whitespace after the keyword, then drop quotes from the keyword.
+    line="${line#"${line%%[![:space:]]*}"}"
+    if [[ "$line" =~ ^([^[:space:]=]+)[[:space:]]*=[[:space:]]*(.*)$ ]]; then
+      key="${BASH_REMATCH[1]}"; value="${BASH_REMATCH[2]}"
+    else
+      read -r key value <<<"$line" || true
+    fi
+    key="${key//\"/}"; key="${key//\'/}"
     [[ -z "${key:-}" ]] && continue
     case "${key,,}" in
       match) in_match=1 ;;
