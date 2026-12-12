@@ -288,11 +288,11 @@ public sealed class RecoverySetTests
             switch -Regex ($line) {
                 '^ps -a .*project=iso '                 { 'iso-api-1'; return }
                 '^ps -a .*project=jarvis '              { 'jarvis-api-1'; return }
-                '^inspect -f \{\{\.State\.Running\}\}'  { if ($env:STUB_RUNNING) { 'true' } else { 'false' }; return }
+                '^inspect -f \{\{\.State\.Running\}\}'  { if ($env:STUB_STATE -eq 'fail') { $global:LASTEXITCODE = 1; return }; if ($env:STUB_STATE) { $env:STUB_STATE; return }; if ($env:STUB_RUNNING) { 'true' } else { 'false' }; return }
                 '^inspect -f \{\{\.Config\.Image\}\}'   { 'jarvis-api:test'; return }
                 '^inspect -f \{\{range \.Mounts'        { ($args[-1] -replace '-api-1$', '') + '_jarvis-recordings'; return }
                 '^volume inspect'                       { if ($env:STUB_VOLUME_OWNER) { $env:STUB_VOLUME_OWNER } else { ($args[-1] -replace '_jarvis-recordings$', '') }; return }
-                'ls -A /r'                              { if ($env:STUB_NOT_EMPTY) { $global:LASTEXITCODE = 1 }; return }
+                'ls -A /r'                              { if ($env:STUB_LS -eq 'fail') { $global:LASTEXITCODE = 125; return }; if ($null -ne $env:STUB_LS) { $env:STUB_LS } else { 'EMPTY' }; return }
                 '--entrypoint id .* -u$'                { '1654'; return }
                 '--entrypoint id .* -g$'                { '1654'; return }
                 'restore-sql-atomic'                    { if ($env:STUB_SQL_FAIL) { $global:LASTEXITCODE = 3 }; return }
@@ -333,7 +333,12 @@ public sealed class RecoverySetTests
             ("authoritative", new(), "Hosting:Role"),
             ("isolated", new() { ["STUB_RUNNING"] = "1" }, "is running"),
             ("isolated", new() { ["STUB_VOLUME_OWNER"] = "jarvis" }, "belongs to project 'jarvis'"),
-            ("isolated", new() { ["STUB_NOT_EMPTY"] = "1" }, "is not empty"),
+            ("isolated", new() { ["STUB_LS"] = "NONEMPTY" }, "it is not empty"),
+            ("isolated", new() { ["STUB_LS"] = "UNREADABLE" }, "it could not be listed"),
+            ("isolated", new() { ["STUB_LS"] = "fail" }, "the check failed"),
+            ("isolated", new() { ["STUB_LS"] = "maybe" }, "its state is unknown"),
+            ("isolated", new() { ["STUB_STATE"] = "fail" }, "could not read the running state"),
+            ("isolated", new() { ["STUB_STATE"] = "maybe" }, "running state of iso-api-1 is unknown"),
         })
         {
             var refused = RestoreWithStub(f, archive, role, stub, keysOut);
@@ -386,6 +391,67 @@ public sealed class RecoverySetTests
         var unknown = Run("pwsh", [.. Base(keysOut), "-IdentityPath", f.Identity]);
         Assert.NotEqual(0, unknown.Exit);
         Assert.False(File.Exists(keysOut));
+    }
+
+    [PosixFact]
+    public void A_producer_that_fails_after_valid_sql_never_reaches_the_database()
+    {
+        var dir = Directory.CreateTempSubdirectory("jarvis-producer-");
+        try
+        {
+            var bin = Directory.CreateDirectory(Path.Combine(dir.FullName, "bin")).FullName;
+            var log = Path.Combine(dir.FullName, "psql.log");
+            void Exe(string name, string body) { var p = Path.Combine(bin, name); File.WriteAllText(p, "#!/bin/sh\n" + body); File.SetUnixFileMode(p, (UnixFileMode)0b111_101_101); }
+            // psql stand-in: records every SQL stream it receives and answers the marker read-back with the set id.
+            Exe("psql", $"case \"$*\" in *-c*) echo set-x ;; *) cat >> '{log}' ;; esac\n");
+            var dump = Path.Combine(dir.FullName, "db.dump"); File.WriteAllText(dump, "synthetic");
+            var script = Path.Combine(Scripts(), "restore-sql-atomic.sh");
+            var env = new Dictionary<string, string> { ["PATH"] = bin + ":" + Environment.GetEnvironmentVariable("PATH") };
+
+            foreach (var producer in new[] {
+                "echo 'CREATE TABLE public.\"HostingState\" (\"Id\" int);' > \"$4\"; exit 17\n",   // valid schema prefix, then failure
+                "exit 17\n" })                                                                        // failure before any output
+            {
+                Exe("fake-pg-restore", producer);
+                env["PG_RESTORE"] = Path.Combine(bin, "fake-pg-restore");
+                var r = Run("sh", env, script, dump, "set-x");
+                Assert.Equal(4, r.Exit);
+                Assert.Contains("pg_restore did not complete", r.Out);
+                Assert.False(File.Exists(log));                                                     // nothing was sent to the database
+            }
+
+            Exe("fake-pg-restore", "echo 'SELECT 1;' > \"$4\"\n");                                  // control: a complete producer
+            var ok = Run("sh", env, script, dump, "set-x");
+            Assert.True(ok.Exit == 0, ok.Out);
+            var sent = File.ReadAllText(log);
+            Assert.StartsWith("BEGIN;", sent); Assert.Contains("set-x", sent); Assert.EndsWith("COMMIT;\n", sent);
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [PosixDockerFact]
+    public void A_root_owned_non_empty_volume_is_refused_and_left_byte_for_byte_unchanged()
+    {
+        var volume = "jarvis-test-busy-" + Guid.NewGuid().ToString("N")[..8];
+        var empty = "jarvis-test-empty-" + Guid.NewGuid().ToString("N")[..8];
+        var lib = Path.Combine(Scripts(), "recovery-set-lib.ps1");
+        try
+        {
+            Assert.Equal(0, Run("docker", "volume", "create", volume).Exit);
+            Assert.Equal(0, Run("docker", "volume", "create", empty).Exit);
+            Assert.Equal(0, Run("docker", "run", "--rm", "--user", "0", "--entrypoint", "sh", "-v", volume + ":/r", "postgres:17", "-c",
+                "mkdir -m 0700 /r/private && printf existing-bytes > /r/private/audio.enc && chmod 0600 /r/private/audio.enc && chmod 0700 /r").Exit);
+            string Digest() => Run("docker", "run", "--rm", "--user", "0", "--entrypoint", "sh", "-v", volume + ":/r:ro", "postgres:17", "-c", "find /r -type f -exec sha256sum {} +").Out;
+            var before = Digest();
+
+            var refused = Run("pwsh", "-NoProfile", "-NonInteractive", "-Command", $"$ErrorActionPreference='Stop'; . '{lib}'; Assert-VolumeEmpty -Volume {volume} -Image postgres:17");
+            Assert.NotEqual(0, refused.Exit); Assert.Contains("it is not empty", refused.Out);
+            Assert.Equal(before, Digest());
+
+            var accepted = Run("pwsh", "-NoProfile", "-NonInteractive", "-Command", $"$ErrorActionPreference='Stop'; . '{lib}'; Assert-VolumeEmpty -Volume {empty} -Image postgres:17");
+            Assert.True(accepted.Exit == 0, accepted.Out);
+        }
+        finally { Run("docker", "volume", "rm", "-f", volume); Run("docker", "volume", "rm", "-f", empty); }
     }
 
     [PosixDockerFact]
@@ -453,6 +519,23 @@ public sealed partial class PostgresSessionTests
                 Assert.True((bool)(await probe.ExecuteScalarAsync())!);
                 await using var schema = new SessionDbContext(new DbContextOptionsBuilder<SessionDbContext>().UseNpgsql(failed.ConnectionString).Options);
                 await Assert.ThrowsAnyAsync<Exception>(() => PostgresSchemaCompatibility.RequireCurrentAsync(schema));
+            }
+
+            // Producer failures (a complete valid script, or a truncated prefix, followed by a nonzero exit): nothing is sent.
+            File.WriteAllText(Path.Combine(dir.FullName, "fake-full.sh"), "#!/bin/sh\npg_restore \"$@\"\nexit 17\n");
+            File.WriteAllText(Path.Combine(dir.FullName, "fake-prefix.sh"), "#!/bin/sh\npg_restore \"$@\" && head -n 60 \"$4\" > \"$4.p\" && mv \"$4.p\" \"$4\"\nexit 17\n");
+            foreach (var name in new[] { "fake-full.sh", "fake-prefix.sh" })
+                File.SetUnixFileMode(Path.Combine(dir.FullName, name), (UnixFileMode)0b111_101_101);
+            foreach (var fake in new[] { "/d/fake-full.sh", "/d/fake-prefix.sh" })
+            {
+                await using var target = await TestDatabase.CreateAsync(initializeSchema: false);
+                var r = InPostgresImage(new NpgsqlConnectionStringBuilder(target.ConnectionString), dir.FullName,
+                    new() { ["PG_RESTORE"] = fake }, "sh", "/s/restore-sql-atomic.sh", "/d/db.dump", "set-producer");
+                Assert.True(r.Exit == 4, r.Out);
+                Assert.Contains("pg_restore did not complete", r.Out);
+                await using var conn = new NpgsqlConnection(target.ConnectionString); await conn.OpenAsync();
+                await using var tables = new NpgsqlCommand("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'", conn);
+                Assert.Equal(0L, (long)(await tables.ExecuteScalarAsync())!);
             }
 
             // Success: the data and the marker arrive together; the copy refuses authority after a restart until promoted.

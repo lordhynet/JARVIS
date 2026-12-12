@@ -63,13 +63,37 @@ function Resolve-JarvisTarget([string]$ProjectName) {
     $names = @(& docker ps -a --filter "label=com.docker.compose.project=$ProjectName" --filter 'label=com.docker.compose.service=api' --format '{{.Names}}' | Where-Object { $_ })
     if ($LASTEXITCODE -ne 0 -or $names.Count -ne 1) { throw "Expected exactly one api container in project $ProjectName; found $($names.Count)." }
     $api = $names[0]
-    $running = ((& docker inspect -f '{{.State.Running}}' $api) -eq 'true')
-    $image = [string](& docker inspect -f '{{.Config.Image}}' $api)
-    $volume = [string](& docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/recordings"}}{{.Name}}{{end}}{{end}}' $api)
-    if (-not $volume) { throw "$api has no named /app/recordings volume." }
-    $owner = [string](& docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}' $volume)
-    if ($owner -ne $ProjectName) { throw "The recordings volume $volume belongs to project '$owner', not $ProjectName." }
-    return [pscustomobject]@{ Project = $ProjectName; Api = $api; Image = $image; RecordingsVolume = $volume; Running = $running }
+    # E351-2 (R2a): every inspection must succeed AND return the expected shape; anything else is unknown, and unknown refuses.
+    $state = Invoke-DockerValue @('inspect', '-f', '{{.State.Running}}', $api) "the running state of $api"
+    if ($state -cnotin @('true', 'false')) { throw "Refusing: the running state of $api is unknown ('$state')." }
+    $image = Invoke-DockerValue @('inspect', '-f', '{{.Config.Image}}', $api) "the image of $api"
+    $volume = Invoke-DockerValue @('inspect', '-f', '{{range .Mounts}}{{if eq .Destination "/app/recordings"}}{{.Name}}{{end}}{{end}}', $api) "the recordings volume of $api"
+    if ($volume -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]*$') { throw "$api has no named /app/recordings volume." }
+    $owner = Invoke-DockerValue @('volume', 'inspect', '-f', '{{index .Labels "com.docker.compose.project"}}', $volume) "the project label of $volume"
+    if ($owner -cne $ProjectName) { throw "The recordings volume $volume belongs to project '$owner', not $ProjectName." }
+    return [pscustomobject]@{ Project = $ProjectName; Api = $api; Image = $image; RecordingsVolume = $volume; Running = ($state -ceq 'true') }
+}
+
+# Run a docker query that must succeed and print exactly one non-empty line.
+function Invoke-DockerValue([string[]]$Arguments, [string]$What) {
+    $out = @(& docker @Arguments 2>$null)
+    if ($LASTEXITCODE -ne 0) { throw "Refusing: could not read $What (docker exited $LASTEXITCODE)." }
+    $lines = @($out | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+    if ($lines.Count -ne 1) { throw "Refusing: could not read $What (unexpected output)." }
+    return $lines[0]
+}
+
+# E351-2 (R2a): prove a volume is empty by listing it as root (so a root-owned or unreadable volume is still enumerated) and
+# requiring the literal answer EMPTY. A failed listing, a non-empty volume or any other output refuses before any write.
+function Assert-VolumeEmpty([string]$Volume, [string]$Image) {
+    $probe = 'if out=$(ls -A /r 2>&1); then if [ -z "$out" ]; then echo EMPTY; else echo NONEMPTY; fi; else echo UNREADABLE; fi'
+    $answer = @(& docker run --rm --log-driver none --user 0 --entrypoint sh -v "${Volume}:/r:ro" $Image -c $probe 2>$null)
+    $code = $LASTEXITCODE
+    $text = (@($answer | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) -join ' ')
+    if ($code -ne 0 -or $text -cne 'EMPTY') {
+        $why = if ($code -ne 0) { "the check failed (exit $code)" } elseif ($text -ceq 'NONEMPTY') { 'it is not empty' } elseif ($text -ceq 'UNREADABLE') { 'it could not be listed' } else { 'its state is unknown' }
+        throw "Refusing: the recordings volume $Volume cannot be used, because $why. Restore into a fresh, readable, empty isolated volume."
+    }
 }
 
 function Test-AgeRecipient([string]$Recipient) {

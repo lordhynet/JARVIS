@@ -36,10 +36,9 @@ $configuration = Get-JarvisConfiguration -Path $ConfigurationPath
 if ([string]$configuration.Hosting.Role -cne 'isolated') { throw 'Refusing: the target settings must set Hosting:Role to "isolated".' }
 $target = Resolve-JarvisTarget $ProjectName
 if ($target.Running) { throw "Refusing: $($target.Api) is running. Stop it; a restore needs the isolated api stopped." }
-& docker run --rm --log-driver none --entrypoint sh -v "$($target.RecordingsVolume):/r:ro" $target.Image -c '[ -z "$(ls -A /r)" ]'
-if ($LASTEXITCODE -ne 0) { throw "Refusing: the recordings volume $($target.RecordingsVolume) is not empty. Restore into a fresh isolated volume." }
-$appUid = [string](& docker run --rm --log-driver none --entrypoint id $target.Image -u)
-$appGid = [string](& docker run --rm --log-driver none --entrypoint id $target.Image -g)
+Assert-VolumeEmpty -Volume $target.RecordingsVolume -Image $target.Image
+$appUid = Invoke-DockerValue @('run', '--rm', '--log-driver', 'none', '--entrypoint', 'id', $target.Image, '-u') 'the application UID'
+$appGid = Invoke-DockerValue @('run', '--rm', '--log-driver', 'none', '--entrypoint', 'id', $target.Image, '-g') 'the application GID'
 if ($appUid -notmatch '^[1-9][0-9]*$' -or $appGid -notmatch '^[1-9][0-9]*$') { throw 'Refusing: the image does not run as a non-root application user.' }
 
 $work = New-PrivateDirectory
