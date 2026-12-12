@@ -55,10 +55,21 @@ APT::Periodic::Unattended-Upgrade "1";'
 write_file /etc/apt/apt.conf.d/52jarvis-unattended 0644 'Unattended-Upgrade::Automatic-Reboot "true";
 Unattended-Upgrade::Automatic-Reboot-Time "03:15";'
 
-echo "== SSH: keys only"
-write_file /etc/ssh/sshd_config.d/60-jarvis.conf 0644 'PasswordAuthentication no
-KbdInteractiveAuthentication no
-PermitRootLogin prohibit-password'
+echo "== SSH: keys only, verified on the effective configuration"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+run install -m 0644 "$HERE/sshd-00-jarvis.conf" /etc/ssh/sshd_config.d/00-jarvis.conf
+run rm -f /etc/ssh/sshd_config.d/60-jarvis.conf
+if [[ $DRY_RUN -eq 0 ]]; then
+  sshd -t || { echo "sshd configuration is invalid; not reloading." >&2; exit 4; }
+  # Check the effective values for the admin login and for any user; a Match block or file that re-enables passwords refuses.
+  for ctx in "user=root,host=admin,addr=100.64.0.1" "user=nobody,host=other,addr=100.64.0.2"; do
+    effective=$(sshd -T -C "$ctx")
+    if ! grep -qx "passwordauthentication no" <<<"$effective" || ! grep -qx "kbdinteractiveauthentication no" <<<"$effective"; then
+      echo "Refusing: another sshd setting re-enables password or keyboard-interactive login ($ctx). Remove it, then rerun." >&2
+      exit 4
+    fi
+  done
+fi
 run systemctl reload ssh
 
 echo "== Private settings directory (owner-only)"

@@ -29,8 +29,10 @@ case "$ROLE" in
     configured=$(jq -r '.Hosting.Role // empty' "$SETTINGS")
     [[ "$configured" == "authoritative" ]] || { echo "Refusing: Hosting:Role in $SETTINGS is \"$configured\", not \"authoritative\"." >&2; exit 5; }
     # The published host port (compose maps 127.0.0.1:Server:HttpPort to the container), as backend-configuration.ps1 uses.
-    host_port=$(jq -r '.Server.HttpPort // empty' "$SETTINGS")
-    [[ "$host_port" =~ ^[0-9]{2,5}$ ]] || { echo "Refusing: Server:HttpPort is not a port number." >&2; exit 6; }
+    # E350-4: a JSON integer from 1 to 65535, checked before any reset, so a bad value never replaces a working route.
+    host_port=$(jq -r 'if (.Server.HttpPort|type) == "number" and (.Server.HttpPort|floor) == .Server.HttpPort
+                       and .Server.HttpPort >= 1 and .Server.HttpPort <= 65535 then (.Server.HttpPort|tostring) else "invalid" end' "$SETTINGS")
+    [[ "$host_port" =~ ^[1-9][0-9]{0,4}$ ]] || { echo "Refusing: Server:HttpPort must be a whole number from 1 to 65535." >&2; exit 6; }
     run tailscale funnel reset
     run tailscale serve reset
     run tailscale serve --bg --https=443 "http://127.0.0.1:${host_port}"

@@ -22,22 +22,29 @@ Slice 1 (the encrypted recovery set) is **not built yet**. The steps that need i
   - the **age identity** for backups (the private half stays offline, for example in a password manager and on a USB stick; it is
     never copied to the VM).
 
-## 1. Tailnet access rules
+## 1. Tailnet access rules (the complete policy, not an addition)
 
-Add these to the tailnet policy before the VM joins. The two tags come from ADR 0078 §2. Replace `owner@example.com` with the
-owner's login, and `tag:admin` with the admin device's tag if one is used.
+Tailscale access rules only ever **add** access; there is no deny rule. The default policy, or any broad rule such as `"src":
+["*"]` with `"dst": ["*:*"]`, would still let every device reach the isolated VM, whatever narrow rules are added beside it. So
+isolation depends on the **whole** policy.
 
-```json
-{
-  "tagOwners": { "tag:jarvis-isolated": ["owner@example.com"], "tag:jarvis-core": ["owner@example.com"] },
-  "acls": [
-    { "action": "accept", "src": ["owner@example.com"], "dst": ["tag:jarvis-core:443"] },
-    { "action": "accept", "src": ["tag:admin"], "dst": ["tag:jarvis-core:22", "tag:jarvis-isolated:22"] }
-  ]
-}
-```
+1. Open the tailnet policy file and review **every** `acls` and `grants` entry.
+2. Start from `scripts/cloud-host/tailnet-policy.template.json`:
+   - replace `owner@example.com` with the owner's login;
+   - tag the Dell (the admin device) `tag:admin`.
+3. **Remove or narrow every broad rule.** Keep only the access you still need, scoped to named users or tags. The template keeps
+   the owner's own devices able to reach each other (`owner@example.com:*`), so nothing unrelated breaks.
+4. Keep the template's `tests` section. When you save, Tailscale runs these tests and **refuses** the policy if a phone or browser
+   (an ordinary owner device) could reach `tag:jarvis-isolated`, or if the admin device couldn't reach it on SSH. A leftover
+   wildcard rule makes the save fail.
+5. After the VM joins:
+   - from a phone, check the isolated VM can't be reached;
+   - from the Dell, check `ssh root@<vm>` works.
 
-There is **no rule** that lets phones or browsers reach `tag:jarvis-isolated`.
+   Record both results; the policy tests alone are not device acceptance.
+
+The repository tests check the template's own `tests` against a simple model of these rules, and check that a copy which keeps a
+wildcard rule fails them.
 
 ## 2. Create the VM (owner, DigitalOcean console)
 
@@ -59,10 +66,18 @@ There is **no rule** that lets phones or browsers reach `tag:jarvis-isolated`.
 
 ## 4. Settings and image (isolated)
 
-1. **Settings:** copy `appsettings.json` to `/opt/jarvis/appsettings.json` over SSH and run `chmod 600` on it. Set
-   `"Hosting": { "Role": "isolated" }`. Also turn off paid AI, push and workflows, as the deploy rehearsal does.
-2. **Image:** fetch it on the Dell with `scripts/fetch-deploy-image.ps1`, which checks the digest. Then run
+1. **Image:** fetch it on the Dell with `scripts/fetch-deploy-image.ps1`, which checks the digest. Then run
    `docker save jarvis-api:<tag> | ssh root@<vm> docker load`. The VM holds no GitHub token.
+2. **Settings:**
+   1. Copy `appsettings.json` to a temporary file on the VM over SSH, for example `/root/settings.json` (mode 0600).
+   2. In that file, set `"Hosting": { "Role": "isolated" }`, and turn off paid AI, push and workflows, as the deploy rehearsal
+      does.
+   3. Run `sudo bash install-settings.sh /root/settings.json --image jarvis-api:<tag>`.
+   4. Then run `shred -u /root/settings.json`.
+
+   The script installs `/opt/jarvis/appsettings.json` as root, with the image's application group, mode 0640. Core runs as the
+   image's non-root `APP_UID`, so it can read the file and no other user can. The script then proves it: the container identity
+   reads the file and an unrelated identity can't. It refuses a role other than `isolated` or `authoritative`.
 3. **Compose files:** copy `compose.yaml` and `compose.app.yaml`, and the image override used by the live deploy.
 
 ## 5. Rehearsal and D1 (isolated)

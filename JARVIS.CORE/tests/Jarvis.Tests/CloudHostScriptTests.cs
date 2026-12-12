@@ -8,6 +8,22 @@ public sealed class PosixFactAttribute : FactAttribute
     public PosixFactAttribute() { if (OperatingSystem.IsWindows()) Skip = "POSIX shell scripts run on Linux CI."; }
 }
 
+/// <summary>Linux with passwordless sudo and setpriv (GitHub's Ubuntu runners): used for the real file-permission check.</summary>
+public sealed class PosixSudoFactAttribute : FactAttribute
+{
+    public PosixSudoFactAttribute()
+    {
+        if (OperatingSystem.IsWindows()) { Skip = "POSIX only."; return; }
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo("sudo", "-n true") { RedirectStandardError = true })!;
+            p.WaitForExit(10_000);
+            if (p.ExitCode != 0 || !File.Exists("/usr/bin/setpriv")) Skip = "Needs passwordless sudo and setpriv.";
+        }
+        catch { Skip = "Needs passwordless sudo and setpriv."; }
+    }
+}
+
 /// <summary>ADR 0078 slice 3: the cloud host scripts are dry-run checked and fail closed. No command is executed for real.</summary>
 public sealed class CloudHostScriptTests
 {
@@ -65,6 +81,168 @@ public sealed class CloudHostScriptTests
         Assert.Equal(0, isolated.Exit);
         Assert.Contains("tailscale funnel reset", isolated.Out); Assert.Contains("tailscale serve reset", isolated.Out);
         Assert.DoesNotContain("--https", isolated.Out);
+    }
+
+    private static string TempJson(DirectoryInfo dir, string name, string json)
+    {
+        var path = Path.Combine(dir.FullName, name);
+        File.WriteAllText(path, json);
+        return path;
+    }
+
+    [PosixFact]
+    public void Serve_refuses_an_invalid_port_before_any_reset()
+    {
+        var dir = Directory.CreateTempSubdirectory("jarvis-port-");
+        try
+        {
+            var cases = new[] { "0", "65536", "99999", "-1", "5185.5", "\"5185\"", "\"x\"", "null", "[]" };
+            foreach (var (value, i) in cases.Select((v, i) => (v, i)))
+            {
+                var settings = TempJson(dir, $"p{i}.json", $$"""{ "Hosting": { "Role": "authoritative" }, "Server": { "HttpPort": {{value}} } }""");
+                var result = Bash("configure-serve.sh", "--role", "authoritative", "--settings", settings, "--dry-run");
+                Assert.Equal(6, result.Exit);
+                Assert.DoesNotContain("reset", result.Out);
+            }
+            var missing = TempJson(dir, "missing.json", """{ "Hosting": { "Role": "authoritative" }, "Server": {} }""");
+            Assert.Equal(6, Bash("configure-serve.sh", "--role", "authoritative", "--settings", missing, "--dry-run").Exit);
+            foreach (var port in new[] { "1", "65535" })
+            {
+                var ok = Bash("configure-serve.sh", "--role", "authoritative", "--settings",
+                    TempJson(dir, $"ok{port}.json", $$"""{ "Hosting": { "Role": "authoritative" }, "Server": { "HttpPort": {{port}} } }"""), "--dry-run");
+                Assert.Equal(0, ok.Exit);
+                Assert.Contains($"http://127.0.0.1:{port}", ok.Out);
+            }
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [PosixFact]
+    public void Install_settings_refuses_a_bad_role_or_a_root_identity_before_installing()
+    {
+        var dir = Directory.CreateTempSubdirectory("jarvis-settings-");
+        try
+        {
+            var target = Path.Combine(dir.FullName, "out", "appsettings.json");
+            foreach (var role in new[] { "null", "\"\"", "\"Isolated\"", "{}", "\"true\"" })
+            {
+                var source = TempJson(dir, "bad.json", $$"""{ "Hosting": { "Role": {{role}} } }""");
+                Assert.Equal(5, Bash("install-settings.sh", source, "--target", target, "--uid", "1654", "--gid", "1654", "--dry-run").Exit);
+            }
+            var good = TempJson(dir, "good.json", """{ "Hosting": { "Role": "isolated" } }""");
+            Assert.Equal(6, Bash("install-settings.sh", good, "--target", target, "--uid", "0", "--gid", "0", "--dry-run").Exit);
+            var dry = Bash("install-settings.sh", good, "--target", target, "--uid", "1654", "--gid", "1654", "--dry-run");
+            Assert.Equal(0, dry.Exit);
+            Assert.Contains("-o root -g 1654 -m 0640", dry.Out);
+            Assert.False(File.Exists(target));
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [PosixSudoFact]
+    public void Installed_settings_are_readable_by_the_app_identity_and_not_by_others()
+    {
+        var dir = Directory.CreateTempSubdirectory("jarvis-perm-");
+        try
+        {
+            var source = TempJson(dir, "settings.json", """{ "Hosting": { "Role": "isolated" }, "Synthetic": true }""");
+            var target = "/tmp/jarvis-perm-" + Guid.NewGuid().ToString("N") + "/appsettings.json";
+            var start = new ProcessStartInfo("sudo") { RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Scripts() };
+            foreach (var a in new[] { "-n", "bash", "install-settings.sh", source, "--target", target, "--uid", "1654", "--gid", "1654", "--verify", "setpriv" })
+                start.ArgumentList.Add(a);
+            using var p = Process.Start(start)!;
+            var output = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
+            p.WaitForExit(60_000);
+            Assert.True(p.ExitCode == 0, output);
+            Assert.Contains("Readable by 1654:1654; not by 65534", output);
+            using var cleanup = Process.Start("sudo", ["-n", "rm", "-rf", Path.GetDirectoryName(target)!]); cleanup.WaitForExit(10_000);
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [PosixFact]
+    public void The_ssh_drop_in_wins_over_a_later_password_enabling_snippet()
+    {
+        const string sshd = "/usr/sbin/sshd";
+        if (!File.Exists(sshd) || !File.Exists("/usr/bin/ssh-keygen")) return;   // not installed on this runner
+        var dir = Directory.CreateTempSubdirectory("jarvis-sshd-");
+        try
+        {
+            var conf = Directory.CreateDirectory(Path.Combine(dir.FullName, "conf.d"));
+            var key = Path.Combine(dir.FullName, "host_ed25519");
+            using (var keygen = Process.Start("/usr/bin/ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", key])) keygen!.WaitForExit(30_000);
+            var main = Path.Combine(dir.FullName, "sshd_config");
+            File.WriteAllText(main, $"Include {conf.FullName}/*.conf\nHostKey {key}\n");
+            File.WriteAllText(Path.Combine(conf.FullName, "50-cloud-init.conf"), "PasswordAuthentication yes\nKbdInteractiveAuthentication yes\n");
+
+            string Effective()
+            {
+                var start = new ProcessStartInfo(sshd) { RedirectStandardOutput = true, RedirectStandardError = true };
+                foreach (var a in new[] { "-T", "-f", main, "-C", "user=root,host=admin,addr=100.64.0.1" }) start.ArgumentList.Add(a);
+                using var p = Process.Start(start)!; var text = p.StandardOutput.ReadToEnd(); p.WaitForExit(30_000); return text;
+            }
+
+            // The old name (60-...) loses to the earlier snippet; the shipped 00-jarvis.conf wins.
+            File.Copy(Path.Combine(Scripts(), "sshd-00-jarvis.conf"), Path.Combine(conf.FullName, "60-jarvis.conf"));
+            Assert.Contains("passwordauthentication yes", Effective());
+            File.Delete(Path.Combine(conf.FullName, "60-jarvis.conf"));
+            File.Copy(Path.Combine(Scripts(), "sshd-00-jarvis.conf"), Path.Combine(conf.FullName, "00-jarvis.conf"));
+            var effective = Effective();
+            Assert.Contains("passwordauthentication no", effective);
+            Assert.Contains("kbdinteractiveauthentication no", effective);
+        }
+        finally { dir.Delete(true); }
+    }
+
+    // A minimal model of Tailscale ACL accept rules: users own their untagged devices; tags name tagged devices; "*" matches all.
+    private sealed record Device(string? User, string? Tag);
+    private static bool Selects(string selector, Device d) => selector == "*" || (selector.StartsWith("tag:") ? d.Tag == selector : d.Tag is null && d.User == selector);
+    private static bool Allows(System.Text.Json.JsonElement policy, Device src, Device dst, int port) =>
+        policy.GetProperty("acls").EnumerateArray().Any(rule =>
+            rule.GetProperty("action").GetString() == "accept" &&
+            rule.GetProperty("src").EnumerateArray().Any(s => Selects(s.GetString()!, src)) &&
+            rule.GetProperty("dst").EnumerateArray().Any(d =>
+            {
+                var text = d.GetString()!; var at = text.LastIndexOf(':');
+                var ports = text[(at + 1)..]; var selector = text[..at];
+                return Selects(selector, dst) && (ports == "*" || ports.Split(',').Contains(port.ToString()));
+            }));
+
+    private static Device Named(string selector) => selector.StartsWith("tag:") ? new(null, selector) : new(selector, null);
+
+    private static List<string> FailedPolicyTests(System.Text.Json.JsonElement policy)
+    {
+        var failures = new List<string>();
+        foreach (var test in policy.GetProperty("tests").EnumerateArray())
+        {
+            var src = Named(test.GetProperty("src").GetString()!);
+            foreach (var (kind, expected) in new[] { ("accept", true), ("deny", false) })
+                if (test.TryGetProperty(kind, out var list))
+                    foreach (var target in list.EnumerateArray())
+                    {
+                        var text = target.GetString()!; var at = text.LastIndexOf(':');
+                        if (Allows(policy, src, Named(text[..at]), int.Parse(text[(at + 1)..])) != expected) failures.Add($"{test.GetProperty("src")} {kind} {text}");
+                    }
+        }
+        return failures;
+    }
+
+    [Fact]
+    public void The_tailnet_template_isolates_the_clone_and_a_leftover_wildcard_fails_its_tests()
+    {
+        var json = File.ReadAllText(Path.Combine(Scripts(), "tailnet-policy.template.json"));
+        using var template = System.Text.Json.JsonDocument.Parse(json);
+        Assert.Empty(FailedPolicyTests(template.RootElement));
+        Assert.False(template.RootElement.TryGetProperty("grants", out _));
+        Assert.DoesNotContain("\"*\"", json);
+        Assert.DoesNotContain("*:*", json);
+
+        // The common default rule kept beside the template: the phone could reach the isolated clone, so its tests fail.
+        var withDefault = json.Replace("\"acls\": [", "\"acls\": [\n    { \"action\": \"accept\", \"src\": [\"*\"], \"dst\": [\"*:*\"] },");
+        using var broad = System.Text.Json.JsonDocument.Parse(withDefault);
+        var failures = FailedPolicyTests(broad.RootElement);
+        Assert.Contains("owner@example.com deny tag:jarvis-isolated:22", failures);
+        Assert.Contains("owner@example.com deny tag:jarvis-isolated:443", failures);
     }
 
     [PosixFact]
