@@ -1,0 +1,26 @@
+{
+  "hosts": {
+    "jarvis-admin": "100.64.0.1/32"
+  },
+  "tagOwners": {
+    "tag:jarvis-isolated": ["owner@example.com"],
+    "tag:jarvis-core": ["owner@example.com"]
+  },
+  "acls": [
+    { "action": "accept", "src": ["owner@example.com"], "dst": ["owner@example.com:*"] },
+    { "action": "accept", "src": ["owner@example.com"], "dst": ["tag:jarvis-core:443"] },
+    { "action": "accept", "src": ["jarvis-admin"], "dst": ["tag:jarvis-core:22", "tag:jarvis-isolated:22"] }
+  ],
+  "tests": [
+    {
+      "src": "owner@example.com",
+      "accept": ["tag:jarvis-core:443", "owner@example.com:443"],
+      "deny": ["tag:jarvis-isolated:22", "tag:jarvis-isolated:443", "tag:jarvis-isolated:8080", "tag:jarvis-core:22"]
+    },
+    {
+      "src": "jarvis-admin",
+      "accept": ["tag:jarvis-isolated:22", "tag:jarvis-core:22"],
+      "deny": ["tag:jarvis-isolated:443"]
+    }
+  ]
+}
