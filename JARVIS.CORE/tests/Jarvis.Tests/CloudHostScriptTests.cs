@@ -65,7 +65,9 @@ public sealed class CloudHostScriptTests
         Assert.Contains("ufw default deny incoming", output);
         Assert.Contains("ufw allow in on tailscale0", output);
         Assert.Contains("\"max-size\": \"10m\"", output);
-        Assert.Contains("PasswordAuthentication no", output);
+        Assert.Contains("/etc/ssh/sshd_config.d/00-jarvis.conf", output);
+        var dropIn = File.ReadAllText(Path.Combine(Scripts(), "sshd-00-jarvis.conf"));
+        Assert.Contains("PasswordAuthentication no", dropIn); Assert.Contains("KbdInteractiveAuthentication no", dropIn);
         Assert.Contains("systemctl enable --now containerd docker", output);
         Assert.Contains("install -d -m 0700 -o root -g root /opt/jarvis", output);
         Assert.DoesNotContain("funnel", output, StringComparison.OrdinalIgnoreCase);
@@ -147,6 +149,7 @@ public sealed class CloudHostScriptTests
         {
             var source = TempJson(dir, "settings.json", """{ "Hosting": { "Role": "isolated" }, "Synthetic": true }""");
             var target = "/tmp/jarvis-perm-" + Guid.NewGuid().ToString("N") + "/appsettings.json";
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);   // an ordinary existing directory: only the file decides access
             var start = new ProcessStartInfo("sudo") { RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Scripts() };
             foreach (var a in new[] { "-n", "bash", "install-settings.sh", source, "--target", target, "--uid", "1654", "--gid", "1654", "--verify", "setpriv" })
                 start.ArgumentList.Add(a);

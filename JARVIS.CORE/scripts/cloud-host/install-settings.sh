@@ -35,7 +35,9 @@ if [[ -z "$UID_" || -z "$GID_" ]]; then
 fi
 [[ "$UID_" =~ ^[1-9][0-9]*$ && "$GID_" =~ ^[1-9][0-9]*$ ]] || { echo "Refusing: the application UID/GID must be non-root numbers." >&2; exit 6; }
 
-run install -d -m 0700 -o root -g root "$(dirname "$TARGET")"
+# A missing directory is created owner-only. An existing one keeps its mode: the container reads the file through a bind mount,
+# so only the file's own owner, group and mode decide access.
+[[ -d "$(dirname "$TARGET")" ]] || run install -d -m 0700 -o root -g root "$(dirname "$TARGET")"
 run install -o root -g "$GID_" -m 0640 "$SOURCE" "$TARGET"
 
 [[ $DRY_RUN -eq 1 ]] && { echo "Would verify read access for ${UID_}:${GID_} and refusal for 65534:65534."; exit 0; }
