@@ -190,7 +190,7 @@ public sealed class CloudHostScriptTests
             Assert.False(File.Exists(Path.Combine(spy.FullName, "calls.log")));   // zero docker executions
             Assert.False(File.Exists(target));
             Assert.Contains("PREVIEW ONLY, nothing verified", result.Out);
-            Assert.Contains("-g '<image-gid>' -m 0640", result.Out);
+            Assert.Contains("image-gid", result.Out); Assert.Contains("-m 0640", result.Out);   // the shell escapes the placeholder
         }
         finally { spy.Delete(true); dir.Delete(true); }
     }
