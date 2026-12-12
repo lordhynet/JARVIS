@@ -246,8 +246,27 @@ public sealed class CloudHostScriptTests
             var refusedUser = Check(); Assert.Equal(4, refusedUser.Exit); Assert.Contains("Match block", refusedUser.Err);
             File.Delete(userMatch);
 
-            File.WriteAllText(Path.Combine(conf.FullName, "70-address.conf"), "Match Address 203.0.113.0/24\n    KbdInteractiveAuthentication yes\n");
+            var address = Path.Combine(conf.FullName, "70-address.conf");
+            File.WriteAllText(address, "Match Address 198.51.100.0/24\n    KbdInteractiveAuthentication yes\n");   // not a sampled address
             var refusedAddress = Check(); Assert.Equal(4, refusedAddress.Exit); Assert.Contains("Match block", refusedAddress.Err);
+            File.Delete(address);
+            Assert.Equal(0, Check().Exit);
+
+            // A drop-in that includes a second file holding the Match: refused as a nested Include, before reload.
+            var leaf = Path.Combine(dir.FullName, "leaf.conf");
+            File.WriteAllText(leaf, "Match Address 198.51.100.0/24\n    PasswordAuthentication yes\n");
+            var nested = Path.Combine(conf.FullName, "70-nested.conf");
+            File.WriteAllText(nested, $"Include {leaf}\n");
+            var refusedNested = Check(); Assert.Equal(4, refusedNested.Exit); Assert.Contains("nested Include", refusedNested.Err);
+            File.Delete(nested);
+
+            // A Match block in the main file that includes a file with the directive: refused as an Include inside a Match block.
+            File.WriteAllText(main, $"Include {conf.FullName}/*.conf\nHostKey {key}\nMatch Address 198.51.100.0/24\n    Include {leaf}\n");
+            var refusedInMatch = Check(); Assert.Equal(4, refusedInMatch.Exit); Assert.Contains("Include inside a Match", refusedInMatch.Err);
+
+            // A relative Include path is refused rather than guessed.
+            File.WriteAllText(main, $"Include conf.d/*.conf\nHostKey {key}\n");
+            var refusedRelative = Check(); Assert.Equal(4, refusedRelative.Exit);
         }
         finally { dir.Delete(true); }
     }

@@ -21,30 +21,51 @@ done
 
 "$SSHD" -t -f "$CONFIG" || { echo "Refusing: sshd rejects the configuration." >&2; exit 4; }
 
-# The configuration file and everything its Include lines name, in order.
-files=("$CONFIG")
-while read -r pattern; do
-  for f in $pattern; do [[ -f "$f" ]] && files+=("$f"); done
-done < <(grep -iE '^[[:space:]]*Include[[:space:]]+' "$CONFIG" | awk '{ for (i = 2; i <= NF; i++) print $i }')
-
-for f in "${files[@]}"; do
-  if awk 'BEGIN { m = 0; bad = 0 }
-          tolower($1) == "match" { m = 1; next }
-          m && tolower($1) ~ /^(passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication)$/ && tolower($2) == "yes" { bad = 1 }
-          END { exit bad }' "$f"; then :; else
-    echo "Refusing: a Match block in $f re-enables password or keyboard-interactive login. Remove it, then rerun." >&2
-    exit 4
-  fi
-done
+# Walk the configuration in the order sshd reads it, expanding Include in place and carrying the Match state across files.
+# Conservative by design (E350-3): once any Match has started, everything after it counts as conditional, and the supported
+# Include form is narrow. These refuse rather than risk a missed condition:
+#   - an Include inside a Match block (in any file);
+#   - an Include inside an included file (nested);
+#   - a relative or quoted Include path.
+refuse() { echo "Refusing: $1 Simplify the sshd configuration, then rerun." >&2; exit 4; }
+in_match=0
+scan_file() { # file depth
+  local file="$1" depth="$2" line key value
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%%#*}"; read -r key value <<<"$line" || true
+    [[ -z "${key:-}" ]] && continue
+    case "${key,,}" in
+      match) in_match=1 ;;
+      include)
+        [[ $in_match -eq 0 ]] || refuse "an Include inside a Match block ($file)."
+        [[ $depth -eq 0 ]] || refuse "a nested Include ($file)."
+        local pattern
+        for pattern in $value; do
+          [[ "$pattern" == /* ]] || refuse "a relative Include path ($pattern in $file)."
+          [[ "$pattern" != *\"* && "$pattern" != *\'* ]] || refuse "a quoted Include path ($file)."
+          local f
+          for f in $pattern; do [[ -f "$f" ]] && scan_file "$f" 1; done
+        done ;;
+      passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication)
+        if [[ $in_match -eq 1 && "${value,,}" == yes* ]]; then
+          refuse "a Match block re-enables password or keyboard-interactive login ($file)."
+        fi ;;
+    esac
+  done < "$file"
+}
+scan_file "$CONFIG" 0
 
 if [[ -z "$USERS" ]]; then
   USERS="root $(awk -F: '$7 !~ /(nologin|false|sync|shutdown|halt)$/ && $1 != "root" { printf "%s ", $1 }' /etc/passwd)"
 fi
+# A defence in depth beside the static scan: several client addresses (tailnet, private, public, loopback) for every account.
 for u in $USERS; do
-  effective=$("$SSHD" -T -f "$CONFIG" -C "user=$u,host=jarvis-admin,addr=100.64.0.1")
-  if ! grep -qx "passwordauthentication no" <<<"$effective" || ! grep -qx "kbdinteractiveauthentication no" <<<"$effective"; then
-    echo "Refusing: password or keyboard-interactive login is effective for $u." >&2
-    exit 4
-  fi
+  for addr in 100.64.0.1 100.101.102.103 10.0.0.5 192.168.1.20 203.0.113.9 127.0.0.1; do
+    effective=$("$SSHD" -T -f "$CONFIG" -C "user=$u,host=client,addr=$addr")
+    if ! grep -qx "passwordauthentication no" <<<"$effective" || ! grep -qx "kbdinteractiveauthentication no" <<<"$effective"; then
+      echo "Refusing: password or keyboard-interactive login is effective for $u from $addr." >&2
+      exit 4
+    fi
+  done
 done
 echo "Keys-only SSH holds for: $USERS"
