@@ -297,6 +297,8 @@ builder.Services.AddHostedService<Jarvis.Api.Privacy.RetentionWorker>();
 builder.Services.AddCoreObservability(builder.Configuration);
 // ADR 0078 §5: every Core hosted service waits for the startup hosting decision and never starts on an isolated instance.
 builder.Services.AddSingleton<Jarvis.Api.Hosting.HostingMode>();
+builder.Services.AddTransient<Jarvis.Api.Hosting.IsolatedOutboundHandler>();
+builder.Services.ConfigureHttpClientDefaults(b => b.AddHttpMessageHandler<Jarvis.Api.Hosting.IsolatedOutboundHandler>());
 Jarvis.Api.Hosting.GatedHostedService.GateAll(builder.Services);
 var app = builder.Build();
 

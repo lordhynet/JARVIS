@@ -95,6 +95,17 @@ public sealed class GatedHostedService(IHostedService inner, HostingMode mode, I
     }
 }
 
+/// <summary>
+/// Defence in depth for every <see cref="IHttpClientFactory"/> client (providers, push, FX, travel, Home Assistant): an isolated
+/// or undecided host refuses the outbound request before any network I/O, so no paid or external call can leave it.
+/// </summary>
+public sealed class IsolatedOutboundHandler(HostingMode mode) : DelegatingHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+        mode.IsAuthoritative ? base.SendAsync(request, cancellationToken)
+            : throw new InvalidOperationException("This JARVIS instance is isolated. Outbound calls are refused.");
+}
+
 /// <summary>In isolated mode every request except the two health reads is refused before authentication or any handler.</summary>
 public sealed class IsolatedHostingMiddleware(RequestDelegate next, HostingMode mode)
 {

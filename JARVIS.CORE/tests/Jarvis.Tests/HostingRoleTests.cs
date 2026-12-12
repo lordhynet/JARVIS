@@ -98,6 +98,21 @@ public sealed class HostingRoleTests
     }
 
     [Fact]
+    public async Task An_isolated_host_refuses_every_outbound_client_before_any_network_call()
+    {
+        await using var host = new JarvisApiFactory().WithWebHostBuilder(b => b.UseSetting(HostingRoles.Key, HostingRoles.Isolated));
+        using var _ = host.CreateClient();
+        var clients = host.Services.GetRequiredService<IHttpClientFactory>();
+        foreach (var name in new[] { "providers", "push", "" })
+        {
+            using var client = clients.CreateClient(name);
+            // Port 9 (discard) on loopback: a refusal here must come from the handler, not the network.
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => client.GetAsync("http://127.0.0.1:9/"));
+            Assert.Contains("isolated", error.Message);
+        }
+    }
+
+    [Fact]
     public async Task The_default_host_stays_authoritative()
     {
         await using var host = new JarvisApiFactory();
