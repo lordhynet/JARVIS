@@ -21,10 +21,13 @@ public static class HostingRoles
     public const string Key = "Hosting:Role";
     public const string Isolated = "isolated", Authoritative = "authoritative";
 
-    /// <param name="role">The raw configured value; null means the key is absent.</param>
-    public static HostingDecision Decide(string? role, HostingStateSnapshot state)
+    /// <summary>Convenience for a plain string: null means the key is absent.</summary>
+    public static HostingDecision DecideRole(string? role, HostingStateSnapshot state) => Decide(new HostingRoleSetting(role is not null, role), state);
+
+    public static HostingDecision Decide(HostingRoleSetting setting, HostingStateSnapshot state)
     {
-        if (role is not null and not (Isolated or Authoritative))
+        var role = setting.Value;
+        if (setting.Present && role is not (Isolated or Authoritative))
             return HostingDecision.Refuse("Hosting:Role must be exactly \"isolated\" or \"authoritative\".");
         HostingAuthority? supplied = role switch
         {
@@ -47,6 +50,23 @@ public static class HostingRoles
     }
 }
 
+/// <summary>
+/// E349-2: the raw shape of Hosting:Role. <see cref="Present"/> is true for any supplied form (a string, an explicit JSON null, an
+/// empty or non-empty object or array); only true absence from every configuration provider counts as not present.
+/// </summary>
+public sealed record HostingRoleSetting(bool Present, string? Value)
+{
+    public static HostingRoleSetting Read(IConfiguration config)
+    {
+        var section = config.GetSection(HostingRoles.Key);
+        if (section.GetChildren().Any()) return new(true, null);                 // an object or array is never a valid role
+        var present = config is IConfigurationRoot root
+            ? root.Providers.Any(p => p.TryGet(HostingRoles.Key, out _))          // a JSON null or empty object/array is a key with a null value
+            : section.Value is not null;
+        return new(present, section.Value);
+    }
+}
+
 /// <summary>The decided authority, set once at startup before any hosted service or request runs.</summary>
 public sealed class HostingMode
 {
@@ -61,24 +81,51 @@ public sealed class HostingMode
     }
 }
 
-/// <summary>Wraps every Core hosted service: in isolated mode (or before the decision) it never starts.</summary>
-public sealed class GatedHostedService(IHostedService inner, HostingMode mode, ILogger<GatedHostedService> log) : IHostedService
+/// <summary>
+/// Wraps every Core hosted service. It is itself a <see cref="BackgroundService"/>, so the Generic Host keeps supervising it: an
+/// inner worker's asynchronous fault surfaces through this ExecuteTask and the configured BackgroundServiceExceptionBehavior
+/// (StopHost) still applies. In isolated mode (or before the decision) the inner service never starts. The wrapper owns the inner
+/// instance it was given and disposes it exactly once.
+/// </summary>
+public sealed class GatedHostedService(IHostedService inner, HostingMode mode, ILogger<GatedHostedService> log) : BackgroundService, IAsyncDisposable
 {
-    private bool _started;
+    private int _started, _disposed;
     internal IHostedService Inner => inner;
 
-    public Task StartAsync(CancellationToken cancellationToken)
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!mode.IsAuthoritative)
         {
             log.LogInformation("Isolated hosting: {Service} is not started.", inner.GetType().Name);
-            return Task.CompletedTask;
+            return;
         }
-        _started = true;
-        return inner.StartAsync(cancellationToken);
+        Volatile.Write(ref _started, 1);
+        await inner.StartAsync(stoppingToken);
+        // A BackgroundService's work runs after StartAsync returns; await it so its fault reaches the host's supervision.
+        if (inner is BackgroundService { ExecuteTask: { } running }) await running;
     }
 
-    public Task StopAsync(CancellationToken cancellationToken) => _started ? inner.StopAsync(cancellationToken) : Task.CompletedTask;
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        try { if (Volatile.Read(ref _started) == 1) await inner.StopAsync(cancellationToken); }
+        finally { await base.StopAsync(cancellationToken); }
+    }
+
+    public override void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        base.Dispose();
+        if (inner is IDisposable disposable) disposable.Dispose();
+        else if (inner is IAsyncDisposable asyncDisposable) asyncDisposable.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        base.Dispose();
+        if (inner is IAsyncDisposable asyncDisposable) await asyncDisposable.DisposeAsync();
+        else if (inner is IDisposable disposable) disposable.Dispose();
+    }
 
     /// <summary>Replaces each Jarvis hosted-service registration with a gated one. Call after every AddHostedService.</summary>
     public static void GateAll(IServiceCollection services)

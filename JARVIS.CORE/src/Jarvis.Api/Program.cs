@@ -342,7 +342,7 @@ else
 }
 if (migrateOnly) { await app.DisposeAsync(); return; }
 // ADR 0078 §5: decide the hosting authority once, before any request or hosted service runs. A refusal stops startup.
-var hostingDecision = Jarvis.Api.Hosting.HostingRoles.Decide(app.Configuration[Jarvis.Api.Hosting.HostingRoles.Key], hostingState);
+var hostingDecision = Jarvis.Api.Hosting.HostingRoles.Decide(Jarvis.Api.Hosting.HostingRoleSetting.Read(app.Configuration), hostingState);
 if (hostingDecision.Authority is not { } hostingAuthority)
 {
     app.Logger.LogCritical("Hosting refused to start: {Reason}", hostingDecision.Refusal);
