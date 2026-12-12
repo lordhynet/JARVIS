@@ -220,15 +220,23 @@ doesn't assume a durable deletion journal exists. If evidence is missing, normal
 
 ## Owner answers
 
-1. **Provider:** "Go with digital ocean" (12 December), the GitHub Student Developer Pack credit. **Region:** London (`LON1`), as
-   proposed alongside it. Section 1 still applies: a plain Droplet with Docker Engine and no DigitalOcean-specific service in the
-   runtime path, so another provider remains a re-run of the same migration. The owner creates the account and claims the credit;
-   no account or resource is created on their behalf.
+1. **Provider:** "Go with digital ocean" (12 December). **Region:** London (`LON1`) is assumed, pending the owner's
+   confirmation. Section 1 still applies: a plain Droplet with Docker Engine and no DigitalOcean-specific service in the runtime
+   path, so another provider remains a re-run of the same migration. The owner creates the account; no account or resource is
+   created on their behalf.
+
+**Funding is separate from the provider choice (E348-5).** The choice was made expecting GitHub Student Developer Pack credit.
+That DigitalOcean offer stopped accepting redemptions after 31 July 2026, and remaining Pack credits expired on 1 August 2026
+([partner changelog](https://github.com/github-education-resources/Student-Developer-Pack-Current-Partners-FAQ/blob/main/SDP-changelog.md),
+[announcement](https://github.com/orgs/community/discussions/201240)). Any other credit on the owner's account is **unverified**.
+Hosting is therefore treated as paid from day one. **Before any resource is created**, the owner approves a total monthly limit for
+the VM, backup storage and transfer, and funding is checked at that point. No resource is created while the limit or funding is
+unresolved.
 
 ## Owner questions
 
 1. **Region confirmation:** London is assumed. Say if another region is preferred.
-2. **Monthly hosting limit:** for the VM plus backup storage, once the credit runs out.
+2. **Monthly hosting limit (required before provisioning):** the total for the VM, backup storage and transfer.
 3. **Off-site backups:** DigitalOcean Spaces in another region (for example Amsterdam, `AMS3`) with a separate access key, or a
    different provider? The proposal is Spaces in Amsterdam.
 4. **Rollback window:** is 14 days right?
