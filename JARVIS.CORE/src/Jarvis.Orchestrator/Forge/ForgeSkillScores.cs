@@ -9,9 +9,12 @@ public sealed record ForgeSkillMap(string RubricVersion, IReadOnlyList<ForgeSkil
 /// ADR 0064 §4–5: one skill's scores, summarising existing records. Null means "not measured" or "no evidence", never zero.
 /// Accuracy is on the 0–4 content scale; independence and retention are shares between 0 and 1.
 /// </summary>
+/// ADR 0079 §5 adds three fields: the evidence type, and the turns and pace-guide version behind a non-null fluency (0 and null
+/// otherwise). For a coaching skill, QuestionCount counts its exercises.
 public sealed record ForgeSkillScore(string Key, string DivisionKey, int Version, string Title, IReadOnlyList<string> Prerequisites,
     int QuestionCount, int EligibleAttempts, int AssessedAttempts, double? Accuracy, string? AccuracyProvenance, double? Independence,
-    double? Retention, double? MeanStrongStreak, double? Fluency, string Confidence, string Readiness);
+    double? Retention, double? MeanStrongStreak, double? Fluency, string Confidence, string Readiness,
+    string EvidenceType = ForgeSkills.TrainingAttempts, int FluencyTurns = 0, string? FluencyGuideVersion = null);
 
 /// <summary>ADR 0064 slice 2: the skill score read model. Pure: computed on request from existing records, never stored.</summary>
 public static class ForgeSkillScores
@@ -38,10 +41,13 @@ public static class ForgeSkillScores
     };
 
     public static ForgeSkillMap Build(IReadOnlyList<ForgeSkill> skills, IEnumerable<TrainingAttempt> attempts,
-        IReadOnlyDictionary<Guid, LearningItem> cards, DateTimeOffset now)
+        IReadOnlyDictionary<Guid, LearningItem> cards, DateTimeOffset now, IReadOnlyDictionary<string, ForgeSkillScore>? coaching = null)
     {
         var eligible = attempts.Where(Eligible).ToLookup(a => (a.QuestionId, a.QuestionVersion));
-        var partial = skills.Select(skill => Score(skill, eligible, cards, now)).ToArray();
+        // ADR 0079: coaching-attempts skills are scored by ScoreCoaching inside the caller's state read and passed in by key.
+        var partial = skills.Select(skill => skill.EvidenceType == ForgeSkills.CoachingAttempts
+            ? coaching?.GetValueOrDefault(skill.Key) ?? throw new InvalidOperationException($"{skill.Key} has no coaching score.")
+            : Score(skill, eligible, cards, now)).ToArray();
         var byKey = partial.ToDictionary(s => s.Key, StringComparer.Ordinal);
         // §5: readiness is a suggestion. Ready when every prerequisite has at least medium confidence and accuracy at or above 3 of 4.
         return new(ForgeSkills.RubricVersion, Array.AsReadOnly(partial.Select(s => s with
@@ -75,6 +81,71 @@ public static class ForgeSkillScores
         return new(skill.Key, skill.DivisionKey, skill.Version, skill.Title, skill.Prerequisites, questions.Length, all.Length,
             assessed.Length, accuracy, provenance, independence, retention, streak, null, confidence, Ahead);
     }
+
+    public const int FluencyWindow = 20;
+
+    /// <summary>
+    /// ADR 0079 §4: eligible coaching attempts for a skill. Not deleted, answered, at a pinned exercise version, not in a retired or
+    /// private session, not a remembered-interview capture, and with its attached story (if any) still current.
+    /// </summary>
+    public static bool CoachingEligible(RuntimeState state, CoachingAttempt attempt, IReadOnlySet<ForgeSkillExercise> pinned) =>
+        attempt.DeletedAt is null && attempt.Answers.Count > 0 && pinned.Contains(new(attempt.ExerciseId, attempt.ExerciseVersion)) &&
+        !state.RetiredSessions.Contains(attempt.SessionId) && attempt.InterviewQuestionId is null &&
+        !Recordings.RecordedPracticePrivacy.PrivateSession(state, attempt.SessionId) && Coaching.CoachingService.SourceCurrent(state, attempt);
+
+    /// <summary>The attempt's current AI assessment of its latest answer version, with at least one score; null otherwise.</summary>
+    public static AiCoachAssessment? CurrentAssessment(RuntimeState state, CoachingAttempt attempt) =>
+        attempt.AiAssessmentId is Guid id && state.AiCoachAssessments.TryGetValue(id, out var assessment) && assessment.AttemptId == attempt.Id &&
+        assessment.AnswerVersion == attempt.Answers[^1].Version && assessment.Scores.Any(d => d.Value is not null) ? assessment : null;
+
+    /// <summary>
+    /// ADR 0079 §4: one coaching-attempts skill, read-only over the runtime state. Independence and retention are not measured.
+    /// Fluency counts only the captured answer of an eligible attempt that was never corrected (R3), once per turn.
+    /// </summary>
+    public static ForgeSkillScore ScoreCoaching(ForgeSkill skill, RuntimeState state)
+    {
+        var pinned = skill.Exercises.ToHashSet();
+        var eligible = state.CoachingAttempts.Values.Where(a => CoachingEligible(state, a, pinned)).ToDictionary(a => a.Id);
+        var assessed = eligible.Values.Select(a => (Attempt: a, Assessment: CurrentAssessment(state, a)))
+            .Where(p => p.Assessment is not null).ToArray();
+        // Accuracy: per exercise, the latest assessed attempt (by its latest answer, then id), scored as its non-null dimensions' mean.
+        var latest = assessed.GroupBy(p => p.Attempt.ExerciseId)
+            .Select(g => g.OrderBy(p => p.Attempt.Answers[^1].At).ThenBy(p => p.Attempt.Id).Last().Assessment!).ToArray();
+        double? accuracy = latest.Length == 0 ? null
+            : latest.Average(a => a.Scores.Where(d => d.Value is not null).Average(d => d.Value!.Value));
+        var (fluency, turns) = Fluency(state, eligible);
+        var confidence = eligible.Count == 0 && turns == 0 ? NotStarted : ConfidenceBand(assessed.Length);
+        return new(skill.Key, skill.DivisionKey, skill.Version, skill.Title, skill.Prerequisites, skill.Exercises.Count, eligible.Count,
+            assessed.Length, accuracy, latest.Length == 0 ? null : AiAssessed, null, null, null, fluency, confidence, Ahead,
+            ForgeSkills.CoachingAttempts, turns, fluency is null ? null : Coaching.PaceTargets.Version);
+    }
+
+    private static (double? Fluency, int Turns) Fluency(RuntimeState state, IReadOnlyDictionary<Guid, CoachingAttempt> eligible)
+    {
+        var admitted = new Dictionary<Guid, SpeechDeliveryTurn>();
+        foreach (var record in state.VoiceCoachings.Values.OrderBy(r => r.CreatedAt).ThenBy(r => r.Id))
+        {
+            if (record.SourceRecordingId is not null || record.InterviewRecordId is not null) continue;
+            // A scenario pairs its attempt and answer lists by position (its AnswerUtteranceId is ignored); a standalone record pairs
+            // its attempt with its answer. Unpaired entries contribute nothing.
+            var pairs = record.ScenarioKey is not null
+                ? (record.ScenarioAttempts ?? []).Zip(record.ScenarioAnswers ?? [], (a, t) => ((Guid?)a, (Guid?)t)).ToArray()
+                : [(record.AttemptId, record.AnswerUtteranceId)];
+            foreach (var (attemptId, turnId) in pairs)
+            {
+                if (attemptId is not Guid a || turnId is not Guid t || admitted.ContainsKey(t) || !eligible.TryGetValue(a, out var attempt)) continue;
+                // R3: only an answer that was never corrected can be proven to be this capture.
+                if (attempt.Answers.Count != 1 || attempt.SessionId != record.SessionId) continue;
+                if (!state.VoiceTurns.TryGetValue(t, out var turn) || turn.Role != ChatRoles.User || turn.Restricted ||
+                    turn.SessionId != record.SessionId || turn.Text != attempt.Answers[0].Text) continue;
+                admitted[t] = Coaching.SpeechDelivery.Label(Coaching.SpeechDelivery.Measure(Coaching.SpeechDelivery.ForRead(turn)),
+                    Coaching.PaceTargets.ForCoaching(record));
+            }
+        }
+        var window = admitted.Values.Where(t => t.Seconds is > 0 && t.WordsPerMinute is not null && t.PaceContext is not null)
+            .OrderByDescending(t => t.At).ThenByDescending(t => t.TurnId).Take(FluencyWindow).ToArray();
+        return window.Length == 0 ? (null, 0) : ((double)window.Count(t => t.PaceLabel == Coaching.PaceTargets.Within) / window.Length, window.Length);
+    }
 }
 
 /// <summary>Reads the attempts and cards once and builds the skill map. Read-only; no write, model call or cost.</summary>
@@ -85,14 +156,17 @@ public sealed class ForgeSkillService(IForgeAvailability feature, IRuntimeReader
     public async Task<ForgeSkillMap?> BuildAsync(DateTimeOffset now, CancellationToken ct = default)
     {
         if (!feature.Enabled) return null;
-        // ADR 0079 slice 1: only training-attempts skills are scored here; slice 2 adds the coaching-attempts (VOICE) read model.
-        var skills = ForgeSkills.All.Where(s => s.EvidenceType == ForgeSkills.TrainingAttempts).ToArray();
+        var skills = ForgeSkills.All;
         var questions = skills.SelectMany(s => s.Questions).Select(q => q.QuestionId).ToHashSet();
+        var voice = skills.Where(s => s.EvidenceType == ForgeSkills.CoachingAttempts).ToArray();
         // FSS-M1: the catalogue cards come through the ADR 0063 id port, so the whole learning store is never hydrated. The attempts
-        // are a separate read; attempts in a private interview session never count (ADR 0021 / 0056 §1a).
+        // are a separate read; attempts in a private interview session never count (ADR 0021 / 0056 §1a). ADR 0079: VOICE skills
+        // are scored from coaching records in the same state read as the attempts; nothing is written.
         var cards = (await runtime.ReadLearningItemsByIdsAsync(questions, ct)).ToDictionary(c => c.Id);
-        var attempts = await runtime.ReadAsync(s => s.TrainingAttempts.Values.Where(a => questions.Contains(a.QuestionId) &&
-            !Recordings.RecordedPracticePrivacy.PrivateSession(s, a.SessionId)).ToArray(), ct);
-        return ForgeSkillScores.Build(skills, attempts, cards, now);
+        var (attempts, coaching) = await runtime.ReadAsync(s => (
+            s.TrainingAttempts.Values.Where(a => questions.Contains(a.QuestionId) &&
+                !Recordings.RecordedPracticePrivacy.PrivateSession(s, a.SessionId)).ToArray(),
+            voice.ToDictionary(v => v.Key, v => ForgeSkillScores.ScoreCoaching(v, s), StringComparer.Ordinal)), ct);
+        return ForgeSkillScores.Build(skills, attempts, cards, now, coaching);
     }
 }

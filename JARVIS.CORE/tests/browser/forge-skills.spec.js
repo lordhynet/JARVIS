@@ -10,12 +10,18 @@ async function setup(page, mode) {
     const button = (text, action) => { const e = node('button', text); e.addEventListener('click', action); return e; };
     const calls = [], pending = [];
     const map = { rubricVersion: 'forge-skill-scores-v1', skills: [
-      { key: 'tech.async', title: '.NET async and cancellation', confidence: 'medium', accuracy: 3.25, accuracyProvenance: 'self-rated',
+      { key: 'tech.async', divisionKey: 'forge.tech', evidenceType: 'training-attempts', title: '.NET async and cancellation', confidence: 'medium', accuracy: 3.25, accuracyProvenance: 'self-rated',
         independence: 0.75, retention: 0.5, meanStrongStreak: 1.5, fluency: null, readiness: 'ready' },
-      { key: 'tech.payments', title: 'Payments', confidence: 'not started', accuracy: null, accuracyProvenance: null,
+      { key: 'tech.payments', divisionKey: 'forge.tech', evidenceType: 'training-attempts', title: 'Payments', confidence: 'not started', accuracy: null, accuracyProvenance: null,
         independence: null, retention: null, readiness: 'ahead' },
-      { key: 'tech.messaging', title: 'Messaging and retries', confidence: 'none', accuracy: null, accuracyProvenance: null,
-        independence: 1, retention: null, readiness: 'ready' } ] };
+      { key: 'tech.messaging', divisionKey: 'forge.tech', evidenceType: 'training-attempts', title: 'Messaging and retries', confidence: 'none', accuracy: null, accuracyProvenance: null,
+        independence: 1, retention: null, readiness: 'ready' },
+      { key: 'voice.structure', divisionKey: 'forge.voice', evidenceType: 'coaching-attempts', title: 'Point-first structure', confidence: 'low',
+        accuracy: 2.75, accuracyProvenance: 'AI-assessed', independence: null, retention: null, meanStrongStreak: null, fluency: 0.6,
+        fluencyTurns: 10, fluencyGuideVersion: 'pace-targets-v1', readiness: 'ready' },
+      { key: 'voice.pace', divisionKey: 'forge.voice', evidenceType: 'coaching-attempts', title: 'Calm pace and pauses', confidence: 'none',
+        accuracy: null, accuracyProvenance: null, independence: null, retention: null, fluency: null, fluencyTurns: 0,
+        fluencyGuideVersion: null, readiness: 'ready' } ] };
     const api = path => {
       calls.push(path);
       if (path === '/forge/today') return Promise.resolve({ status: 'active', day: 2, days: 261, dueReviews: 0, scheduled: false, top: [] });
@@ -56,4 +62,17 @@ test('clear discards a pending skill map reply', async ({ page }) => {
     await new Promise(r => setTimeout(r, 0)); return f.panel.textContent;
   });
   expect(text).toBe('');
+});
+
+// ADR 0079: VOICE skills are grouped under their division and say "not measured" for evidence coaching cannot have.
+test('voice skills are grouped by division with not-measured independence and retention and a guided fluency share', async ({ page }) => {
+  await setup(page, 'ok');
+  await page.getByRole('button', { name: 'Show skill map' }).click();
+  const headings = await page.evaluate(async () => { await new Promise(r => setTimeout(r, 0));
+    return [...window.skillFixture.panel.querySelectorAll('h4')].map(h => h.textContent); });
+  expect(headings).toEqual(['TECH', 'VOICE']);
+  const text = await page.evaluate(() => window.skillFixture.panel.textContent);
+  expect(text).toContain('Point-first structure · accuracy 2.8 of 4 (AI-assessed) · independence not measured · confidence low · retention not measured · fluency 60% of the last 10 timed answers within the pace guide (pace-targets-v1) · ready');
+  expect(text).toContain('Calm pace and pauses · accuracy: no assessed answer · independence not measured · confidence none · retention not measured · fluency not measured · ready');
+  expect(text).not.toMatch(/NaN|null|undefined/);
 });

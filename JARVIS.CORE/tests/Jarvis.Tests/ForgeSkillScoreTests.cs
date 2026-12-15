@@ -117,9 +117,12 @@ public sealed class ForgeSkillScoreTests
         var map = await new ForgeSkillService(new ForgeTodayReviewTests.AvailabilityFixture(true), new StateReader(state)).BuildAsync(Now);
         var async = map!.Skills.Single(x => x.Key == "tech.async");
         Assert.Equal(1, async.EligibleAttempts); Assert.Equal(4, async.Accuracy);
-        // ADR 0079 slice 1: VOICE skills are catalogued but not scored by this read model until slice 2.
-        Assert.All(map.Skills, s => Assert.Equal("forge.tech", s.DivisionKey));
-        Assert.Equal(ForgeSkills.All.Count(s => s.EvidenceType == ForgeSkills.TrainingAttempts), map.Skills.Count);
+        // ADR 0079: one map holds every catalogued skill; VOICE skills are scored from coaching records (none here).
+        Assert.Equal(ForgeSkills.All.Select(s => s.Key), map.Skills.Select(s => s.Key));
+        Assert.All(map.Skills.Where(s => s.DivisionKey == "forge.voice"), s =>
+        { Assert.Equal(ForgeSkills.CoachingAttempts, s.EvidenceType); Assert.Equal(ForgeSkillScores.NotStarted, s.Confidence); });
+        Assert.Equal(ForgeSkills.TrainingAttempts, async.EvidenceType);
+        Assert.Null(async.Fluency); Assert.Equal(0, async.FluencyTurns); Assert.Null(async.FluencyGuideVersion);
         Assert.Null(await new ForgeSkillService(new ForgeTodayReviewTests.AvailabilityFixture(false), new StateReader(state)).BuildAsync(Now));
     }
 
@@ -171,7 +174,18 @@ public sealed class ForgeSkillScoreTests
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync("/api/forge/skills")).StatusCode);
         var response = await owner.GetAsync("/api/forge/skills");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Contains("tech.system-design-scale", await response.Content.ReadAsStringAsync());
+        var json = await response.Content.ReadAsStringAsync();
+        Assert.Contains("tech.system-design-scale", json);
+        // ADR 0079 §5: VOICE skills in the same map, and the three additive fields on every skill.
+        using var document = System.Text.Json.JsonDocument.Parse(json);
+        var skills = document.RootElement.GetProperty("skills").EnumerateArray().ToArray();
+        var tech = skills.Single(s => s.GetProperty("key").GetString() == "tech.async");
+        Assert.Equal("training-attempts", tech.GetProperty("evidenceType").GetString());
+        Assert.Equal(0, tech.GetProperty("fluencyTurns").GetInt32());
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, tech.GetProperty("fluencyGuideVersion").ValueKind);
+        var voice = skills.Single(s => s.GetProperty("key").GetString() == "voice.structure");
+        Assert.Equal("coaching-attempts", voice.GetProperty("evidenceType").GetString());
+        Assert.Equal("forge.voice", voice.GetProperty("divisionKey").GetString());
     }
 
     [Fact]
