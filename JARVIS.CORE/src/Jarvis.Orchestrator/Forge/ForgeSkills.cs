@@ -1,14 +1,25 @@
 using Jarvis.Contracts;
+using Jarvis.Orchestrator.Coaching;
 using Jarvis.Orchestrator.Training;
 
 namespace Jarvis.Orchestrator.Forge;
 
-/// <summary>ADR 0064: one authored skill. Changing its questions or prerequisites is a new version.</summary>
+/// <summary>
+/// ADR 0064: one authored skill. Changing its questions, exercises or prerequisites is a new version. ADR 0079 §1: a skill has one
+/// evidence type: <see cref="ForgeSkills.TrainingAttempts"/> lists bank questions, <see cref="ForgeSkills.CoachingAttempts"/> lists
+/// coaching exercises (empty for TECH).
+/// </summary>
 public sealed record ForgeSkill(string Key, string DivisionKey, int Version, string Title, IReadOnlyList<string> Prerequisites,
-    string RubricVersion, string EvidenceType, IReadOnlyList<ForgeSkillQuestion> Questions);
+    string RubricVersion, string EvidenceType, IReadOnlyList<ForgeSkillQuestion> Questions, IReadOnlyList<ForgeSkillExercise>? Exercises = null)
+{
+    public IReadOnlyList<ForgeSkillExercise> Exercises { get; init; } = Exercises ?? [];
+}
 
 /// <summary>An existing training question, pinned to the version that evidences the skill.</summary>
 public sealed record ForgeSkillQuestion(Guid QuestionId, int QuestionVersion);
+
+/// <summary>ADR 0079: an existing coaching exercise or scenario turn, pinned to the version that evidences the skill.</summary>
+public sealed record ForgeSkillExercise(string ExerciseId, int ExerciseVersion);
 
 /// <summary>
 /// ADR 0064 slice 1: the Forge skill map as authored code content, starting with TECH. Skills point at existing questions in the
@@ -18,6 +29,7 @@ public static class ForgeSkills
 {
     public const string RubricVersion = "forge-skill-scores-v1";
     public const string TrainingAttempts = "training-attempts";
+    public const string CoachingAttempts = "coaching-attempts";
 
     private static ForgeSkillQuestion Q(int number) => new(Guid.Parse($"735a3100-44bf-4f9b-8db5-{number:000000000000}"), 1);
     private static ForgeSkill Tech(string key, string title, string[] prerequisites, params int[] questions) =>
@@ -45,7 +57,27 @@ public static class ForgeSkills
         Tech(2, "system-design-basics", "System design basics", [], 13, 46, 65, 79),
         Tech(3, "system-design-components", "System design components", ["system-design-basics", "messaging"], 29, 30, 45, 78, 85, 94),
         Tech("system-design-scale", "System design at scale", ["system-design-components", "consistency"], 14, 61, 62),
+        // ADR 0079 §3: VOICE, from existing Communication-area content only. A scenario skill lists every turn of its scenario.
+        Voice("pace", "Calm pace and pauses", [], "slow-warmup", "slower-repeat", "daily-review"),
+        Voice("structure", "Point-first structure", [], "point-first", "workplace-update", "recovery"),
+        Voice("plain-words", "Explaining simply", ["structure"], "explain-simply"),
+        Voice("conversation", "Natural conversation", [], "small-talk"),
+        Voice("presenting", "Presenting a recommendation", ["structure"], ScenarioTurns("scenario-presentation")),
+        Voice("rapid", "Rapid communication", ["plain-words", "conversation"], ScenarioTurns("scenario-rapid-communication")),
     });
+
+    private static ForgeSkill Voice(string key, string title, string[] prerequisites, params string[] exercises) =>
+        new("voice." + key, "forge.voice", 1, title, Array.AsReadOnly(prerequisites.Select(p => "voice." + p).ToArray()), RubricVersion,
+            CoachingAttempts, [], Array.AsReadOnly(exercises.Select(e => new ForgeSkillExercise(e, 1)).ToArray()));
+    private static string[] ScenarioTurns(string key) =>
+        Enumerable.Range(0, CoachingScenarios.Get(key).Turns.Count).Select(i => CoachingScenarios.ExerciseId(key, i)).ToArray();
+
+    /// <summary>
+    /// ADR 0079 §2 (E352-1): an exercise resolved as <see cref="CoachingCatalog.Get"/> resolves it (standalone exercises and scenario
+    /// starters, then every scenario turn), without throwing. Null when it does not exist.
+    /// </summary>
+    public static CoachingExercise? FindExercise(string id) =>
+        CoachingCatalog.Exercises.FirstOrDefault(x => x.Id == id) ?? CoachingScenarios.Exercises.FirstOrDefault(x => x.Id == id);
 
     /// <summary>
     /// The graph rules from ADR 0064 §3, returned as messages (empty when valid): unique keys, a known division and the division's
@@ -62,8 +94,12 @@ public static class ForgeSkills
             else if (!skill.Key.StartsWith(skill.DivisionKey["forge.".Length..] + ".", StringComparison.Ordinal))
                 problems.Add($"{skill.Key}: key does not start with its division.");
             if (skill.Prerequisites.Distinct(StringComparer.Ordinal).Count() != skill.Prerequisites.Count) problems.Add($"{skill.Key}: duplicate prerequisite.");
-            if (skill.Version < 1 || string.IsNullOrWhiteSpace(skill.Title) || skill.Questions.Count == 0 ||
+            if (skill.Version < 1 || string.IsNullOrWhiteSpace(skill.Title) || skill.Questions.Count + skill.Exercises.Count == 0 ||
                 string.IsNullOrWhiteSpace(skill.RubricVersion) || string.IsNullOrWhiteSpace(skill.EvidenceType)) problems.Add($"{skill.Key}: incomplete.");
+            // ADR 0079 §1–2: exactly one evidence type, and the skill lists only that kind of evidence.
+            else if (skill.EvidenceType == TrainingAttempts ? skill.Exercises.Count > 0 || skill.Questions.Count == 0
+                : skill.EvidenceType == CoachingAttempts ? skill.Questions.Count > 0 || skill.Exercises.Count == 0 : true)
+                problems.Add($"{skill.Key}: evidence does not match its type {skill.EvidenceType}.");
         }
         foreach (var skill in skills)
             foreach (var prerequisite in skill.Prerequisites)
@@ -89,6 +125,15 @@ public static class ForgeSkills
                 // FSC-L1: TryAdd catches a question listed twice in one skill as well as in two skills.
                 if (!owner.TryAdd(question.QuestionId, skill.Key))
                     problems.Add($"Question {question.QuestionId} is in both {owner[question.QuestionId]} and {skill.Key}.");
+            }
+        var exerciseOwner = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var skill in skills)
+            foreach (var exercise in skill.Exercises)
+            {
+                if (FindExercise(exercise.ExerciseId) is not { } found || found.Version != exercise.ExerciseVersion)
+                    problems.Add($"{skill.Key}: exercise {exercise.ExerciseId} v{exercise.ExerciseVersion} does not exist.");
+                if (!exerciseOwner.TryAdd(exercise.ExerciseId, skill.Key))
+                    problems.Add($"Exercise {exercise.ExerciseId} is in both {exerciseOwner[exercise.ExerciseId]} and {skill.Key}.");
             }
         return problems;
     }

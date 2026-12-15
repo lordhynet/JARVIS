@@ -85,12 +85,14 @@ public sealed class ForgeSkillService(IForgeAvailability feature, IRuntimeReader
     public async Task<ForgeSkillMap?> BuildAsync(DateTimeOffset now, CancellationToken ct = default)
     {
         if (!feature.Enabled) return null;
-        var questions = ForgeSkills.All.SelectMany(s => s.Questions).Select(q => q.QuestionId).ToHashSet();
+        // ADR 0079 slice 1: only training-attempts skills are scored here; slice 2 adds the coaching-attempts (VOICE) read model.
+        var skills = ForgeSkills.All.Where(s => s.EvidenceType == ForgeSkills.TrainingAttempts).ToArray();
+        var questions = skills.SelectMany(s => s.Questions).Select(q => q.QuestionId).ToHashSet();
         // FSS-M1: the catalogue cards come through the ADR 0063 id port, so the whole learning store is never hydrated. The attempts
         // are a separate read; attempts in a private interview session never count (ADR 0021 / 0056 §1a).
         var cards = (await runtime.ReadLearningItemsByIdsAsync(questions, ct)).ToDictionary(c => c.Id);
         var attempts = await runtime.ReadAsync(s => s.TrainingAttempts.Values.Where(a => questions.Contains(a.QuestionId) &&
             !Recordings.RecordedPracticePrivacy.PrivateSession(s, a.SessionId)).ToArray(), ct);
-        return ForgeSkillScores.Build(ForgeSkills.All, attempts, cards, now);
+        return ForgeSkillScores.Build(skills, attempts, cards, now);
     }
 }
