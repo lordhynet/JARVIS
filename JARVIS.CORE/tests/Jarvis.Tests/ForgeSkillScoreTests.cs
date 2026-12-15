@@ -117,6 +117,9 @@ public sealed class ForgeSkillScoreTests
         var map = await new ForgeSkillService(new ForgeTodayReviewTests.AvailabilityFixture(true), new StateReader(state)).BuildAsync(Now);
         var async = map!.Skills.Single(x => x.Key == "tech.async");
         Assert.Equal(1, async.EligibleAttempts); Assert.Equal(4, async.Accuracy);
+        // ADR 0079 slice 1: VOICE skills are catalogued but not scored by this read model until slice 2.
+        Assert.All(map.Skills, s => Assert.Equal("forge.tech", s.DivisionKey));
+        Assert.Equal(ForgeSkills.All.Count(s => s.EvidenceType == ForgeSkills.TrainingAttempts), map.Skills.Count);
         Assert.Null(await new ForgeSkillService(new ForgeTodayReviewTests.AvailabilityFixture(false), new StateReader(state)).BuildAsync(Now));
     }
 
