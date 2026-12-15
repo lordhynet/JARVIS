@@ -18,7 +18,7 @@ public sealed class ForgeSkillCatalogueTests
         Assert.Equal(covered.Length, covered.Distinct().Count());
         Assert.Equal(QuestionBank.All.Select(q => q.Id).OrderBy(id => id), covered.OrderBy(id => id));
         Assert.All(ForgeSkills.All, s => Assert.Equal(ForgeSkills.RubricVersion, s.RubricVersion));
-        Assert.Equal(["forge.tech", "forge.voice"], ForgeSkills.All.Select(s => s.DivisionKey).Distinct().Order());
+        Assert.Equal(["forge.career", "forge.tech", "forge.voice"], ForgeSkills.All.Select(s => s.DivisionKey).Distinct().Order());
     }
 
     [Fact]
