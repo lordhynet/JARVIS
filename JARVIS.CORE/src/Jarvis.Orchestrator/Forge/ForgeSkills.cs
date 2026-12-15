@@ -64,10 +64,27 @@ public static class ForgeSkills
         Voice("conversation", "Natural conversation", [], "small-talk"),
         Voice("presenting", "Presenting a recommendation", ["structure"], ScenarioTurns("scenario-presentation")),
         Voice("rapid", "Rapid communication", ["plain-words", "conversation"], ScenarioTurns("scenario-rapid-communication")),
+        // ADR 0080 §2: CAREER, every Interview-area exercise and scenario turn except interview-debrief (a real interview, not practice).
+        Career("stories", "Telling real stories", [], "story-30", "story-60"),
+        Career("screening", "Recruiter and phone screens", [], ["recruiter", "phone-screen",
+            ..ScenarioTurns("scenario-recruiter"), ..ScenarioTurns("scenario-phone-screen")]),
+        Career("behavioural", "Behavioural answers", ["stories"], ["behavioural", "engineering-manager", ..ScenarioTurns("scenario-engineering-manager")]),
+        Career("cv-defence", "Defending your CV", ["stories"], ["cv-defence", "technical-cv", ..ScenarioTurns("scenario-cv-deep-dive")]),
+        Career("hiring-manager", "Hiring manager and panel", ["stories"], ["hiring-manager",
+            ..ScenarioTurns("scenario-hiring-manager"), ..ScenarioTurns("scenario-panel")]),
+        Career("technical-depth", "Technical interview depth", ["cv-defence"], ["code-review", "production-incident", "payments",
+            ..ScenarioTurns("scenario-code-review"), ..ScenarioTurns("scenario-production-incident"), ..ScenarioTurns("scenario-payments")]),
+        Career("design-leadership", "Senior design and leadership", ["technical-depth"], ["architecture", "senior-engineer", "staff-principal",
+            ..ScenarioTurns("scenario-senior-engineer"), ..ScenarioTurns("scenario-staff-principal")]),
+        Career("pressure", "Answering under pressure", ["behavioural", "hiring-manager"], ScenarioTurns("scenario-hostile-qa")),
     });
 
     private static ForgeSkill Voice(string key, string title, string[] prerequisites, params string[] exercises) =>
-        new("voice." + key, "forge.voice", 1, title, Array.AsReadOnly(prerequisites.Select(p => "voice." + p).ToArray()), RubricVersion,
+        CoachingSkill("voice", "forge.voice", key, title, prerequisites, exercises);
+    private static ForgeSkill Career(string key, string title, string[] prerequisites, params string[] exercises) =>
+        CoachingSkill("career", "forge.career", key, title, prerequisites, exercises);
+    private static ForgeSkill CoachingSkill(string prefix, string division, string key, string title, string[] prerequisites, string[] exercises) =>
+        new(prefix + "." + key, division, 1, title, Array.AsReadOnly(prerequisites.Select(p => prefix + "." + p).ToArray()), RubricVersion,
             CoachingAttempts, [], Array.AsReadOnly(exercises.Select(e => new ForgeSkillExercise(e, 1)).ToArray()));
     private static string[] ScenarioTurns(string key) =>
         Enumerable.Range(0, CoachingScenarios.Get(key).Turns.Count).Select(i => CoachingScenarios.ExerciseId(key, i)).ToArray();

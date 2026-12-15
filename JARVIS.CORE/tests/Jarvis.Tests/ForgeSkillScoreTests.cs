@@ -186,6 +186,10 @@ public sealed class ForgeSkillScoreTests
         var voice = skills.Single(s => s.GetProperty("key").GetString() == "voice.structure");
         Assert.Equal("coaching-attempts", voice.GetProperty("evidenceType").GetString());
         Assert.Equal("forge.voice", voice.GetProperty("divisionKey").GetString());
+        // ADR 0080: CAREER skills in the same map, scored as coaching-attempts skills.
+        var career = skills.Single(s => s.GetProperty("key").GetString() == "career.pressure");
+        Assert.Equal("coaching-attempts", career.GetProperty("evidenceType").GetString());
+        Assert.Equal("forge.career", career.GetProperty("divisionKey").GetString());
     }
 
     [Fact]

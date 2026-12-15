@@ -21,6 +21,9 @@ async function setup(page, mode) {
         fluencyTurns: 10, fluencyGuideVersion: 'pace-targets-v1', readiness: 'ready' },
       { key: 'voice.pace', divisionKey: 'forge.voice', evidenceType: 'coaching-attempts', title: 'Calm pace and pauses', confidence: 'none',
         accuracy: null, accuracyProvenance: null, independence: null, retention: null, fluency: null, fluencyTurns: 0,
+        fluencyGuideVersion: null, readiness: 'ready' },
+      { key: 'career.stories', divisionKey: 'forge.career', evidenceType: 'coaching-attempts', title: 'Telling real stories', confidence: 'not started',
+        accuracy: null, accuracyProvenance: null, independence: null, retention: null, fluency: null, fluencyTurns: 0,
         fluencyGuideVersion: null, readiness: 'ready' } ] };
     const api = path => {
       calls.push(path);
@@ -70,7 +73,8 @@ test('voice skills are grouped by division with not-measured independence and re
   await page.getByRole('button', { name: 'Show skill map' }).click();
   const headings = await page.evaluate(async () => { await new Promise(r => setTimeout(r, 0));
     return [...window.skillFixture.panel.querySelectorAll('h4')].map(h => h.textContent); });
-  expect(headings).toEqual(['TECH', 'VOICE']);
+  expect(headings).toEqual(['TECH', 'VOICE', 'CAREER']);
+  expect(await page.evaluate(() => window.skillFixture.panel.textContent)).toContain('Telling real stories · not started · retention not measured · fluency not measured · ready');
   const text = await page.evaluate(() => window.skillFixture.panel.textContent);
   expect(text).toContain('Point-first structure · accuracy 2.8 of 4 (AI-assessed) · independence not measured · confidence low · retention not measured · fluency 60% of the last 10 timed answers within the pace guide (pace-targets-v1) · ready');
   expect(text).toContain('Calm pace and pauses · accuracy: no assessed answer · independence not measured · confidence none · retention not measured · fluency not measured · ready');
