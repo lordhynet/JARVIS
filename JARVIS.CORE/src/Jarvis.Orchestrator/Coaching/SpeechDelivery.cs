@@ -66,7 +66,8 @@ public static class SpeechDelivery
                 PaceLabel = PaceTargets.Compare(session.WordsPerMinute, guide.MinimumWordsPerMinute, guide.MaximumWordsPerMinute),
                 QuietLabel = PaceTargets.CompareQuiet(session.PauseRatio, guide.MinimumQuietShare, guide.MaximumQuietShare) };
         }).ToArray();
-    private static VoiceTurn ForRead(VoiceTurn turn)
+    // Stored timing that no longer validates is read as untimed (also used by the Forge VOICE skill map, ADR 0079).
+    public static VoiceTurn ForRead(VoiceTurn turn)
     {
         try { ValidateTiming(turn.Timing, turn.SpeechSeconds); return turn; }
         catch (DomainException) { return turn with { Timing = null }; }

@@ -81,22 +81,33 @@ export function initForgeToday({ api, node, button }) {
     if (!map || !Array.isArray(map.skills)) throw new Error('Unexpected skill map');
     target.replaceChildren(node('h3', 'Skill map'));
     target.append(node('p', 'Summaries of your existing assessed answers and review cards, labelled with where each score came from. Suggestions only; nothing is locked.', 'muted'));
-    const list = node('ul', '', 'list');
-    for (const s of map.skills) {
-      const parts = [s.title];
-      if (s.confidence === 'not started') parts.push('not started');
-      else {
-        parts.push(s.accuracy === null || s.accuracy === undefined ? 'accuracy: no assessed answer'
-          : `accuracy ${s.accuracy.toFixed(1)} of 4 (${s.accuracyProvenance})`);
-        parts.push(`independence ${percent(s.independence)}`, `confidence ${s.confidence}`);
+    // ADR 0079: grouped by division in the order Core returns them. A coaching skill has no assisted mode and no review cards, so
+    // independence and retention are "not measured"; its fluency compares timed answers with an authored practice pace guide.
+    const divisions = [...new Set(map.skills.map(s => s.divisionKey))];
+    for (const division of divisions) {
+      const label = typeof division === 'string' && division.startsWith('forge.') ? division.slice('forge.'.length).toUpperCase() : 'Other';
+      target.append(node('h4', label));
+      const list = node('ul', '', 'list');
+      for (const s of map.skills.filter(skill => skill.divisionKey === division)) {
+        const coaching = s.evidenceType === 'coaching-attempts';
+        const parts = [s.title];
+        if (s.confidence === 'not started') parts.push('not started');
+        else {
+          parts.push(s.accuracy === null || s.accuracy === undefined ? 'accuracy: no assessed answer'
+            : `accuracy ${s.accuracy.toFixed(1)} of 4 (${s.accuracyProvenance})`);
+          parts.push(coaching ? 'independence not measured' : `independence ${percent(s.independence)}`, `confidence ${s.confidence}`);
+        }
+        if (coaching) parts.push('retention not measured');
+        else parts.push(s.retention === null || s.retention === undefined ? 'retention: no cards' : `retention ${percent(s.retention)}${typeof s.meanStrongStreak === 'number' ? `, strong streak ${s.meanStrongStreak.toFixed(1)}` : ''}`);
+        // A comparison with an authored guide, not a calibrated fluency grade (ADR 0071).
+        parts.push(typeof s.fluency === 'number' && Number.isInteger(s.fluencyTurns) && s.fluencyTurns > 0
+          ? `fluency ${percent(s.fluency)} of the last ${s.fluencyTurns} timed answers within the pace guide (${s.fluencyGuideVersion})`
+          : 'fluency not measured');
+        parts.push(s.readiness === 'ready' ? 'ready' : 'ahead of its prerequisites');
+        list.append(node('li', parts.join(' · '), 'list-item'));
       }
-      parts.push(s.retention === null || s.retention === undefined ? 'retention: no cards' : `retention ${percent(s.retention)}${typeof s.meanStrongStreak === 'number' ? `, strong streak ${s.meanStrongStreak.toFixed(1)}` : ''}`);
-      // FSV-L1: fluency is measured from speech delivery, which TECH skills have none of yet.
-      parts.push(s.fluency === null || s.fluency === undefined ? 'fluency not measured' : `fluency ${percent(s.fluency)}`);
-      parts.push(s.readiness === 'ready' ? 'ready' : 'ahead of its prerequisites');
-      list.append(node('li', parts.join(' · '), 'list-item'));
+      target.append(list);
     }
-    target.append(list);
   }
   async function loadSkills(token, target, trigger) {
     if (token !== generation) return;
