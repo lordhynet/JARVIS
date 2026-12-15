@@ -1,8 +1,9 @@
 # ADR 0079: VOICE skills on the Forge skill map (ADR 0064 slice 4)
 
-Status: **proposed, revision 2** (15 December 2026). This is ADR 0064's slice 4 for the VOICE division. R2 answers design review
-E352-1 (the exercise lookup), E352-2 (fluency from the current answer only) and E352-3 (the guide-version field). It needs design
-review before any code, and each implementation slice needs its own exact-source review.
+Status: **proposed, revision 3** (15 December 2026). This is ADR 0064's slice 4 for the VOICE division. R2 answers design review
+E352-1 (the exercise lookup), E352-2 (fluency from the current answer only) and E352-3 (the guide-version field). R3 answers the
+remaining E352-2 case (an identical-text correction): fluency counts only answers that were never corrected. It needs design review
+before any code, and each implementation slice needs its own exact-source review.
 
 ## Context
 
@@ -78,13 +79,19 @@ exercises (`story-30`, `story-60`) are Interview-area and tied to the Story Bank
      - **Admitting a pair.** The attempt must be eligible (above) for this skill: its exercise is in the skill at the pinned version.
        The attempt's session must be the record's session, and the record must not be recorded-interview practice
        (`SourceRecordingId` and `InterviewRecordId` are null). The turn must exist, be the owner's (`ChatRoles.User`), be
-       unrestricted, be in the same session, and have text equal to the attempt's latest answer text. This is the scenario
-       debrief's existing current-answer rule (`VoiceCoachingService.Debrief`).
-     - **Corrections.** A text-only correction changes the latest answer text, so the old turn no longer matches and drops out. A
-       spoken standalone correction does not rewrite `AnswerUtteranceId`, so the old turn also drops out and the new one is not
-       linked. That answer then has no fluency evidence: no replacement is inferred and no history is rewritten. A spoken scenario
-       correction replaces the entry, so only the replacement counts. Each turn id is counted once (deduplicated), however many
-       records name it.
+       unrestricted and be in the same session. **The attempt must never have been corrected**: it has exactly one answer version
+       (`Answers.Count == 1`). The turn's text must equal that answer's text, which is the scenario debrief's existing check
+       (`VoiceCoachingService.Debrief`), kept here as a consistency guard only.
+     - **Why uncorrected answers only (R3).** Existing records can prove that a capture is the current answer only when there has
+       been no correction. A correction (`CoachingService.Correct`) appends an answer version and may repeat identical words, while a
+       spoken standalone correction leaves `AnswerUtteranceId` on the original capture. No existing record ties a capture to an
+       answer version, so text equality cannot show which capture is current. Neither can turn timing, or a scenario's replaced
+       `ScenarioAnswers` entry. So every corrected attempt, standalone or scenario, spoken or typed, with the same or different
+       words, contributes **no fluency evidence**. Its accuracy rules are unchanged. This is conservative: some corrected answers
+       that really are current go unmeasured, and that shows as fewer `FluencyTurns`, never as a guess. No replacement is inferred,
+       no history is rewritten and the correction services are unchanged. Measuring corrected spoken answers would need new
+       provenance linking each answer version to its capture. That would be a separate design with its own review, if wanted.
+     - **Deduplication.** Each turn id is counted once, however many records name it.
      - **The context and labels.** The context comes from the record (`PaceTargets.ForCoaching`), and the existing
        `SpeechDelivery.Measure` and `Label` measure and label each turn.
      - **The number.** Take the admitted turns that are timed and have a pace guide, newest first by turn time, then turn id, and
@@ -133,9 +140,12 @@ exercises (`story-30`, `story-60`) are Interview-area and tied to the Story Bank
   - independence and retention are null;
   - fluency uses only admitted, timed turns that have a guide, at most the latest 20 by the stated order, and is null without them;
   - fluency transitions, driven through the existing correction and deletion services:
-    - after a text-only correction, the old turn is not counted;
-    - after a spoken standalone correction, neither turn is counted;
-    - after a spoken scenario correction, only the replacement is counted, once;
+    - an uncorrected spoken answer (standalone and scenario) is counted once;
+    - after a text-only correction with **different** text, and after one with **identical** text (with and without a changed
+      reported duration), no turn of that attempt is counted, for standalone and scenario attempts;
+    - after a spoken correction with **different** words, and after one repeating the **same words at a different pace**, neither
+      the original nor the replacement turn is counted, for standalone and scenario attempts. This includes the review's
+      counterexample: 80 words, first at 120 wpm (within the guide), then at 80 wpm (slower), gives no fluency evidence, not "within";
     - a turn named by two records is counted once;
     - a session mismatch, a missing turn, a restricted turn, a retired session, a recorded-interview record and a deleted attempt
       are all excluded;
