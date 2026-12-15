@@ -1,7 +1,8 @@
 # ADR 0079: VOICE skills on the Forge skill map (ADR 0064 slice 4)
 
-Status: **proposed** (15 December 2026). This is ADR 0064's slice 4 for the VOICE division. It needs design review before any code,
-and each implementation slice needs its own exact-source review.
+Status: **proposed, revision 2** (15 December 2026). This is ADR 0064's slice 4 for the VOICE division. R2 answers design review
+E352-1 (the exercise lookup), E352-2 (fluency from the current answer only) and E352-3 (the guide-version field). It needs design
+review before any code, and each implementation slice needs its own exact-source review.
 
 ## Context
 
@@ -33,7 +34,10 @@ exercises (`story-30`, `story-60`) are Interview-area and tied to the Story Bank
    questions and no exercises, VOICE skills the reverse.
 2. **Validation is extended, not loosened.** The ADR 0064 rules still apply: unique keys, a known division and its key prefix
    (`voice.`), prerequisites in the same division, no cycles. In addition:
-   - every listed exercise exists in `CoachingCatalog.Exercises` at its version;
+   - every listed exercise exists at its version, resolved the way `CoachingCatalog.Get` already resolves an id. That means the
+     standalone exercises and scenario starters in `CoachingCatalog.Exercises`, then every scenario turn in
+     `CoachingScenarios.Exercises` (E352-1). Validation uses a non-throwing lookup over those same two existing collections. It does
+     not change what `CoachingCatalog.Exercises` lists for the exercise picker, and it adds no third catalogue;
    - each exercise belongs to at most one skill;
    - the evidence type matches what the skill lists (questions for `training-attempts`, exercises for `coaching-attempts`).
 3. **First VOICE catalogue, from existing Communication content only** (no new content). Scenario skills list every turn of
@@ -51,32 +55,61 @@ exercises (`story-30`, `story-60`) are Interview-area and tied to the Story Bank
    French, Spanish, storytelling and negotiation get **no VOICE skill yet**. The map doesn't pretend to measure them (see Gaps).
 4. **Scores for `coaching-attempts` skills.** These are computed on request from existing records and never stored, like TECH:
    - **Eligible attempts:** coaching attempts on the skill's exercises at the pinned version that are not deleted, have at least
-     one answer, are not in a private session (`RecordedPracticePrivacy.PrivateSession`) and do not belong to a remembered
-     interview (`InterviewQuestionId` is null). Nothing else counts anywhere below.
+     one answer, are not in a private or retired session (`RecordedPracticePrivacy.PrivateSession`, `RetiredSessions`), do not
+     belong to a remembered interview (`InterviewQuestionId` is null) and whose attached story, if any, is still current
+     (`CoachingService.SourceCurrent`). Nothing else counts anywhere below.
    - **Assessed:** an eligible attempt whose current AI assessment (`AiAssessmentId`) exists, assessed the attempt's latest answer
-     version, and has at least one non-null dimension score. A corrected answer is unassessed until it is assessed again.
+     version, and has at least one non-null dimension score. A corrected answer is unassessed until it is assessed again
+     (`CoachingService.Correct` already clears `AiAssessmentId`). An attempt whose story changed is not eligible at all, so its
+     earlier feedback never counts. This matches the existing coaching view, which withholds that feedback.
    - **Accuracy:** for each exercise, the latest assessed attempt, scored as the mean of its non-null dimension scores (0 to 4).
      The skill's accuracy is the mean over exercises that have one. It is null when none do.
    - **Accuracy provenance:** "AI-assessed", because coaching has no other source. The label comes from the records used, so if a
      self-rating is ever added, the ADR 0064 "self-rated" and "mixed" rules apply unchanged.
    - **Independence:** **not measured** (null). Coaching has no assisted mode, so there is nothing to compare.
    - **Retention:** **not measured** (null). Coaching creates no learning cards.
-   - **Fluency:** first measured here. Take the spoken answer turns linked to the skill through the existing ADR 0071 link
-     (`AnswerUtteranceId`, `ScenarioAnswers`). A voice coaching record belongs to the skill by its `ScenarioKey` for a scenario
-     (whose `ExerciseId` moves on with each step), or else by its `ExerciseId`. Leave out restricted turns, retired or private sessions, and
-     recorded-interview practice (`ForCoaching` gives it no context). Measure and label each turn with the existing
-     `SpeechDelivery.Measure` and `Label`. Of the **latest 20 timed turns that have a pace guide**, fluency is the share whose
-     pace label is "within the guide". It is null when there are none, so a skill made only of exercises without a guide
-     (`voice.pace` today) shows "not measured". The response carries `FluencyTurns` (how many turns it used) and the guide version
-     (`pace-targets-v1`), so a view can say what it was compared with.
+   - **Fluency:** first measured here. A turn counts only if it is the **captured current answer of an eligible attempt**
+     (E352-2). The ADR 0071 delivery-context link (`PaceTargets.LinkedTurns`) is not used, because it gives context to raw link
+     fields, which can still name superseded speech. Instead, read-only, over the existing voice coaching records:
+     - **The pairs.** A scenario record (`ScenarioKey` set) pairs `ScenarioAttempts[i]` with `ScenarioAnswers[i]`. Its
+       `AnswerUtteranceId` is ignored, because a scenario correction replaces the `ScenarioAnswers` entry but not that field. A
+       standalone record (no `ScenarioKey`) pairs `AttemptId` with `AnswerUtteranceId`. A record with a missing side, or with lists
+       of different lengths beyond the shorter one, contributes nothing for the unpaired entries.
+     - **Admitting a pair.** The attempt must be eligible (above) for this skill: its exercise is in the skill at the pinned version.
+       The attempt's session must be the record's session, and the record must not be recorded-interview practice
+       (`SourceRecordingId` and `InterviewRecordId` are null). The turn must exist, be the owner's (`ChatRoles.User`), be
+       unrestricted, be in the same session, and have text equal to the attempt's latest answer text. This is the scenario
+       debrief's existing current-answer rule (`VoiceCoachingService.Debrief`).
+     - **Corrections.** A text-only correction changes the latest answer text, so the old turn no longer matches and drops out. A
+       spoken standalone correction does not rewrite `AnswerUtteranceId`, so the old turn also drops out and the new one is not
+       linked. That answer then has no fluency evidence: no replacement is inferred and no history is rewritten. A spoken scenario
+       correction replaces the entry, so only the replacement counts. Each turn id is counted once (deduplicated), however many
+       records name it.
+     - **The context and labels.** The context comes from the record (`PaceTargets.ForCoaching`), and the existing
+       `SpeechDelivery.Measure` and `Label` measure and label each turn.
+     - **The number.** Take the admitted turns that are timed and have a pace guide, newest first by turn time, then turn id, and
+       keep the **latest 20**. Fluency is the share of those whose pace label is "within the guide". It is null when there are
+       none, so a skill made only of exercises without a guide (`voice.pace` today) shows "not measured".
    - **Confidence:** the ADR 0064 bands (0, 1–2, 3–9, 10+), counted on assessed eligible attempts. A skill with no eligible attempts
      and no fluency turns is "not started".
    - **Readiness:** the ADR 0064 rule unchanged. A skill is "ready" when every prerequisite has at least medium confidence and
      accuracy of at least 3 of 4. Readiness is advice, and nothing is locked.
 5. **Contract and surfaces.** `GET /api/forge/skills` returns TECH and VOICE skills in one map, with the same owner policy and
-   `Forge.Enabled` 404. `ForgeSkillScore` gains two additive fields: `EvidenceType` and `FluencyTurns`. Every existing field keeps
-   its meaning, so the TECH JSON only gains the two new fields. The browser view groups skills by division and says
-   "not measured" (rather than "no evidence") for independence and retention on a `coaching-attempts` skill.
+   `Forge.Enabled` 404. `ForgeSkillScore` gains **three additive fields** (E352-3), and every existing field keeps its meaning:
+   - `EvidenceType`: `training-attempts` or `coaching-attempts`, always set;
+   - `FluencyTurns`: how many turns the fluency share used. It is 0 when fluency is null;
+   - `FluencyGuideVersion`: `PaceTargets.Version` (today `pace-targets-v1`) when fluency is non-null, otherwise null. It comes
+     from the same projection as the share and its denominator. The map's `RubricVersion` (`forge-skill-scores-v1`) keeps its
+     meaning.
+
+   A TECH skill serialises with `EvidenceType: "training-attempts"`, `Fluency: null`, `FluencyTurns: 0` and
+   `FluencyGuideVersion: null`. A VOICE skill, for example:
+   `{"key":"voice.structure", …, "evidenceType":"coaching-attempts", "accuracy":2.8, "accuracyProvenance":"AI-assessed",
+   "independence":null, "retention":null, "fluency":0.6, "fluencyTurns":10, "fluencyGuideVersion":"pace-targets-v1", …}`.
+   The browser view groups skills by division. For a `coaching-attempts` skill it says "not measured" (rather than "no evidence")
+   for independence and retention. It shows fluency as "N% of the last T timed answers within the pace guide (version)". That
+   makes clear this is a comparison with an authored practice guide, not a calibrated fluency grade or a competence score
+   (ADR 0071).
 6. **No new state, history, migration, model call or cost.** Reading coaching attempts, assessments, voice coaching records and the
    linked turns loads those parts of the runtime document, like the TECH attempt read (ADR 0064 implementation notes). This is
    acceptable while the route is occasional.
@@ -90,14 +123,24 @@ exercises (`story-30`, `story-60`) are Interview-area and tied to the Story Bank
 
 ## Checks the slices must carry
 
-- Catalogue tests: every VOICE exercise exists at its version; an unknown exercise, an exercise in two skills, a question on a
+- Catalogue tests: every VOICE exercise exists at its version, including all eight scenario turn ids
+  (`scenario-presentation`, `-turn-2`, `-turn-3`, and `scenario-rapid-communication` through `-turn-5`); a wrong version fails; an unknown exercise, an exercise in two skills, a question on a
   `coaching-attempts` skill and an exercise on a `training-attempts` skill each fail validation; the existing TECH rules still pass.
 - Score fixtures:
   - deleted, private-session, remembered-interview and other-version attempts are excluded everywhere;
   - an answer corrected after its assessment counts as eligible but not assessed;
   - accuracy is the mean of non-null dimensions, and an assessment with every dimension null does not count as assessed;
   - independence and retention are null;
-  - fluency uses only linked, unrestricted, timed turns that have a guide, at most the latest 20, and is null without them;
+  - fluency uses only admitted, timed turns that have a guide, at most the latest 20 by the stated order, and is null without them;
+  - fluency transitions, driven through the existing correction and deletion services:
+    - after a text-only correction, the old turn is not counted;
+    - after a spoken standalone correction, neither turn is counted;
+    - after a spoken scenario correction, only the replacement is counted, once;
+    - a turn named by two records is counted once;
+    - a session mismatch, a missing turn, a restricted turn, a retired session, a recorded-interview record and a deleted attempt
+      are all excluded;
+  - an attempt whose attached story changed or was deleted supplies no accuracy and no fluency;
+  - `FluencyTurns` and `FluencyGuideVersion` agree with the share (0 and null when it is null);
   - "not started" with no evidence;
   - confidence bands at 0, 1, 3 and 10;
   - TECH scores are byte-identical in meaning (the existing TECH fixtures pass unchanged).
@@ -106,7 +149,7 @@ exercises (`story-30`, `story-60`) are Interview-area and tied to the Story Bank
 ## Slices
 
 1. The contract (`ForgeSkillExercise`, `EvidenceType` checks), the VOICE catalogue and its validation tests.
-2. The `coaching-attempts` score read model, the two additive fields, and the browser grouping, with the fixtures above.
+2. The `coaching-attempts` score read model, the three additive fields, and the browser grouping, with the fixtures above.
 
 ## Rejected
 
