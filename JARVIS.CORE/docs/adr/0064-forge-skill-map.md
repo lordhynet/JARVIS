@@ -74,6 +74,12 @@ history: canonical training attempts (with `TrainingAssessment`s from the owner'
 3. The browser view in the Forge panel.
 4. Later, one per division: VOICE (with fluency from speech delivery), CAREER, and the rest as authored content allows.
 
+**Status update, 15 December 2026.** Slices 1 to 3 were merged in #291, #292 and #295. In slice 4:
+- VOICE is built (ADR 0079, #352 to #354);
+- CAREER is built (ADR 0080, #355 and #356);
+- the other divisions have no scorable authored practice yet, so they have no skills.
+Not deployed.
+
 ## Rejected
 
 - **A `ForgeSkills` table now:** nothing edits skills yet; a table adds a migration, export and erasure for no benefit today.

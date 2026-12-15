@@ -1,6 +1,8 @@
 # ADR 0080: CAREER skills on the Forge skill map (ADR 0064 slice 4, CAREER)
 
-Status: **proposed** (15 December 2026). This is the next division of ADR 0064's slice 4, after VOICE (ADR 0079). It needs design
+Status: **built** (15 December 2026 status update). The design was approved and merged in #355, and the catalogue in #356 after
+review. Not deployed.
+Design history: **proposed** (15 December 2026). This is the next division of ADR 0064's slice 4, after VOICE (ADR 0079). It needs design
 review before any code, and the implementation slice needs its own exact-source review.
 
 ## Context
