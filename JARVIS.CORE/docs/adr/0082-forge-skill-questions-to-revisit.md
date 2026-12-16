@@ -17,7 +17,8 @@ work need their own design. This ADR covers the general practice history only.
 
 1. **Each TECH skill lists up to three questions to revisit.** It adds a new field,
    `ForgeSkillScore.Revisit: IReadOnlyList<ForgeSkillRevisit>`, where each entry is
-   `ForgeSkillRevisit(Guid QuestionId, int QuestionVersion, string Title, int Score, string Provenance, DateTimeOffset AnsweredAt)`.
+   `ForgeSkillRevisit(Guid QuestionId, int QuestionVersion, string Title, double Score, string Provenance, DateTimeOffset AnsweredAt)`.
+   `Score` is the assessment's `ContentScore`, the mean of its content dimensions, so it can be fractional (for example 2.5).
    A question is listed when its **latest eligible, unassisted, assessed** attempt has a `ContentScore` **below 3 of 4** (the
    "strong" threshold already used by readiness and `TrainingProjection`). These are exactly the per-question values that feed
    the skill's accuracy, so the list and the accuracy can never disagree.
@@ -25,7 +26,8 @@ work need their own design. This ADR covers the general practice history only.
    position in the skill. At most **three** per skill, the same bound as the briefing's top three, so the response stays small.
 3. **Content is authored text only:** the question's authored title and its pinned version, the score, `self-rated` or
    `AI-assessed` for that one assessment, and when it was answered. It never includes the owner's answer text, the reference
-   answer, follow-ups or any private-session material. The eligibility rules already exclude deleted, skipped, practice-turn,
+   answer, follow-ups or any private-session material. Provenance is `self-rated` for a `self` source, `AI-assessed` for an `ai:`
+   source, and `other` for anything else, never guessed. The eligibility rules already exclude deleted, skipped, practice-turn,
    Lab, generated and private-session attempts (ADR 0064 §4).
 4. **Revisiting clears it naturally.** A newer unassisted assessed answer at 3 or 4 replaces the latest one, and the question
    leaves the list. A corrected answer is unassessed until re-rated, so the latest assessed attempt is then the one before it, if any,
@@ -33,8 +35,8 @@ work need their own design. This ADR covers the general practice history only.
 5. **Coaching skills (VOICE, CAREER) get an empty list in this ADR.** Their evidence is exercises and scenario turns, with titles
    and privacy rules of their own. Listing them is a possible later revision, not assumed here.
 6. **Browser:** under each TECH skill with entries, one short "Revisit" line per question, for example "Revisit: Retries that
-   make it worse (1 of 4, self-rated)". It is rendered as text, with no button and no new action. Practising it uses the existing
-   practice views.
+   make it worse (1 of 4, self-rated)". A fractional score shows one decimal place, such as "2.5 of 4". It is rendered as text,
+   with no button and no new action. Practising it uses the existing practice views.
 7. **No new state, history, model call or cost.** The list is computed in the same request and read as the scores.
 
 ## Checks the slice must carry
