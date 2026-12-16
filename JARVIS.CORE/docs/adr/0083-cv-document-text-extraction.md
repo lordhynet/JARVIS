@@ -1,6 +1,6 @@
 # ADR 0083: extracting CV text from Word files (and later PDF), without storing the file
 
-Status: **proposed** (16 December 2026; revised after review findings E366-1 and E366-2). This design needs review before any
+Status: **proposed** (16 December 2026; revised after review findings E366-1 and E366-2, and again for E366-1 in R3). This design needs review before any
 code. Each implementation slice needs its own exact-source review.
 
 ## Context
@@ -27,19 +27,27 @@ checks the limits on every read, or runs behind a boundary that can be killed.
    with its consent checkbox. The file is never written to disk, the database, logs or telemetry, and its name is not kept. The
    route reads the request body into memory itself (at most 2 MB); it does not use form-file buffering, which can spill to a
    temporary file.
-2. **Word (`.docx`) is read by JARVIS's own bounded reader, with no new dependency.** It uses only the .NET libraries already in
-   Core: `System.IO.Compression.ZipArchive` and `System.Xml.XmlReader`. Every byte that is inflated passes through a JARVIS
-   `LimitedStream`, and every XML node passes through the extraction loop. Both check, on **every** call:
-   - the deadline (10 seconds from the start of the request) and the request's cancellation token;
-   - the total inflated bytes (at most 20 MB across all parts read) and the per-entry compression ratio (at most 100).
-
-   A single `Read` on the inflating stream returns at most one 80 KB buffer, and a single `XmlReader.Read` handles one node of
-   that buffered input. So the longest stretch between two checks is bounded by bytes, not by the document's size, and no
-   third-party call runs over the whole document. When a limit is hit, the loop throws, the streams are disposed in `finally`,
-   and nothing keeps running after the response.
+2. **Word (`.docx`) is read by JARVIS's own bounded reader, from memory only, with a cooperative processing budget.** It uses
+   only the .NET libraries already in Core: `System.IO.Compression.ZipArchive` and `System.Xml.XmlReader`. The contract is:
+   - **Input is owned memory, never a stream.** The port is `Extract(ReadOnlyMemory<byte> file, ExtractionBudget budget)`. The
+     route has already read the whole body (at most 2 MB) into a buffer it owns. No call in the reader waits on I/O, a network
+     or another process, so no call can block. The port takes no `Stream`, so callers cannot pass one in.
+   - **Every byte the reader consumes passes a check.** The archive and each part are read through a JARVIS `BudgetStream` over
+     that memory. Each `Read` returns at most **16 KB**, whatever the caller asks for, and before returning it checks the
+     deadline, the request token, the inflated-byte total (20 MB) and the entry's ratio (100). `XmlReader` gets its input only
+     through this stream. So even one very large XML node is consumed 16 KB at a time, with a check each time. The extraction
+     loop also checks on every node, along with the output length (100,000 characters) and the element depth (at most 256).
+   - **The work between two checks is bounded by bytes, not by the document.** It is at most the CPU work of inflating and
+     scanning one 16 KB chunk, plus the zip central directory read when the archive opens. The central directory is at most
+     2 MB, and its entry count is read from the end-of-central-directory record and limited to 200 before `ZipArchive` parses
+     it. This is a **cooperative budget with a small bounded overshoot**, not an interruption of an arbitrary blocking call.
+     That is enough here because nothing in the path can block.
+   - When a check fails the reader throws. The streams and the archive are disposed in `finally`, and the call returns before
+     the response is written, so no work continues after it.
 3. **The Word package is classified from its declared types, not its name or zip signature (E366-2).** In order, before any
    text is read:
-   - the bytes start with the zip signature, and opening the archive lists at most **200 entries**;
+   - the bytes start with the zip signature, and the end-of-central-directory record declares at most **200 entries** (checked
+     before the archive is opened);
    - `_rels/.rels` has exactly one `officeDocument` relationship. It is internal (no `TargetMode="External"`) and names one part;
    - `[Content_Types].xml` gives that part exactly the content type
      `application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml` (an ordinary document);
@@ -61,10 +69,11 @@ checks the limits on every read, or runs behind a boundary that can be killed.
    - zip: at most 200 entries; ratio at most 100 per entry read (from the entry's declared sizes before inflating, and again
      from the counted bytes while inflating); at most 20 MB inflated in total;
    - output: at most **100,000 characters** (the existing text box limit), with `truncated` set when cut. Reading stops there;
-   - time: the 10-second deadline above. When it passes, the route returns 422 "The file took too long to read";
+   - time: the 10-second processing budget above, checked at every 16 KB read and every node. When it is exceeded, the route
+     returns 422 "The file took too long to read". The overshoot past the deadline is the work of one 16 KB chunk;
    - concurrency: **one extraction at a time** in the process. A second request gets 429 straight away. The slot is released in
      `finally` only after the reader has returned or thrown, so it always matches work that is actually running. Because every
-     step checks the deadline, the slot is held for at most about the deadline plus one buffer's work.
+     read checks the budget, the slot is held for at most about the deadline plus one chunk's work.
 5. **Text clean-up:** paragraphs become lines, tabs and breaks become tab and newline, control characters are removed except
    newline and tab, runs of blank lines are collapsed, and leading and trailing space is trimmed. A file whose text is empty
    after clean-up gets 422: "No text found." The text is data only: it never goes to a model in this route. The existing import
@@ -96,15 +105,20 @@ checks the limits on every read, or runs behind a boundary that can be killed.
   - an ordinary document named `.pdf` succeeds, because the name is ignored.
 - **Limits and the time bound (E366-1):**
   - 2 MB + 1 byte gives 413, without reading past the limit;
-  - 201 entries gives 422 before any part is inflated;
+  - 201 entries gives 422 before the archive is opened;
   - a part whose declared ratio is over 100 gives 422 before inflating;
   - a part that inflates past 20 MB, or past its declared size, gives 422, and the counted inflated bytes stop near the limit;
-  - a main part with one very long text run, a very deep nesting and a very large number of empty runs each end within the
-    deadline, with a correct result or a 422;
   - output over 100,000 characters is cut and marked `truncated`, and reading stops there;
-  - **the deadline holds inside one operation:** a main part served by a test stream whose single read blocks well past the
-    deadline gives 422 at about the deadline. The test then checks that the reader has disposed its streams, that no read
-    continues after the response, and that a separate ordinary Core request succeeds meanwhile;
+  - **the budget is checked inside one large node:** the main part holds a single text node of several megabytes, and a
+    test clock makes the deadline pass partway through it. Extraction gives 422, and the bytes `BudgetStream` delivered after
+    the expiry are at most one 16 KB chunk. The test then checks that the archive and streams are disposed and that the reader
+    has returned before the response;
+  - **overshoot is measured:** with a deadline that has already passed when extraction starts, the reader throws at the first
+    check, having consumed no more than one chunk;
+  - long text, very deep nesting (over 256 gives 422), and a very large number of small nodes each end within the budget;
+  - the end-of-central-directory entry count over 200 gives 422 before `ZipArchive` is created;
+  - the port accepts only `ReadOnlyMemory<byte>`, and the route never hands the reader a request stream (checked in the
+    route test);
   - two concurrent requests give one result and one 429. A third request after the first finishes is admitted, which shows the
     slot is released only after the work ends;
   - request cancellation stops the reader and releases the slot.
@@ -139,6 +153,8 @@ checks the limits on every read, or runs behind a boundary that can be killed.
   has, and every step checks the limits.
 - **A `Task.Run` timeout around an in-process parser:** it stops waiting, not working. The abandoned parse would keep running
   and could overlap the next one.
+- **Promising to interrupt a blocking read:** checking a clock before or after a call cannot stop a call that blocks. This design
+  avoids blocking calls instead: the reader only ever reads owned memory.
 - **Storing the uploaded file:** the owner imports the reviewed text, which already has provenance. Keeping the original adds a
   personal-data object with retention and erasure duties for no benefit.
 - **Extracting in the browser (pdf.js and a zip library):** this needs a larger client dependency and moves parsing and its
