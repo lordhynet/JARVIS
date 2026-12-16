@@ -19,7 +19,7 @@ public static class DrillCatalog
     }.AsReadOnly();
     private static int Number(TrainingQuestion question) => int.Parse(question.Id.ToString("D")[24..], System.Globalization.CultureInfo.InvariantCulture);
     // Authored scenarios, keyed by question number. Each mode offers only the questions it has an authored scenario for.
-    private static readonly HashSet<int> Architecture = [13, 14, 29, 30, 45, 61, 62, 78, 94, 95, 113, 114];
+    private static readonly HashSet<int> Architecture = [13, 14, 29, 30, 45, 61, 62, 78, 79, 94, 95, 113, 114];
     private static readonly Dictionary<int, string> Faults = new()
     {
         [3] = "The consumer dies immediately after its database commit but before acknowledgement.",
@@ -33,7 +33,13 @@ public static class DrillCatalog
         [43] = "The provider delivers the same payment-succeeded webhook three times within a minute, and the first delivery arrives before your own payment record has been committed.",
         [52] = "The payment succeeds and the stock is reserved, then the shipment service permanently rejects the order.",
         [86] = "A worker claims a job, starts it, and its process is killed part-way through without releasing the claim.",
-        [99] = "Yesterday's partner file arrives a second time under the same name, now with two corrected rows for an earlier day."
+        [99] = "Yesterday's partner file arrives a second time under the same name, now with two corrected rows for an earlier day.",
+        [35] = "The profile write commits on the primary, and the next page read goes to a replica that is two seconds behind.",
+        [51] = "The dependency starts timing out every call after 10 seconds, and 200 new callers a second keep waiting on it.",
+        [59] = "The provider accepts the refund for the shipped item, your service crashes before recording it, and a support agent then retries the refund.",
+        [69] = "The downstream API slows from 50 ms to 2 seconds a call while the queue keeps delivering 500 events a second.",
+        [70] = "Two support agents load version 7 of the same customer record and both save their changes within a second of each other.",
+        [93] = "A card payment is authorised and shown as available, the merchant withdraws it, and the authorisation then expires without being captured."
     };
     private static readonly Dictionary<int, string> Incidents = new()
     {
@@ -44,7 +50,10 @@ public static class DrillCatalog
         [71] = "Fictional incident: under peak load the API returns timeouts while waiting for a database connection from its pool, although database CPU stays below 20 percent.",
         [75] = "Fictional incident: under peak load the order service's containers restart repeatedly with OOMKilled, although memory looked stable in a short load test.",
         [85] = "Fictional incident: the cache entry for a popular product page expires at peak time, and database load jumps to many times normal for several minutes, slowing every endpoint.",
-        [110] = "Fictional incident: after a deployment, the new API pods sit in CrashLoopBackOff while some old pods still serve traffic."
+        [110] = "Fictional incident: after a deployment, the new API pods sit in CrashLoopBackOff while some old pods still serve traffic.",
+        [18] = "Fictional incident: after a release, garbage collection pauses on the busiest endpoint grow, p99 latency doubles and CPU climbs, while traffic is unchanged.",
+        [57] = "Fictional incident: a 20-second database failover makes every instance fail its liveness check, and the orchestrator restarts all of them at once.",
+        [109] = "Fictional incident: a faulty release burns 60 percent of the month's error budget in one afternoon, a week before a planned launch."
     };
     private static readonly Dictionary<int, string> Fragments = new()
     {
@@ -57,7 +66,13 @@ public static class DrillCatalog
         [37] = "// Runs for the page that lists recent orders.\nvar orders = await db.Orders.OrderByDescending(o => o.PlacedAt).Take(50).ToListAsync();\nforeach (var order in orders)\n    order.Customer = await db.Customers.FindAsync(order.CustomerId);\nreturn orders;",
         [40] = "[HttpPut(\"users/{id}\")]\npublic async Task<IActionResult> Update(Guid id, [FromBody] User body) {\n    var user = await db.Users.FindAsync(id);\n    if (user is null) return NotFound();\n    mapper.Map(body, user); // copies every matching property\n    await db.SaveChangesAsync();\n    return NoContent();\n}",
         [50] = "// Called from a controller action and from a desktop button handler.\npublic string LoadName(int id) {\n    return repository.GetNameAsync(id).Result;\n}",
-        [89] = "[HttpGet(\"search\")]\npublic async Task<IActionResult> Search(string term) {\n    var sql = \"SELECT id, name FROM products WHERE name LIKE '%\" + term + \"%'\";\n    var rows = await connection.QueryAsync<Product>(sql);\n    return Ok(rows);\n}"
+        [89] = "[HttpGet(\"search\")]\npublic async Task<IActionResult> Search(string term) {\n    var sql = \"SELECT id, name FROM products WHERE name LIKE '%\" + term + \"%'\";\n    var rows = await connection.QueryAsync<Product>(sql);\n    return Ok(rows);\n}",
+        [34] = "public class Money {\n    public decimal Amount { get; init; }\n    public string Currency { get; init; } = \"\";\n}\n\nvar seen = new HashSet<Money> { new() { Amount = 10m, Currency = \"GBP\" } };\nvar found = seen.Contains(new Money { Amount = 10m, Currency = \"GBP\" });",
+        [49] = "#nullable enable\npublic Customer? Find(string email) => customers.FirstOrDefault(c => c.Email == email);\n\npublic string Greeting(string email) {\n    var customer = Find(email)!;\n    return \"Hello \" + customer.Name;\n}",
+        [66] = "// Read-only yearly report over many thousands of orders.\nvar orders = await db.Orders.Include(o => o.Lines).Where(o => o.Year == year).ToListAsync();\nreturn orders.Sum(o => o.Lines.Sum(l => l.Price * l.Quantity));",
+        [67] = "var open = db.Orders.Where(o => o.Status == \"Open\");\nlogger.LogInformation(\"Open orders: {Count}\", open.Count());\nforeach (var order in open)\n    Notify(order);",
+        [82] = "public Order? Load(Guid id) {\n    try {\n        return repository.Load(id);\n    } catch (Exception ex) {\n        logger.LogError(ex.Message);\n        return null;\n    }\n}",
+        [83] = "public bool IsDueForRenewal(Subscription s) =>\n    s.RenewsOn == DateOnly.FromDateTime(DateTime.Now.AddDays(1));\n\n[Fact]\npublic void Due_tomorrow() {\n    var s = new Subscription { RenewsOn = DateOnly.FromDateTime(DateTime.Now.AddDays(1)) };\n    Assert.True(service.IsDueForRenewal(s));\n}"
     };
     public static bool Supports(TrainingMode mode, TrainingQuestion question) => mode switch
     {
