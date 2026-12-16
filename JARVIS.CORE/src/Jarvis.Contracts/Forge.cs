@@ -57,5 +57,16 @@ public sealed record ForgeWeek(DateOnly From, DateOnly To, int Reviews, int Trai
     IReadOnlyList<ForgeWeekDivision> Divisions, int UnclassifiedReviews = 0, int UnclassifiedTrainingAnswers = 0,
     int UnclassifiedCoachingAnswers = 0, DateTimeOffset? AsOf = null);
 
-/// <summary>PF-09 evening view: recorded practice and next local day's suggestions; no capacity-backed plan.</summary>
-public sealed record ForgeEvening(ForgeWeek Today, ForgeBriefing Tomorrow, DateOnly? TomorrowDate = null);
+/// <summary>
+/// ADR 0081: one short drill offered on a day with no recorded practice. Kind is "recall" or "rapid"; the label is fixed text,
+/// never a goal title or private content.
+/// </summary>
+public sealed record ForgeShortDrillOffer(string Kind, string Label, int Minutes);
+
+/// <summary>
+/// PF-09 evening view: recorded practice and next local day's suggestions; no capacity-backed plan. Offer (ADR 0081) is present
+/// only after the offer time on an active programme day with no recorded practice, and omitted from JSON otherwise.
+/// </summary>
+public sealed record ForgeEvening(ForgeWeek Today, ForgeBriefing Tomorrow, DateOnly? TomorrowDate = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    ForgeShortDrillOffer? Offer = null);

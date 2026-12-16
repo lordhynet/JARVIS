@@ -38,9 +38,15 @@ public sealed class ForgeTodayService(IForgeAvailability feature, IForgeProgramm
         if (programme is null) return null;
         var tomorrowDate = LocalDate(programme, now).AddDays(1);
         var tomorrowStart = Start(programme, tomorrowDate); var tomorrowEnd = Start(programme, tomorrowDate.AddDays(1));
-        // One runtime snapshot supplies both halves. Only minimised count/suggestion DTOs leave the callback.
-        return await runtime.ReadAsync(s => new ForgeEvening(ProjectSpan(s, programme, now, 1),
-            ProjectToday(programme, tomorrowStart, tomorrowEnd, s.Learning.Values, s.Goals.Values.ToArray()), tomorrowDate), ct);
+        // One runtime snapshot supplies both halves and the ADR 0081 offer. Only minimised count/suggestion DTOs leave the callback.
+        return await runtime.ReadAsync(s =>
+        {
+            var today = ProjectSpan(s, programme, now, 1);
+            var dueToday = s.Learning.Values.Count(c => c.DueAt < tomorrowStart && Runtime.LearningOverviewBuilder.General(c));
+            var offer = ForgeShortDrillOffers.For(programme, ForgeProgrammePolicy.View(programme, now).Calendar, LocalTime(programme, now), today, dueToday);
+            return new ForgeEvening(today, ProjectToday(programme, tomorrowStart, tomorrowEnd, s.Learning.Values, s.Goals.Values.ToArray()),
+                tomorrowDate, offer);
+        }, ct);
     }
 
     private async Task<ForgeWeek?> BuildSpanAsync(DateTimeOffset now, int days, CancellationToken ct)
@@ -77,6 +83,8 @@ public sealed class ForgeTodayService(IForgeAvailability feature, IForgeProgramm
 
     private static DateOnly LocalDate(ForgeProgramme programme, DateTimeOffset at) =>
         DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(at, TimeZoneInfo.FindSystemTimeZoneById(programme.TimeZone)).DateTime);
+    private static TimeOnly LocalTime(ForgeProgramme programme, DateTimeOffset at) =>
+        TimeOnly.FromDateTime(TimeZoneInfo.ConvertTime(at, TimeZoneInfo.FindSystemTimeZoneById(programme.TimeZone)).DateTime);
     private static DateTimeOffset Start(ForgeProgramme programme, DateOnly day)
     {
         var local = day.ToDateTime(TimeOnly.MinValue);

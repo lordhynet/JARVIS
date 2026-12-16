@@ -63,6 +63,8 @@ export function initForgeToday({ api, node, button }) {
   }
   function drawTomorrow(evening, target) {
     drawActivity(evening.today, target, 'Today’s recorded practice');
+    // ADR 0081: one short drill on a day with no recorded practice, from the offer time. Text only; no button or new action.
+    if (evening.offer) target.append(node('p', `No practice recorded today. A ${evening.offer.minutes}-minute drill: ${evening.offer.label}.`));
     const tomorrow = evening.tomorrow;
     target.append(node('h3', `Tomorrow${evening.tomorrowDate ? ` · ${evening.tomorrowDate}` : ''}`));
     if (tomorrow.status === 'paused') { target.append(node('p', 'Programme paused; no activities are suggested.')); return; }

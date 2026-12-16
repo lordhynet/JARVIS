@@ -106,3 +106,17 @@ for (const clear of ['disconnect', 'erase']) test(`held weekly completion cannot
   const result = await page.evaluate(async () => { await window.__briefingTask; return { late: window.__lateForgeReads, text: document.getElementById('forge-today').textContent }; });
   expect(result.late).toBe(0); expect(result.text).toBe('');
 });
+
+// ADR 0081: one short-drill offer on a day with no recorded practice, rendered as text with no button; absent without an offer.
+for (const offered of [true, false]) test(`the no-practice offer is ${offered ? 'shown as text' : 'absent'}`, async ({ page }) => {
+  await eveningFixture(page);
+  await page.evaluate(async offered => { const f = window.eveningFixture; const result = f.result();
+    if (offered) result.offer = { kind: 'rapid', label: '<img src=x onerror="window.offerInjected=true">', minutes: 5 };
+    f.pending[0].resolve(result); await f.first; }, offered);
+  const panel = page.locator('#forge-today'); await expect(panel).toContainText('Tomorrow · 2026-12-03');
+  if (offered) {
+    await expect(panel).toContainText('No practice recorded today. A 5-minute drill: <img src=x');
+    await expect(panel.locator('img')).toHaveCount(0); expect(await page.evaluate(() => !!window.offerInjected)).toBe(false);
+  } else await expect(panel).not.toContainText('No practice recorded today');
+  await expect(panel.locator('button', { hasText: /drill/i })).toHaveCount(0);
+});
