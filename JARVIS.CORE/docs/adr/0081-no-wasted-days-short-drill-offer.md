@@ -31,8 +31,8 @@ What exists:
    revision can change the signal to "a planned session passed without practice". This ADR does not assume that.
 2. **The offer is one short drill and is deterministic.** It adds a new contract record,
    `ForgeShortDrillOffer(string Kind, string Label, int Minutes)`, with exactly two kinds:
-   - `recall`, when general review cards are due before the next local midnight: "Five-minute recall of due cards", 5 minutes;
-   - `rapid`, otherwise: "One rapid technical question", 5 minutes. It uses the existing rapid drill mode (20 to 40 second answer)
+   - `recall`, when general review cards are due before the next local midnight: "recall of due cards", 5 minutes;
+   - `rapid`, otherwise: "one rapid technical question", 5 minutes. It uses the existing rapid drill mode (20 to 40 second answer)
      and the existing voice practice.
 
    It adds no new drill type, ranking policy, model call or generated content. The label is fixed text: no goal title, protected
@@ -40,7 +40,7 @@ What exists:
 3. **Where the offer appears (read-only):**
    - **The evening view:** `ForgeEvening` gains an optional `Offer` (null and omitted from JSON when the conditions fail). It is
      computed inside the existing single runtime read, so the cost is unchanged. The browser shows one line in the existing evening
-     section, such as "No practice recorded today. Five-minute recall of due cards?". There is no button and no new action.
+     section, such as "No practice recorded today. A 5-minute drill: recall of due cards.". There is no button and no new action.
    - **The spoken briefing:** the Forge block (`ForgeBriefing`) gains an optional `Offer`. When the owner asks for a briefing on the
      phone or in the browser after the offer time, JARVIS can offer the drill, and the owner starts it with the existing voice tools.
      **The cap still wins.** The offer is dropped after the calendar entries and before the Forge top three are shortened. If the
