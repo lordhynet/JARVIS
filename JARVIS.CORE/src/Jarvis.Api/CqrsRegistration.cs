@@ -119,6 +119,7 @@ public static class CqrsRegistration
         services.AddSingleton<IntelligenceEvaluationCommands>();
         Command<RunIntelligenceEvaluation, Jarvis.Orchestrator.Intelligence.IntelligenceEvaluationReport, IntelligenceEvaluationCommands>(services);
         services.AddSingleton<ImportService>();
+        services.AddSingleton(s => new Jarvis.Orchestrator.Imports.DocumentExtraction(s.GetRequiredService<TimeProvider>()));
         services.AddSingleton<ImportCommandHandlers>();
         services.AddSingleton<ImportQueryHandlers>();
         services.AddSingleton<DomainCommandHandlers>();
