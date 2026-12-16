@@ -14,7 +14,18 @@ public sealed record ForgeSkillMap(string RubricVersion, IReadOnlyList<ForgeSkil
 public sealed record ForgeSkillScore(string Key, string DivisionKey, int Version, string Title, IReadOnlyList<string> Prerequisites,
     int QuestionCount, int EligibleAttempts, int AssessedAttempts, double? Accuracy, string? AccuracyProvenance, double? Independence,
     double? Retention, double? MeanStrongStreak, double? Fluency, string Confidence, string Readiness,
-    string EvidenceType = ForgeSkills.TrainingAttempts, int FluencyTurns = 0, string? FluencyGuideVersion = null);
+    string EvidenceType = ForgeSkills.TrainingAttempts, int FluencyTurns = 0, string? FluencyGuideVersion = null,
+    IReadOnlyList<ForgeSkillRevisit>? Revisit = null)
+{
+    /// <summary>ADR 0082: up to three questions to revisit; always a list (empty for coaching skills and strong skills).</summary>
+    public IReadOnlyList<ForgeSkillRevisit> Revisit { get; init; } = Revisit ?? [];
+}
+
+/// <summary>
+/// ADR 0082: an authored question whose latest eligible, unassisted, assessed answer scored below 3 of 4. Authored title only:
+/// never the owner's answer, the reference answer or follow-ups. Score is the assessment's content mean, so it can be fractional.
+/// </summary>
+public sealed record ForgeSkillRevisit(Guid QuestionId, int QuestionVersion, string Title, double Score, string Provenance, DateTimeOffset AnsweredAt);
 
 /// <summary>ADR 0064 slice 2: the skill score read model. Pure: computed on request from existing records, never stored.</summary>
 public static class ForgeSkillScores
@@ -66,8 +77,9 @@ public static class ForgeSkillScores
         var unassisted = all.Where(a => a.Assisted != true).ToArray();
         var assessed = unassisted.Where(Assessed).ToArray();
         // Accuracy: per question, the latest eligible, unassisted, assessed attempt; the mean over questions that have one.
-        var latest = assessed.GroupBy(a => a.QuestionId)
-            .Select(g => g.OrderBy(a => a.SubmittedAt).ThenBy(a => a.Sequence).ThenBy(a => a.Id).Last().CanonicalAssessment!).ToArray();
+        var latestAttempts = assessed.GroupBy(a => a.QuestionId)
+            .Select(g => g.OrderBy(a => a.SubmittedAt).ThenBy(a => a.Sequence).ThenBy(a => a.Id).Last()).ToArray();
+        var latest = latestAttempts.Select(a => a.CanonicalAssessment!).ToArray();
         double? accuracy = latest.Length == 0 ? null : latest.Average(a => a.ContentScore!.Value);
         string? provenance = latest.Length == 0 ? null
             : latest.All(a => a.Source == "self") ? SelfRated
@@ -79,8 +91,29 @@ public static class ForgeSkillScores
         double? streak = general.Length == 0 ? null : general.Average(c => c.StrongStreak);
         var confidence = all.Length == 0 ? NotStarted : ConfidenceBand(assessed.Length);
         return new(skill.Key, skill.DivisionKey, skill.Version, skill.Title, skill.Prerequisites, questions.Length, all.Length,
-            assessed.Length, accuracy, provenance, independence, retention, streak, null, confidence, Ahead);
+            assessed.Length, accuracy, provenance, independence, retention, streak, null, confidence, Ahead,
+            Revisit: Revisits(skill, latestAttempts));
     }
+
+    public const int RevisitLimit = 3;
+
+    /// <summary>
+    /// ADR 0082: from the same per-question latest attempts that make up accuracy, those below the strong score. Lowest score
+    /// first, then the older answer, then the question's position in the skill; at most three. Authored titles only.
+    /// </summary>
+    private static ForgeSkillRevisit[] Revisits(ForgeSkill skill, IReadOnlyList<TrainingAttempt> latestAttempts)
+    {
+        var position = skill.Questions.Select((q, i) => (q.QuestionId, i)).ToDictionary(x => x.QuestionId, x => x.i);
+        return latestAttempts.Where(a => a.CanonicalAssessment!.ContentScore < StrongAccuracy)
+            .OrderBy(a => a.CanonicalAssessment!.ContentScore).ThenBy(a => a.SubmittedAt).ThenBy(a => position[a.QuestionId])
+            .Take(RevisitLimit)
+            .Select(a => new ForgeSkillRevisit(a.QuestionId, a.QuestionVersion, Training.QuestionBank.Get(a.QuestionId).Title,
+                a.CanonicalAssessment!.ContentScore!.Value, SourceLabel(a.CanonicalAssessment.Source), a.SubmittedAt))
+            .ToArray();
+    }
+
+    private static string SourceLabel(string? source) =>
+        source == "self" ? SelfRated : source?.StartsWith("ai:", StringComparison.Ordinal) == true ? AiAssessed : "other";
 
     public const int FluencyWindow = 20;
 

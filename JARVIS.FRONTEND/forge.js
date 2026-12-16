@@ -106,7 +106,15 @@ export function initForgeToday({ api, node, button }) {
           ? `fluency ${percent(s.fluency)} of the last ${s.fluencyTurns} timed answers within the pace guide (${s.fluencyGuideVersion})`
           : 'fluency not measured');
         parts.push(s.readiness === 'ready' ? 'ready' : 'ahead of its prerequisites');
-        list.append(node('li', parts.join(' · '), 'list-item'));
+        const item = node('li', parts.join(' · '), 'list-item');
+        // ADR 0082: up to three authored questions whose latest assessed answer scored below 3 of 4. Text only; no new action.
+        const revisit = Array.isArray(s.revisit) ? s.revisit : [];
+        if (revisit.length) {
+          const sub = node('ul', '', 'list');
+          for (const r of revisit) sub.append(node('li', `Revisit: ${r.title} (${Number.isInteger(r.score) ? r.score : Number(r.score).toFixed(1)} of 4, ${r.provenance})`, 'muted'));
+          item.append(sub);
+        }
+        list.append(item);
       }
       target.append(list);
     }
