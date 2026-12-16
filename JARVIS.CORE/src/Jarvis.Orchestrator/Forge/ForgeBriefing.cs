@@ -19,7 +19,15 @@ public sealed class ForgeTodayService(IForgeAvailability feature, IForgeProgramm
         var endOfDay = Start(programme, LocalDate(programme, now).AddDays(1));
         var learning = await runtime.ReadLearningItemsAsync(true, endOfDay, ct);
         var goals = await runtime.ReadAsync<IReadOnlyCollection<PersonalGoal>>(s => s.Goals.Values.ToArray(), ct);
-        return ProjectToday(programme, now, endOfDay, learning, goals);
+        var briefing = ProjectToday(programme, now, endOfDay, learning, goals);
+        // ADR 0081: today's practice is counted only when an offer is possible, so briefings before the offer time keep their reads.
+        // E361-1: recall is offered only for a card core_recall start would take now (general, due at or before now), counted from
+        // the cards this read already loaded. DueReviews keeps counting cards due before the next local midnight.
+        var calendar = ForgeProgrammePolicy.View(programme, now).Calendar; var localTime = LocalTime(programme, now);
+        if (!ForgeShortDrillOffers.Possible(programme, calendar, localTime)) return briefing;
+        var day = await runtime.ReadAsync(s => ProjectSpan(s, programme, now, 1), ct);
+        return briefing with { Offer = ForgeShortDrillOffers.For(programme, calendar, localTime, day,
+            learning.Count(c => c.DueAt <= now && Runtime.LearningOverviewBuilder.General(c))) };
     }
 
     /// <summary>

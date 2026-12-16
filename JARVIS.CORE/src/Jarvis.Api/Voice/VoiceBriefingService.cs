@@ -87,14 +87,27 @@ public sealed class VoiceBriefingService(
         {
             shown.RemoveAt(shown.Count - 1); briefing = Build();
         }
-        // Then shorten the Forge top three, and finally drop the Forge block, before ever failing.
-        for (var items = forgeBlock?.Top.Count ?? 0; TooBig() && forgeBlock is not null && items > 0; )
-        {
-            forgeBlock = Jarvis.Orchestrator.Forge.ForgeBriefingProjection.TrimTo(forgeBlock, --items); briefing = Build();
-        }
-        if (TooBig() && forgeBlock is not null) { forgeBlock = null; briefing = Build(); }
+        // Then reduce the Forge block step by step, before ever failing.
+        if (TooBig() && forgeBlock is not null)
+            foreach (var smaller in ForgeReductions(forgeBlock))
+            {
+                forgeBlock = smaller; briefing = Build();
+                if (!TooBig()) break;
+            }
         Guard.Require(Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(briefing, Json)) <= MaximumBytes, 500, "Briefing exceeded its bound.");
         return briefing;
+    }
+
+    /// <summary>
+    /// The Forge block's reductions under the byte bound, in order, once calendar entries are gone: drop the ADR 0081 no-practice
+    /// offer, then shorten the top items one at a time, and finally drop the block (null).
+    /// </summary>
+    public static IEnumerable<ForgeBriefing?> ForgeReductions(ForgeBriefing block)
+    {
+        ArgumentNullException.ThrowIfNull(block);
+        if (block.Offer is not null) yield return block = block with { Offer = null };
+        for (var items = block.Top.Count; items > 0; ) yield return block = Jarvis.Orchestrator.Forge.ForgeBriefingProjection.TrimTo(block, --items);
+        yield return null;
     }
 
     private static string Clean(string? title)

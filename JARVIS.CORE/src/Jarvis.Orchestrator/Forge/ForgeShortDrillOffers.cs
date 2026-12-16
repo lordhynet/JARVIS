@@ -20,11 +20,21 @@ public static class ForgeShortDrillOffers
     public static ForgeShortDrillOffer? For(ForgeProgramme programme, ForgeCalendarView calendar, TimeOnly localTime, ForgeWeek today,
         int dueGeneralCards)
     {
-        ArgumentNullException.ThrowIfNull(programme); ArgumentNullException.ThrowIfNull(calendar); ArgumentNullException.ThrowIfNull(today);
-        if (calendar.Status != ForgeProgrammeStatus.Active || programme.Paused || localTime < OfferTime || Recorded(today)) return null;
+        ArgumentNullException.ThrowIfNull(today);
+        if (!Possible(programme, calendar, localTime) || Recorded(today)) return null;
         return dueGeneralCards > 0
             ? new(Recall, "recall of due cards", Minutes)
             : new(Rapid, "one rapid technical question", Minutes);
+    }
+
+    /// <summary>
+    /// Whether an offer could appear at all: an active, unpaused programme day at or after the offer time. Callers that would
+    /// need an extra read to count today's practice (the spoken briefing) check this first, so earlier reads are unchanged.
+    /// </summary>
+    public static bool Possible(ForgeProgramme programme, ForgeCalendarView calendar, TimeOnly localTime)
+    {
+        ArgumentNullException.ThrowIfNull(programme); ArgumentNullException.ThrowIfNull(calendar);
+        return calendar.Status == ForgeProgrammeStatus.Active && !programme.Paused && localTime >= OfferTime;
     }
 
     private static bool Recorded(ForgeWeek day) => day.Reviews + day.TrainingAnswers + day.CoachingAnswers + day.UnclassifiedReviews

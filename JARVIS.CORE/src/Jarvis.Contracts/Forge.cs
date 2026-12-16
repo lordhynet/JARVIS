@@ -41,9 +41,13 @@ public sealed record ForgeBriefingItem(string Label, int Minutes, string Why);
 /// <summary>
 /// The Forge "today" block shared by the spoken briefing and the browser Today view (PF-09). <c>Scheduled</c> is true
 /// only when a capacity-backed plan placed the items; otherwise they are suggestions and capacity is never assumed.
+/// Offer (ADR 0081) is the no-practice short drill for today, present only from the offer time on an active day with no
+/// recorded practice, and omitted from JSON otherwise.
 /// </summary>
 public sealed record ForgeBriefing(string Status, int Day, int Days, string? Phase, int? StartsInDays, bool Scheduled,
-    IReadOnlyList<ForgeBriefingItem> Top, int DueReviews);
+    IReadOnlyList<ForgeBriefingItem> Top, int DueReviews,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    ForgeShortDrillOffer? Offer = null);
 
 /// <summary>One division's evidence in the weekly summary: counts of existing canonical records only, no titles.</summary>
 public sealed record ForgeWeekDivision(string Key, string Code, int Reviews, int TrainingAnswers, int CoachingAnswers, bool HasActiveGoal, bool Practised);
