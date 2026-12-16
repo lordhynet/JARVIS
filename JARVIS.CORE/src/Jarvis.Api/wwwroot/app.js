@@ -56,6 +56,8 @@ async function elevateOwner() {
 async function api(path, body, method, binary = false, extraHeaders = {}) {
   const generation = connectionGeneration;
   const multipart = body instanceof FormData;
+  // ADR 0083: a file Blob is sent as raw bytes (never as a form), so Core reads it into memory without buffering to disk.
+  const raw = body instanceof Blob;
   const verb = method || (body === undefined ? 'GET' : 'POST');
   const ownerCall = verb === 'POST' && path === '/browser/enrollment' || verb === 'GET' && path === '/privacy/export' ||
     verb === 'GET' && /^\/recordings\/[^/]+\/practice\/[^/]+\/audio\//.test(path) ||
@@ -85,7 +87,7 @@ async function api(path, body, method, binary = false, extraHeaders = {}) {
     else { const key = $('browser-owner-key')?.value || $('owner-key').value; if (key) ownerHeaders = { 'X-Jarvis-Owner-Key': key }; }
   }
   if (generation !== connectionGeneration) throw new Error('The Core connection changed before this request.');
-  const response = await fetch(`/api${path}`, { method: verb, headers: { ...extraHeaders, 'X-Jarvis-Key': state.key, ...ownerHeaders, ...(!multipart && body !== undefined ? { 'Content-Type': 'application/json' } : {}) }, body: body === undefined ? undefined : multipart ? body : JSON.stringify(body) });
+  const response = await fetch(`/api${path}`, { method: verb, headers: { ...extraHeaders, 'X-Jarvis-Key': state.key, ...ownerHeaders, ...(raw ? { 'Content-Type': 'application/octet-stream' } : !multipart && body !== undefined ? { 'Content-Type': 'application/json' } : {}) }, body: body === undefined ? undefined : multipart || raw ? body : JSON.stringify(body) });
   const data = binary && response.ok ? await response.blob() : await response.json().catch(() => ({}));
   if (generation !== connectionGeneration) throw new Error('This response belongs to a previous Core connection.');
   if (!response.ok) {
