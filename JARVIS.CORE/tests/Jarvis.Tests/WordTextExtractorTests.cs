@@ -6,6 +6,7 @@ using System.Text;
 using Jarvis.Contracts;
 using Jarvis.Orchestrator.Imports;
 using Jarvis.Orchestrator.Runtime;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Jarvis.Tests;
@@ -293,6 +294,150 @@ public sealed class WordTextExtractorTests
 
         var tooLarge = await owner.PostAsync("/api/imports/extract", Content(new byte[2 * 1024 * 1024 + 1]));
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, tooLarge.StatusCode);
+    }
+
+    // E370-1: one 500,000-character text node is read only as far as the cap plus a small lookahead. The clock expires the budget
+    // once 200 KiB have been delivered, so reading the whole node would fail; stopping at the cap returns the retained prefix.
+    [Fact]
+    public void A_huge_text_node_stops_at_the_output_cap_without_reading_the_rest()
+    {
+        var node = RandomText(500_000);
+        var file = Docx(Body(node));
+        var clock = new DeliveredClock(200 * 1024);
+        var budget = new ExtractionBudget(clock, TimeSpan.FromSeconds(10), default); clock.Budget = budget;
+        var result = WordTextExtractor.Extract(file, budget);
+        Assert.True(result.Truncated);
+        Assert.Equal(WordTextExtractor.Clean(node[..100_000]), result.Text);
+        Assert.True(budget.Delivered < 200 * 1024, $"delivered {budget.Delivered}");
+    }
+
+    [Fact]
+    public void Text_exactly_at_the_cap_is_whole_and_one_more_character_is_truncated()
+    {
+        var letters = new string(RandomText(120_000).Where(c => c != ' ').Take(100_001).ToArray());
+        var exact = Extract(Docx(Body(letters[..100_000])));
+        Assert.False(exact.Truncated); Assert.Equal(letters[..100_000], exact.Text);
+        var over = Extract(Docx(Body(letters)));
+        Assert.True(over.Truncated); Assert.Equal(letters[..100_000], over.Text);
+    }
+
+    [Fact]
+    public void Whitespace_runs_are_kept_and_a_surrogate_pair_is_never_split_by_the_cap()
+    {
+        var spaced = $"<w:document xmlns:w=\"{W}\"><w:body><w:p><w:r><w:t>a</w:t><w:t xml:space=\"preserve\">   </w:t><w:t>b</w:t></w:r></w:p></w:body></w:document>";
+        Assert.Equal("a   b", Extract(Docx(spaced)).Text);
+
+        var file = Docx(Body("abcd\U0001F600e"));
+        var cut = Extract(file, ExtractionLimits.Default with { MaxCharacters = 5 });
+        Assert.True(cut.Truncated); Assert.Equal("abcd", cut.Text);
+        var whole = Extract(file, ExtractionLimits.Default with { MaxCharacters = 6 });
+        Assert.True(whole.Truncated); Assert.Equal("abcd\U0001F600", whole.Text);
+    }
+
+    // E370-3: CDATA inside a Word text element is text, kept in sequence; comments stay excluded.
+    [Fact]
+    public void Cdata_text_is_kept_in_order_and_comments_are_not()
+    {
+        Assert.Equal("only cdata", Extract(Docx(Body("<![CDATA[only cdata]]>"))).Text);
+        Assert.Equal("Before important middle After", Extract(Docx(Body("Before <![CDATA[important middle]]> After"))).Text);
+        Assert.Equal(Extract(Docx(Body("a &lt; b &amp; c"))).Text, Extract(Docx(Body("<![CDATA[a < b & c]]>"))).Text);
+        Assert.Equal("seen", Extract(Docx(Body("<!-- hidden -->seen"))).Text);
+        var cut = Extract(Docx(Body("<![CDATA[" + RandomText(5_000) + "]]>")), ExtractionLimits.Default with { MaxCharacters = 10 });
+        Assert.True(cut.Truncated); Assert.True(cut.Characters <= 10);
+        using var cancel = new CancellationTokenSource(); cancel.Cancel();
+        Assert.ThrowsAny<OperationCanceledException>(() => WordTextExtractor.Extract(Docx(Body("<![CDATA[x]]>")), Budget(ct: cancel.Token)));
+    }
+
+    // E370-2: the slot is taken before the body is read. A busy request never calls its body reader, and a refusal does not
+    // release the slot of the request that holds it.
+    [Fact]
+    public async Task A_busy_extraction_is_refused_before_its_body_is_read()
+    {
+        var extraction = new DocumentExtraction(TimeProvider.System, (_, _) => new("x", 1, false, "docx"));
+        var hold = new TaskCompletionSource<ReadOnlyMemory<byte>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = extraction.ExtractAsync(_ => hold.Task, default);
+        var reads = 0;
+        Task<ReadOnlyMemory<byte>> Tracked(CancellationToken _) { reads++; return Task.FromResult<ReadOnlyMemory<byte>>(new byte[] { 1 }); }
+        for (var i = 0; i < 2; i++)
+            Assert.Equal(429, (await Assert.ThrowsAsync<DomainException>(() => extraction.ExtractAsync(Tracked, default))).StatusCode);
+        Assert.Equal(0, reads);
+        hold.SetResult(new byte[] { 1 });
+        Assert.Equal("x", (await first).Text);
+        Assert.Equal("x", (await extraction.ExtractAsync(Tracked, default)).Text);
+        Assert.Equal(1, reads);
+    }
+
+    [Fact]
+    public async Task Body_failure_cancellation_and_a_slow_upload_release_the_slot()
+    {
+        var parses = 0;
+        var ok = Task.FromResult<ReadOnlyMemory<byte>>(new byte[] { 1 });
+        var extraction = new DocumentExtraction(TimeProvider.System, (_, budget) => { parses++; budget.Check(); return new("x", 1, false, "docx"); },
+            TimeSpan.FromMilliseconds(200));
+        await Assert.ThrowsAsync<IOException>(() => extraction.ExtractAsync(_ => throw new IOException("reset"), default));
+        using (var cancel = new CancellationTokenSource())
+        {
+            var pending = extraction.ExtractAsync(async token => { await Task.Delay(Timeout.Infinite, token); return default; }, cancel.Token);
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        }
+        var timeout = await Assert.ThrowsAsync<DomainException>(() =>
+            extraction.ExtractAsync(async token => { await Task.Delay(Timeout.Infinite, token); return default; }, default));
+        Assert.Equal(408, timeout.StatusCode); Assert.Equal(DocumentExtraction.SlowUpload, timeout.Message);
+        Assert.Equal(0, parses);
+        // A parse that fails also releases it.
+        using (var spent = new CancellationTokenSource())
+        {
+            await spent.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => extraction.ExtractAsync(_ => ok, spent.Token));
+        }
+        Assert.Equal("x", (await extraction.ExtractAsync(_ => ok, default)).Text);
+    }
+
+    // E370-2 through the route handler itself (the in-process test server waits for a request body before answering, so it cannot
+    // show this): while the slot is held, a second request gets 429 without its body being touched, and the slot it did not take
+    // stays held. After the holder ends, the next request is admitted and its body is read.
+    [Fact]
+    public async Task The_route_handler_returns_429_while_busy_without_reading_the_body()
+    {
+        var extraction = new DocumentExtraction(TimeProvider.System);
+        var hold = new TaskCompletionSource<ReadOnlyMemory<byte>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = extraction.ExtractAsync(_ => hold.Task, default);
+        var untouched = new TrackedStream([]);
+        for (var i = 0; i < 2; i++)
+        {
+            var busy = await Assert.ThrowsAsync<DomainException>(() => Jarvis.Api.Endpoints.ImportEndpoints.ExtractAsync(Request(untouched), extraction, default));
+            Assert.Equal(429, busy.StatusCode);
+        }
+        Assert.Equal(0, untouched.Reads);
+        hold.SetResult(Docx(Body("Held")));
+        Assert.Equal("Held", (await held).Text);
+        var next = new TrackedStream(Docx(Body("Text")));
+        Assert.Equal("Text", (await Jarvis.Api.Endpoints.ImportEndpoints.ExtractAsync(Request(next), extraction, default)).Text);
+        Assert.True(next.Reads > 0);
+    }
+
+    private static HttpRequest Request(Stream body)
+    {
+        var context = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        context.Request.Body = body;
+        return context.Request;
+    }
+
+    private sealed class TrackedStream(byte[] content) : MemoryStream(content)
+    {
+        public int Reads { get; private set; }
+        public override int Read(byte[] buffer, int offset, int count) { Reads++; return base.Read(buffer, offset, count); }
+        public override int Read(Span<byte> buffer) { Reads++; return base.Read(buffer); }
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) { Reads++; return base.ReadAsync(buffer, cancellationToken); }
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) { Reads++; return base.ReadAsync(buffer, offset, count, cancellationToken); }
+    }
+
+    private sealed class DeliveredClock(long expiresAfter) : TimeProvider
+    {
+        private static readonly DateTimeOffset Start = DateTimeOffset.Parse("2026-12-16T08:00:00Z");
+        public ExtractionBudget? Budget { get; set; }
+        public override DateTimeOffset GetUtcNow() => Budget is { } b && b.Delivered > expiresAfter ? Start.AddHours(1) : Start;
     }
 
     private static ByteArrayContent Content(byte[] bytes)

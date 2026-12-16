@@ -164,10 +164,32 @@ public static class WordTextExtractor
     private static ExtractedDocumentText Text(Stream main, ExtractionBudget budget, ExtractionLimits limits)
     {
         var text = new StringBuilder(); var truncated = false; var inText = false;
-        void Add(string value)
+        var chunk = new char[4096];
+        // Structural separators with no room left are dropped without marking truncation; only lost text marks it.
+        void Separator(char c) { if (text.Length < limits.MaxCharacters) text.Append(c); }
+        // E370-1/E370-3: text, whitespace and CDATA are consumed in bounded chunks, never as one whole value. Each request asks for
+        // the remaining room plus one character of lookahead (two at least, so a surrogate pair can always be returned), so reading
+        // stops at the output cap instead of inflating the discarded suffix.
+        void Value(XmlReader reader)
+        {
+            if (!reader.CanReadValueChunk) { Append(reader.Value.AsSpan()); return; }
+            int n;
+            while (!truncated && (n = reader.ReadValueChunk(chunk, 0, Math.Clamp(limits.MaxCharacters - text.Length + 1, 2, chunk.Length))) > 0)
+            {
+                budget.Check();
+                Append(chunk.AsSpan(0, n));
+            }
+        }
+        void Append(ReadOnlySpan<char> value)
         {
             var room = limits.MaxCharacters - text.Length;
-            if (value.Length > room) { text.Append(value, 0, Math.Max(0, room)); truncated = true; }
+            if (value.Length > room)
+            {
+                var kept = value[..Math.Max(0, room)];
+                // A surrogate pair split by the cap is dropped whole rather than leaving half a character.
+                if (kept.Length > 0 && char.IsHighSurrogate(kept[^1])) kept = kept[..^1];
+                text.Append(kept); truncated = true;
+            }
             else text.Append(value);
         }
         using (var reader = Xml(main))
@@ -178,12 +200,13 @@ public static class WordTextExtractor
                 {
                     case XmlNodeType.Element when word && reader.LocalName == "t":
                         inText = !reader.IsEmptyElement; break;
-                    case XmlNodeType.Element when word && reader.LocalName == "p" && reader.IsEmptyElement: Add("\n"); break;
-                    case XmlNodeType.Element when word && reader.LocalName == "tab": Add("\t"); break;
-                    case XmlNodeType.Element when word && reader.LocalName is "br" or "cr": Add("\n"); break;
+                    case XmlNodeType.Element when word && reader.LocalName == "p" && reader.IsEmptyElement: Separator('\n'); break;
+                    case XmlNodeType.Element when word && reader.LocalName == "tab": Separator('\t'); break;
+                    case XmlNodeType.Element when word && reader.LocalName is "br" or "cr": Separator('\n'); break;
                     case XmlNodeType.EndElement when word && reader.LocalName == "t": inText = false; break;
-                    case XmlNodeType.EndElement when word && reader.LocalName == "p": Add("\n"); break;
-                    case XmlNodeType.Text or XmlNodeType.SignificantWhitespace or XmlNodeType.Whitespace when inText: Add(reader.Value); break;
+                    case XmlNodeType.EndElement when word && reader.LocalName == "p": Separator('\n'); break;
+                    case XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.SignificantWhitespace or XmlNodeType.Whitespace when inText:
+                        Value(reader); break;
                 }
             }
         var clean = Clean(text.ToString());
@@ -240,20 +263,43 @@ public static class WordTextExtractor
 }
 
 /// <summary>
-/// ADR 0083 §4: one extraction at a time in the process. A second request gets 429 straight away, and the slot is released only
-/// after the reader has returned or thrown, so it always matches work that is actually running.
+/// ADR 0083 §4: one extraction at a time in the process. A second request gets 429 straight away, before its body is read
+/// (E370-2), and the slot is held through the body read and the parse, released only after both have returned or thrown, so it
+/// always matches work that is actually running.
 /// </summary>
-public sealed class DocumentExtraction(TimeProvider clock, Func<ReadOnlyMemory<byte>, ExtractionBudget, ExtractedDocumentText>? reader = null)
+public sealed class DocumentExtraction(TimeProvider clock, Func<ReadOnlyMemory<byte>, ExtractionBudget, ExtractedDocumentText>? reader = null,
+    TimeSpan? bodyAllowance = null)
 {
     public static readonly TimeSpan Allowance = TimeSpan.FromSeconds(10);
+    /// <summary>How long the upload itself may take while holding the slot.</summary>
+    public static readonly TimeSpan BodyAllowance = TimeSpan.FromSeconds(30);
     public const string Busy = "Another file is being read. Try again in a moment.";
+    public const string SlowUpload = "The file took too long to arrive.";
     private readonly SemaphoreSlim slot = new(1, 1);
     private readonly Func<ReadOnlyMemory<byte>, ExtractionBudget, ExtractedDocumentText> read = reader ?? ((file, budget) => WordTextExtractor.Extract(file, budget));
 
-    public ExtractedDocumentText Extract(ReadOnlyMemory<byte> file, CancellationToken ct)
+    /// <summary>Takes the slot first, then reads the body with <paramref name="body"/>, then parses it.</summary>
+    public async Task<ExtractedDocumentText> ExtractAsync(Func<CancellationToken, Task<ReadOnlyMemory<byte>>> body, CancellationToken ct)
     {
+        ArgumentNullException.ThrowIfNull(body);
         if (!slot.Wait(0)) throw new DomainException(429, Busy);
-        try { return read(file, new ExtractionBudget(clock, Allowance, ct)); }
+        try
+        {
+            ReadOnlyMemory<byte> file;
+            using (var upload = new CancellationTokenSource(bodyAllowance ?? BodyAllowance, clock))
+            using (var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, upload.Token))
+            {
+                try { file = await body(linked.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (upload.IsCancellationRequested && !ct.IsCancellationRequested)
+                {
+                    throw new DomainException(408, SlowUpload);
+                }
+            }
+            return read(file, new ExtractionBudget(clock, Allowance, ct));
+        }
         finally { slot.Release(); }
     }
+
+    public ExtractedDocumentText Extract(ReadOnlyMemory<byte> file, CancellationToken ct) =>
+        ExtractAsync(_ => Task.FromResult(file), ct).GetAwaiter().GetResult();
 }
