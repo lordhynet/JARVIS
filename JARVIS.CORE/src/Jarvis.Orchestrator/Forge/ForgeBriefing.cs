@@ -42,8 +42,9 @@ public sealed class ForgeTodayService(IForgeAvailability feature, IForgeProgramm
         return await runtime.ReadAsync(s =>
         {
             var today = ProjectSpan(s, programme, now, 1);
-            var dueToday = s.Learning.Values.Count(c => c.DueAt < tomorrowStart && Runtime.LearningOverviewBuilder.General(c));
-            var offer = ForgeShortDrillOffers.For(programme, ForgeProgrammePolicy.View(programme, now).Calendar, LocalTime(programme, now), today, dueToday);
+            // E361-1: recall is offered only for a card core_recall start would take now (general, due at or before now).
+            var dueNow = s.Learning.Values.Count(c => c.DueAt <= now && Runtime.LearningOverviewBuilder.General(c));
+            var offer = ForgeShortDrillOffers.For(programme, ForgeProgrammePolicy.View(programme, now).Calendar, LocalTime(programme, now), today, dueNow);
             return new ForgeEvening(today, ProjectToday(programme, tomorrowStart, tomorrowEnd, s.Learning.Values, s.Goals.Values.ToArray()),
                 tomorrowDate, offer);
         }, ct);

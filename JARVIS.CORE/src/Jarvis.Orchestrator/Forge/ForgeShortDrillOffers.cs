@@ -15,7 +15,8 @@ public static class ForgeShortDrillOffers
 
     /// <param name="localTime">The programme-local time of day the view is read at.</param>
     /// <param name="today">The J4 counts for the current programme-local day (privacy and Lab exclusions already applied).</param>
-    /// <param name="dueGeneralCards">General cards (never private interview or Lab cards) due before the next local midnight.</param>
+    /// <param name="dueGeneralCards">General cards (never private interview or Lab cards) due now, at or before the read instant: exactly
+    /// the cards <c>core_recall start</c> would take. A card due later today does not count (E361-1).</param>
     public static ForgeShortDrillOffer? For(ForgeProgramme programme, ForgeCalendarView calendar, TimeOnly localTime, ForgeWeek today,
         int dueGeneralCards)
     {

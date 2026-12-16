@@ -60,19 +60,55 @@ public sealed class ForgeShortDrillOfferTests
     }
 
     [Fact]
-    public async Task A_general_card_due_today_makes_it_a_recall_but_private_and_lab_cards_do_not()
+    public async Task A_general_card_due_now_makes_it_a_recall_but_private_and_lab_cards_do_not()
     {
         IRuntimeStore store = new InMemoryRuntimeStore();
-        var recording = Card(Evening.AddHours(1)) with { Domain = LearningDomain.InterviewStory, SourceRecordingId = Guid.NewGuid() };
-        var lab = Card(Evening.AddHours(1)) with { LabProvenance = new(Guid.NewGuid(), "Fixture", "Fixture", "CC BY", false) };
-        var tomorrow = Card(DateTimeOffset.Parse("2026-12-03T00:00:00Z"));   // next local midnight belongs to tomorrow
-        await store.UpdateAsync(s => { foreach (var c in new[] { recording, lab, tomorrow }) s.Learning[c.Id] = c; return true; });
+        var recording = Card(Evening.AddHours(-1)) with { Domain = LearningDomain.InterviewStory, SourceRecordingId = Guid.NewGuid() };
+        var lab = Card(Evening.AddHours(-1)) with { LabProvenance = new(Guid.NewGuid(), "Fixture", "Fixture", "CC BY", false) };
+        await store.UpdateAsync(s => { foreach (var c in new[] { recording, lab }) s.Learning[c.Id] = c; return true; });
         Assert.Equal("rapid", (await Service(store).BuildEveningAsync(Evening))!.Offer!.Kind);
 
-        var general = Card(Evening.AddHours(1));
-        await store.UpdateAsync(s => { s.Learning[general.Id] = general; return true; });
+        // A due non-technical general card makes it a recall: core_recall covers every general domain.
+        var french = Card(Evening.AddHours(-1)) with { Domain = LearningDomain.French };
+        await store.UpdateAsync(s => { s.Learning[french.Id] = french; return true; });
         Assert.Equal("recall", (await Service(store).BuildEveningAsync(Evening))!.Offer!.Kind);
     }
+
+    // E361-1: the offer names recall only when core_recall start would take a card now. Each case is cross-checked against a fresh
+    // start through the real VoiceRecallService at the same instant.
+    [Theory]
+    [InlineData(4 * 60 * 60 * 1000L, "rapid")]   // only a card due at 22:00: due later today is not due now
+    [InlineData(1L, "rapid")]                    // one millisecond after the read instant
+    [InlineData(0L, "recall")]                   // due exactly now
+    [InlineData(-60 * 1000L, "recall")]          // due a minute ago
+    public async Task Recall_is_offered_only_when_core_recall_start_would_take_a_card_now(long dueOffsetMs, string kind)
+    {
+        IRuntimeStore store = new InMemoryRuntimeStore();
+        var card = Card(Evening.AddMilliseconds(dueOffsetMs));
+        await store.UpdateAsync(s => { s.Learning[card.Id] = card; return true; });
+        Assert.Equal(kind, (await Service(store).BuildEveningAsync(Evening))!.Offer!.Kind);
+        Assert.Equal(kind == "recall", await RecallStarts(store, Evening));
+    }
+
+    [Fact]
+    public async Task A_card_one_tick_after_now_is_not_due_now()
+    {
+        IRuntimeStore store = new InMemoryRuntimeStore();
+        var card = Card(Evening.AddTicks(1));
+        await store.UpdateAsync(s => { s.Learning[card.Id] = card; return true; });
+        Assert.Equal("rapid", (await Service(store).BuildEveningAsync(Evening))!.Offer!.Kind);
+        Assert.False(await RecallStarts(store, Evening));
+    }
+
+    internal static async Task<bool> RecallStarts(IRuntimeStore store, DateTimeOffset at)
+    {
+        var sessions = new Jarvis.Orchestrator.Sessions.InMemorySessionStore(); var session = Guid.NewGuid(); var utterance = Guid.NewGuid();
+        await sessions.AddAsync(new(session, ActivityType.General, "Recall fixture", SessionStatus.Active, null, null, at, at, []));
+        await sessions.UpdateAsync(session, s => s with { Messages = [new(utterance, "user", "Review my due cards", at)] });
+        var view = await new VoiceRecallService(store, sessions, new FixedClock(at)).RunAsync(session, "start", utterance, "None", default);
+        return view is not null;
+    }
+    private sealed class FixedClock(DateTimeOffset at) : TimeProvider { public override DateTimeOffset GetUtcNow() => at; }
 
     [Fact]
     public async Task General_practice_today_removes_the_offer_but_a_private_interview_answer_does_not()
