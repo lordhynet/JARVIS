@@ -42,13 +42,13 @@ public static class ForgeSkills
     public static IReadOnlyList<ForgeSkill> All { get; } = Array.AsReadOnly(new[]
     {
         Tech("async", ".NET async and cancellation", [], 1, 17, 50),
-        Tech(4, "dotnet-runtime", ".NET runtime and resources", [], 2, 18, 33, 34, 49, 66, 67, 82, 83, 101, 102),
-        Tech(4, "data-structures", "Data structures", [], 15, 16, 63, 64, 81, 97, 115),
-        Tech(4, "algorithms", "Algorithm patterns", ["data-structures"], 31, 32, 47, 48, 80, 96, 116),
+        Tech(5, "dotnet-runtime", ".NET runtime and resources", [], 2, 18, 33, 34, 49, 66, 67, 82, 83, 101, 102, 117, 118, 119, 120),
+        Tech(5, "data-structures", "Data structures", [], 15, 16, 63, 64, 81, 97, 115, 123),
+        Tech(5, "algorithms", "Algorithm patterns", ["data-structures"], 31, 32, 47, 48, 80, 96, 116, 124),
         Tech(3, "sql-performance", "SQL performance", [], 6, 21, 37, 71, 106),
         Tech(3, "transactions", "Transactions and isolation", ["sql-performance"], 5, 38, 70, 86),
         Tech(3, "data-operations", "Operating data safely", ["transactions"], 22, 53, 54, 87, 105),
-        Tech(4, "api-security", "API security", [], 7, 23, 24, 39, 40, 55, 56, 72, 73, 88, 89, 107, 108),
+        Tech(5, "api-security", "API security", [], 7, 23, 24, 39, 40, 55, 56, 72, 73, 88, 89, 107, 108, 121, 122),
         Tech(3, "messaging", "Messaging and retries", [], 3, 19, 51, 68, 69, 103, 104),
         Tech("idempotency", "Idempotency", ["messaging"], 8),
         Tech(2, "consistency", "Consistency across services", ["idempotency", "transactions"], 4, 20, 35, 36, 52, 95),
