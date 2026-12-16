@@ -7,10 +7,10 @@ Nine modes now create saved drill plans rather than only assigning a label to an
 | Rapid drill | One answer with a 20–40 second target | All authored questions (124) |
 | Deep dive | Core question plus two follow-ups | All authored questions (124) |
 | Explain simply | Junior audience, example/analogy and its limits | All authored questions (124) |
-| Architecture challenge | Requirements → design/trade-offs → failure/recovery | Notification service and cross-device ownership |
-| Failure injection | Normal path → explicit injected failure | Consumer acknowledgement, outbox relay, command retry, payment ambiguity and device ownership |
-| Production incident | Triage → bounded mitigation → verify/learn | Mixed-version schema rollout and release-related latency |
-| Code review | Concrete C# fragment → correction and test reasoning | Blocking I/O, scoped lifetime capture, balance concurrency and resource authorization |
+| Architecture challenge | Requirements → design/trade-offs → failure/recovery | Twelve system design questions: requirements first, cross-device ownership, a rate limiter, a cache, a queue between services, a link shortener, a lost region, a million notifications, large uploads, double bookings, call-or-queue and a home feed |
+| Failure injection | Normal path → explicit injected failure | Consumer acknowledgement, outbox relay, command retry, payment ambiguity, device ownership, retry storms, an expired lock, reordered events, duplicate webhooks, a saga step rejected, a killed job worker and a repeated partner file |
+| Production incident | Triage → bounded mitigation → verify/learn | Mixed-version schema rollout, release-related latency, noisy CPU paging, slow checkout behind a normal average, connection-pool exhaustion, OOMKilled containers, a cache stampede and CrashLoopBackOff after a deploy |
+| Code review | Concrete C# fragment → correction and test reasoning | Blocking I/O, scoped lifetime capture, balance concurrency, resource authorization, an ignored cancellation token, cleanup on exceptions, one query per row, mass assignment, sync-over-async and SQL built from user text |
 | Random mixed interview | Three different domains | Weak questions preferred within a shuffled domain mix |
 | Spaced review | One currently due technical question | Existing shared review schedule; no due cards means no fabricated review |
 
