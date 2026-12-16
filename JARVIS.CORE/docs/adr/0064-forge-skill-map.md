@@ -1,9 +1,9 @@
 # ADR 0064: the Forge skill map (F2), starting with TECH
 
-Status: **proposed, revision 2** (7 December 2026). R2 answers design review ADR64-M1 (0–4 scale), ADR64-M2 (assessment
+Status: **built** (16 December 2026 status update; see the status update under Slices). Revision 2 (7 December 2026) history: R2 answers design review ADR64-M1 (0–4 scale), ADR64-M2 (assessment
 provenance), ADR64-M3 (pinned eligibility and denominators) and ADR64-L1 (implementation notes). Forge stage F2 (`docs/forge/F0_INVENTORY.md`: "a skill graph with prerequisites, rubric
-version and evidence type" and "separate accuracy, fluency, independence and retention scores with confidence"). Not built. Each
-implementation slice needs its own exact-source review.
+version and evidence type" and "separate accuracy, fluency, independence and retention scores with confidence"). Each
+implementation slice needed its own exact-source review.
 
 ## Context
 
@@ -78,7 +78,7 @@ history: canonical training attempts (with `TrainingAssessment`s from the owner'
 - VOICE is built (ADR 0079, #352 to #354);
 - CAREER is built (ADR 0080, #355 and #356);
 - the other divisions have no scorable authored practice yet, so they have no skills.
-Not deployed.
+Deployed to the live server on 16 December 2026 with development `50c3c5a`.
 
 ## Rejected
 

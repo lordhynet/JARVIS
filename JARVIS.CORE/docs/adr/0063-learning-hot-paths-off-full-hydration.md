@@ -1,7 +1,7 @@
 # ADR 0063: FG-00-Q, measured status, and moving everyday learning reads off full hydration
 
-Status: **proposed, revision 2** (7 December 2026). R2 answers design review ADR63-M1 (existing ports; one-transaction rating),
-ADR63-M2 (paged due, Lab-scoped read), ADR63-M3 (batched reads, attempted-state query) and ADR63-L1 (test seam, query plans). Answers the scheduled FG-00-Q item in `docs/forge/SHARED_LEARNING_FOLLOWUPS.md`. Not built. Each implementation slice needs
+Status: **built** (16 December 2026 status update). The design (revision 2, 7 December 2026) was approved and merged in #287; slices 1 to 5 were merged after review in #290, #294, #296, #301, #302, #303 and #307, and were deployed to the live server with development `29c8e2e` on 8 December 2026. Revision 2 history: R2 answers design review ADR63-M1 (existing ports; one-transaction rating),
+ADR63-M2 (paged due, Lab-scoped read), ADR63-M3 (batched reads, attempted-state query) and ADR63-L1 (test seam, query plans). Answers the scheduled FG-00-Q item in `docs/forge/SHARED_LEARNING_FOLLOWUPS.md`. Each implementation slice needed
 its own exact-source review.
 
 ## Measurement (7 December 2026, development `56d2a46`)
