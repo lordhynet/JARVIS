@@ -83,3 +83,59 @@ test('disconnecting discards a pending extraction', async ({ page }) => {
   await page.getByRole('button', { name: 'CV & interview archive', exact: true }).click();
   await expect(panel.getByLabel('Source text or interview transcript', { exact: true })).toHaveValue('');
 });
+
+// E371-1: a pending extraction owns the draft. The box is read-only and import is refused until it settles, and a reset abandons it.
+async function heldExtraction(page, reply = 'EXTRACTED FILE TEXT') {
+  let release; const held = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/imports/extract', async route => { await held; return route.fulfill({ json: { text: reply, characters: reply.length, truncated: false, format: 'docx' } }); });
+  return () => release();
+}
+
+test('the box is read-only while a Word file is read, so the reply cannot overwrite later edits', async ({ page }) => {
+  const release = await heldExtraction(page);
+  const panel = await open(page);
+  const box = panel.getByLabel('Source text or interview transcript', { exact: true });
+  await box.fill('OWNER TEXT');
+  const sent = page.waitForRequest(request => request.url().endsWith('/api/imports/extract'));
+  await panel.getByLabel('Load a text or Word (.docx) file', { exact: true }).setInputFiles(docx('cv.docx', 'x')); await sent;
+  await expect(box).toHaveJSProperty('readOnly', true);
+  await expect(page.locator('#notice')).toContainText('Reading the Word file');
+  release();
+  await expect(box).toHaveValue('EXTRACTED FILE TEXT');
+  await expect(box).toHaveJSProperty('readOnly', false);
+  await box.fill('OWNER EDIT AFTER');
+  await expect(box).toHaveValue('OWNER EDIT AFTER');
+});
+
+test('import is refused while a newly selected file is still loading', async ({ page }) => {
+  const release = await heldExtraction(page);
+  let imports = 0;
+  await page.route('**/api/imports', route => { if (route.request().method() === 'POST') imports++; return route.continue(); });
+  const panel = await open(page);
+  await panel.getByLabel('Document title', { exact: true }).fill('New CV');
+  const box = panel.getByLabel('Source text or interview transcript', { exact: true });
+  await box.fill('OLD DOCUMENT TEXT');
+  await panel.getByLabel('I consent to storing this document in Core', { exact: true }).check();
+  const sent = page.waitForRequest(request => request.url().endsWith('/api/imports/extract'));
+  await panel.getByLabel('Load a text or Word (.docx) file', { exact: true }).setInputFiles(docx('new.docx', 'x')); await sent;
+  await panel.getByRole('button', { name: 'Import into Core', exact: true }).click();
+  await expect(page.locator('#notice')).toContainText('Wait for the file to finish loading before importing.');
+  expect(imports).toBe(0);
+  release();
+  await expect(box).toHaveValue('EXTRACTED FILE TEXT');
+  expect(imports).toBe(0);
+});
+
+test('a reset draft is not refilled by a late reply', async ({ page }) => {
+  const release = await heldExtraction(page, 'LATE');
+  const panel = await open(page);
+  const box = panel.getByLabel('Source text or interview transcript', { exact: true });
+  const sent = page.waitForRequest(request => request.url().endsWith('/api/imports/extract'));
+  await panel.getByLabel('Load a text or Word (.docx) file', { exact: true }).setInputFiles(docx('cv.docx', 'x')); await sent;
+  await page.evaluate(() => document.querySelector('[data-panel=imports] form').reset());
+  await expect(box).toHaveJSProperty('readOnly', false);
+  const answered = page.waitForResponse(response => response.url().endsWith('/api/imports/extract'));
+  release(); await answered;
+  await panel.getByRole('button', { name: 'Refresh imported sources', exact: true }).click();
+  await expect(box).toHaveValue('');
+});
