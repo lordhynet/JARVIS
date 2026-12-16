@@ -1,7 +1,7 @@
 # ADR 0079: VOICE skills on the Forge skill map (ADR 0064 slice 4)
 
 Status: **built** (15 December 2026 status update). The design was approved and merged in #352. The slices were merged after
-review: the catalogue and validation in #353, and the scores, fluency and grouped browser view in #354. Not deployed.
+review: the catalogue and validation in #353, and the scores, fluency and grouped browser view in #354. Deployed to the live server on 16 December 2026 with development `50c3c5a`.
 Design history: **proposed, revision 3** (15 December 2026). This is ADR 0064's slice 4 for the VOICE division. R2 answers design review
 E352-1 (the exercise lookup), E352-2 (fluency from the current answer only) and E352-3 (the guide-version field). R3 answers the
 remaining E352-2 case (an identical-text correction): fluency counts only answers that were never corrected. It needs design review
