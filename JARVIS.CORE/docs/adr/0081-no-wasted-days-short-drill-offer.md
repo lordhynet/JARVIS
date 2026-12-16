@@ -31,11 +31,15 @@ What exists:
    revision can change the signal to "a planned session passed without practice". This ADR does not assume that.
 2. **The offer is one short drill and is deterministic.** It adds a new contract record,
    `ForgeShortDrillOffer(string Kind, string Label, int Minutes)`, with exactly two kinds:
-   - `recall`, when general review cards are due before the next local midnight: "recall of due cards", 5 minutes;
+   - `recall`, when at least one general review card is **due now**: "recall of due cards", 5 minutes. "Due now" is exactly the
+     rule `core_recall start` uses: the card is general (`LearningOverviewBuilder.General`: not Lab, not private) and its
+     `DueAt` is at or before the instant captured for the read. A card due later today does not count, because the existing tool
+     would not start it. The offer is then taken with `core_recall`, which already covers every general domain;
    - `rapid`, otherwise: "one rapid technical question", 5 minutes. It uses the existing rapid drill mode (20 to 40 second answer)
      and the existing voice practice.
 
-   It adds no new drill type, ranking policy, model call or generated content. The label is fixed text: no goal title, protected
+   It adds no new drill type, ranking policy, scheduler change, model call or generated content. The due-now check uses the card
+   data the read already loads; it does not relax recall scheduling or the privacy guards. The label is fixed text: no goal title, protected
    division name or private content.
 3. **Where the offer appears (read-only):**
    - **The evening view:** `ForgeEvening` gains an optional `Offer` (null and omitted from JSON when the conditions fail). It is
@@ -61,8 +65,11 @@ What exists:
   - no offer before the offer time, at exactly the offer time with zero practice the offer appears, and after one review, one
     training answer, one coaching answer or one unclassified record there is none;
   - not-started, paused and graduated programmes have no offer;
-  - `recall` when general cards are due before the next local midnight. A private interview card or a Lab card that is due does
-    not make it `recall`;
+  - `recall` when a general card is due before or exactly at the captured instant; a general card due even one tick later does
+    not by itself make it `recall`. At 18:00 with only a general card due at 22:00, the offer is `rapid`, and a test cross-checks
+    that a fresh `core_recall start` also finds no card. A due private interview card or Lab card never makes it `recall`; a due
+    non-technical general card does;
+  - the existing summary counts (due before the next local midnight) are unchanged; only the offer uses "due now";
   - practice recorded only in a private interview session, or only Lab work, still counts as no practice (the J4 exclusions);
   - local-day boundaries across daylight-saving changes, in the programme's time zone.
 - **The briefing:** byte-identical JSON when there is no offer, and the drop order under the 1,200-byte cap (the offer goes before
