@@ -80,3 +80,18 @@ test('voice skills are grouped by division with not-measured independence and re
   expect(text).toContain('Calm pace and pauses · accuracy: no assessed answer · independence not measured · confidence none · retention not measured · fluency not measured · ready');
   expect(text).not.toMatch(/NaN|null|undefined/);
 });
+
+// ADR 0082: up to three questions to revisit under a TECH skill, rendered as text; skills without entries show no line.
+test('questions to revisit are listed as text under their skill', async ({ page }) => {
+  await setup(page, 'ok');
+  await page.evaluate(() => { window.skillFixture.map.skills[0].revisit = [
+    { questionId: 'q1', questionVersion: 1, title: '<img src=x onerror="window.revisitInjected=true">', score: 2.5, provenance: 'self-rated', answeredAt: '2026-12-07T12:00:00Z' },
+    { questionId: 'q2', questionVersion: 1, title: 'Retries that make it worse', score: 1, provenance: 'AI-assessed', answeredAt: '2026-12-06T12:00:00Z' }];
+    window.skillFixture.map.skills[1].revisit = []; });
+  await page.getByRole('button', { name: 'Show skill map' }).click();
+  const panel = page.locator('[data-panel=briefing]');
+  await expect(panel).toContainText('Revisit: <img src=x onerror="window.revisitInjected=true"> (2.5 of 4, self-rated)');
+  await expect(panel).toContainText('Revisit: Retries that make it worse (1 of 4, AI-assessed)');
+  await expect(panel.locator('li', { hasText: /^Revisit:/ })).toHaveCount(2);
+  await expect(panel.locator('img')).toHaveCount(0); expect(await page.evaluate(() => !!window.revisitInjected)).toBe(false);
+});
