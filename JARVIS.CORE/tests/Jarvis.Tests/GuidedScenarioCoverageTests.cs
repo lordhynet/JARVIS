@@ -3,7 +3,7 @@ using Jarvis.Orchestrator.Training;
 
 namespace Jarvis.Tests;
 
-// Guided scenario breadth 1: the scenario modes offer every question that has an authored scenario, and nothing else.
+// Guided scenario breadth 1 and 2: the scenario modes offer every question that has an authored scenario, and nothing else.
 public sealed class GuidedScenarioCoverageTests
 {
     private static int Number(TrainingQuestion question) => int.Parse(question.Id.ToString("D")[24..], System.Globalization.CultureInfo.InvariantCulture);
@@ -12,10 +12,10 @@ public sealed class GuidedScenarioCoverageTests
     [Fact]
     public void Each_scenario_mode_offers_exactly_its_authored_questions()
     {
-        Assert.Equal([13, 14, 29, 30, 45, 61, 62, 78, 94, 95, 113, 114], Supported(TrainingMode.ArchitectureChallenge));
-        Assert.Equal([3, 4, 8, 11, 14, 19, 20, 36, 43, 52, 86, 99], Supported(TrainingMode.FailureInjection));
-        Assert.Equal([9, 10, 25, 58, 71, 75, 85, 110], Supported(TrainingMode.ProductionIncident));
-        Assert.Equal([1, 2, 5, 7, 17, 33, 37, 40, 50, 89], Supported(TrainingMode.CodeReview));
+        Assert.Equal([13, 14, 29, 30, 45, 61, 62, 78, 79, 94, 95, 113, 114], Supported(TrainingMode.ArchitectureChallenge));
+        Assert.Equal([3, 4, 8, 11, 14, 19, 20, 35, 36, 43, 51, 52, 59, 69, 70, 86, 93, 99], Supported(TrainingMode.FailureInjection));
+        Assert.Equal([9, 10, 18, 25, 57, 58, 71, 75, 85, 109, 110], Supported(TrainingMode.ProductionIncident));
+        Assert.Equal([1, 2, 5, 7, 17, 33, 34, 37, 40, 49, 50, 66, 67, 82, 83, 89], Supported(TrainingMode.CodeReview));
     }
 
     [Fact]
