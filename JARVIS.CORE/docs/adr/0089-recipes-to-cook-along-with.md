@@ -22,8 +22,13 @@ unattended cooking/heating automation". ADR 0086 left this to its own design. Ea
    amounts are read out as written and never scaled.
 
 3. **Cooking keeps one place.** Starting a recipe stores the current step and the time. The owner can move to any step, finish or stop.
-   - Only one recipe is being cooked at a time. Starting another one while one is open is refused, and names the open one.
-   - The place is kept for 12 hours after the last move, then reads as not cooking.
+   - Only one recipe is being cooked at a time. The check counts every recipe of the owner's, whether or not voice may read it. Starting
+     another one is refused. The browser names the open one; voice never does (§7).
+   - Each start has its own cooking id. A start, a move, a finish and an edit each raise the recipe's revision and store the time of the
+     change.
+   - The place is kept for 12 hours after the last real move, then reads as not cooking. A repeat that changes nothing doesn't extend it.
+   - A browser change carries the revision it was made from. An older one is refused with 409 and the page shows the current place, so a
+     late or repeated browser request can't move a place that has moved since.
    - Editing the steps ends the cooking, because the place is a step number.
    - There is no history, rating or streak.
 
@@ -32,7 +37,8 @@ unattended cooking/heating automation". ADR 0086 left this to its own design. Ea
 
 5. **Timers stay separate.** A step shows its waiting time. The browser offers a button that sets an ordinary timer through the existing
    route, and voice uses the existing `core_timer` tool after the owner says yes. A timer never starts by itself and never moves to the
-   next step. The recipe code doesn't call the timer service.
+   next step. The recipe code doesn't call the timer service. The button always uses the fixed label "Cooking timer", because voice can
+   read out and announce timers, and a label with the recipe's words would get round the consent in §7.
 
 6. **Food safety is fixed text, not advice from a model.**
    - The recipe panel shows a short authored list: cooking meat through, keeping raw and cooked food apart, cooling and reheating
@@ -57,13 +63,41 @@ unattended cooking/heating automation". ADR 0086 left this to its own design. Ea
    | `ingredients` | Ingredient lines from a given line | No |
    | `step` | One step with its number, the total and any waiting time | No |
    | `safety` | The fixed lines | No |
-   | `go` | Starts cooking at step 1, or moves to a given step | Yes |
-   | `finish` | Ends the cooking | Yes |
+   | `start` | Starts cooking a named recipe at step 1 | Yes |
+   | `go` | Moves to a given step, forwards or back, of the recipe being cooked | Yes |
+   | `finish` | Ends the cooking of a named recipe | Yes |
 
-   - `go` names the step number, not "next", so a repeated call leaves the place where it is.
-   - `go` and `finish` need the latest captured, unrestricted speech, like the other voice writes. Every action needs live, unlocked audio.
+   - Every action needs live, unlocked audio. `start`, `go` and `finish` also need the latest captured, unrestricted speech, like the
+     other voice writes.
    - Every result is measured on the real serialized bytes, as ADR 0086 §6 does, with whole lines per page and the next line to ask for.
    - A recipe without consent is neither listed nor counted, and asking for it gives the same answer as an unknown id.
+   - Consent is read in the same transaction as the answer, for results, refusals and repeats alike. Turning it off takes effect on the
+     next call, even while that recipe is being cooked. It can't take back what voice has already said.
+   - When another recipe is open, voice gets one fixed refusal: "Another recipe is open. Finish it in the browser first." The text is the
+     same whether or not voice may read the open one, and holds no title, id, step, time or count. It does reveal that some recipe is
+     open. Nothing is stopped and no consent is given to make the start succeed.
+
+   **One spoken request makes one change, to the recipe as it was when the owner spoke.** A step number alone doesn't prevent a replay,
+   so Core checks all of this in the one transaction that makes the change:
+
+   1. **Already used?** Core keeps the last voice request used for a recipe change in each session: the utterance id, action, recipe id,
+      step, cooking id and resulting revision. The same utterance with the same arguments is a repeat. It writes nothing, extends nothing
+      and answers "already done" with the place as it is now. The same utterance with any other argument is refused with 409.
+   2. **Still the latest?** Any other utterance must be at most 90 seconds old and the latest one captured in its session. Today only
+      the voice connection checks "latest". Here the stored captured turns are checked as well, inside the transaction, so an older
+      request is refused even though Core keeps only one used request.
+   3. **Has anything changed since it was said?** If the recipe, or which recipe is being cooked, changed at or after the time the
+      utterance was captured, the change is refused with 409 and nothing is written. The owner hears that the recipe changed, and says it
+      again if they still want it.
+   4. **Does it fit?** `go` and `finish` need that recipe to be the one being cooked, so neither can bring back a finished or lapsed
+      cooking. `start` on the recipe already being cooked changes nothing.
+
+   Then the change and the used request are saved together. A new request may move backwards. A new request for the step already shown is
+   recorded as used, but changes neither the revision nor the 12 hours.
+
+   The used request is kept with the session's other voice state, not in a new table, and goes when the session does. It holds ids and
+   numbers only. The times in check 3 come from Core's own clock. If that clock is set back in between, check 3 could miss a change, but
+   checks 1 and 2 still limit the owner's latest request to one change.
 
 8. **Storage: its own small table, `Recipes`, added by a migration,** for the reasons in ADR 0086 §7. One row per recipe, through the
    existing `ICoreTransaction`. The same rules apply: revisions, request ids for replay, ids kept after deletion until full erasure so an
@@ -85,10 +119,22 @@ the cooking place unchanged afterwards.
   deleted after 100 newer deletions and a restart, on memory and PostgreSQL.
 - Cooking: a second recipe is refused while one is open; two requests to start different recipes at once leave one open; the place
   survives a restart and lapses after 12 hours; an edit to the steps ends it, and a new title doesn't.
-- `go` twice with the same step changes nothing the second time. `go` and `finish` are refused without fresh speech.
+- Voice changes, through the real tool dispatch, on memory and PostgreSQL:
+  - `go` to 2, the browser moves to 3, then the old `go` to 2 again: the place stays at 3.
+  - A recipe edited after the owner spoke: the old `go` is refused.
+  - `finish`, a new start of the same recipe, then the old `finish` again: the new cooking stays open.
+  - One utterance with a changed step, recipe or action is refused. An identical repeat changes nothing and doesn't extend the 12 hours.
+  - A new request moves backwards. `go` and `finish` after a finish or after 12 hours don't bring the cooking back.
+  - The same after a restart and a reconnect. A change is also refused after an erasure, after the audio has moved or ended, and without
+    fresh speech. Of two concurrent changes from one utterance, only one is made.
+- A browser change from an older revision is refused and changes nothing.
 - Voice size through the real tool: the longest recipes, in ASCII and in the characters that escape to the most bytes. Each page is at
   most 6,000 bytes, and following the pages gives every line exactly once.
-- Consent: a recipe without it is absent from every action and every count, including when it is the one being cooked.
+- Consent: a recipe without it is absent from every action and every count, including when it is the one being cooked. With an open
+  recipe A that voice may not read and an allowed recipe B, starting B by voice is refused, A stays open, and the serialized results,
+  errors and repeats hold none of A's title, id, ingredients, step, times or counts. The same when consent is turned off while A is being
+  cooked, and after a restart. The browser names A.
+- The timer button sends the fixed label, never the recipe's words.
 - Browser, at both sizes: an older list never brings back a deleted recipe, and text typed during a save is never lost (E386-1, E386-2).
 - A timer is set only by the button or a spoken yes, and cooking state never creates one.
 - The old-build, `Down`, export, erasure and retention tests of ADR 0086.
