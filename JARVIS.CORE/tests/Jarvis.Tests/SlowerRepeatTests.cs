@@ -122,6 +122,20 @@ public sealed class SlowerRepeatTests
     }
 
     [Fact]
+    public void Technical_answer_times_are_read_without_loading_the_training_history()
+    {
+        Spoken("point-first", 100, 40); var first = Spoken(SlowerRepeat.Exercise, 100, 50).Record; var reads = 0; var technicalAt = now.AddSeconds(5);
+        state.DeferTrainingProperties(() => throw new InvalidOperationException("The training history must not be loaded."), asked => {
+            reads++; Assert.Equal(session, asked); return [technicalAt];
+        });
+        Assert.Equal(20, SlowerRepeat.Compare(state, first)!.SlowerByPercent);   // the technical answer came after this one
+        NotCompared("a technical one", Repeat());
+        Assert.Equal(1, reads); Assert.False(state.AreTrainingPropertiesLoaded);
+        // A state that has left its store callback can't read anything more.
+        state.CloseTrainingProperties(); Assert.Throws<InvalidOperationException>(() => SlowerRepeat.Compare(state, first));
+    }
+
+    [Fact]
     public void The_word_second_and_length_limits_are_inclusive()
     {
         Spoken("point-first", 20, 5);

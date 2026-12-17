@@ -41,9 +41,7 @@ public static class SlowerRepeat
         var original = state.CoachingAttempts.Values
             .Where(a => a.SessionId == record.SessionId && a.ExerciseId is not (Exercise or WarmUp) && a.CreatedAt <= record.CreatedAt)
             .OrderByDescending(a => a.CreatedAt).ThenByDescending(a => a.Id).FirstOrDefault();
-        var technical = state.TrainingAttempts.Values
-            .Where(a => a.SessionId == record.SessionId && !a.Skipped && a.SubmittedAt <= record.CreatedAt)
-            .Select(a => (DateTimeOffset?)a.SubmittedAt).Max();
+        var technical = state.TrainingAnswerTimes(record.SessionId).Where(at => at <= record.CreatedAt).Select(at => (DateTimeOffset?)at).Max();
         var technicalIsLatest = technical is not null && (original is null || technical > original.CreatedAt);
         var latest = technicalIsLatest ? technical : original?.CreatedAt;
         if (latest is null || latest < record.CreatedAt - Window) return Unavailable("there is no practice answer from the 30 minutes before it");

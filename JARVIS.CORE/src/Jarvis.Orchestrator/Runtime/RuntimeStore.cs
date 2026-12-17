@@ -12,7 +12,23 @@ public sealed class RuntimeState
 {
     private Action? trainingLoader;
     [System.Text.Json.Serialization.JsonIgnore] public bool AreTrainingPropertiesLoaded => trainingLoader is null;
-    public void DeferTrainingProperties(Action loader) => trainingLoader = loader;
+    private Func<Guid, IReadOnlyList<DateTimeOffset>>? answerTimesLoader;
+    private readonly Dictionary<Guid, IReadOnlyList<DateTimeOffset>> answerTimes = [];
+    public void DeferTrainingProperties(Action loader, Func<Guid, IReadOnlyList<DateTimeOffset>>? answerTimes = null)
+    {
+        (trainingLoader, answerTimesLoader) = (loader, answerTimes); this.answerTimes.Clear();
+    }
+    /// <summary>
+    /// When each training answer in a session was submitted, skips left out. While the training history is still deferred this reads only
+    /// that session's times, once for each callback, and does not load the history.
+    /// </summary>
+    public IReadOnlyList<DateTimeOffset> TrainingAnswerTimes(Guid sessionId)
+    {
+        if (trainingLoader is null || answerTimesLoader is not { } read)
+            return TrainingAttempts.Values.Where(a => a.SessionId == sessionId && !a.Skipped).Select(a => a.SubmittedAt).ToArray();
+        if (!answerTimes.TryGetValue(sessionId, out var times)) answerTimes[sessionId] = times = read(sessionId);
+        return times;
+    }
     public void LoadTrainingProperties() {
         if (trainingLoader is not { } load) return;
         trainingLoader = null;
@@ -20,6 +36,7 @@ public sealed class RuntimeState
     }
     public void CloseTrainingProperties() {
         if (trainingLoader is not null) trainingLoader = () => throw new InvalidOperationException("Materialize training projections inside the store callback.");
+        answerTimesLoader = null;
     }
     private Action? learningLoader;
     [System.Text.Json.Serialization.JsonIgnore] public bool AreLearningPropertiesLoaded => learningLoader is null;
