@@ -325,10 +325,13 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
                         Question = coachingView.Prompt is { } p ? Clip(p.Question, 1800) : null,
                         Framework = coachingView.Prompt?.Exercise.Framework, CapturedAnswer = coachingView.CapturedAnswer is { } a ? Clip(a, 1600) : null,
                         contentTruncated = coachingView.Prompt?.Question.Length > 1800 || coachingView.CapturedAnswer?.Length > 1600,
-                        WordCount = coachingView.TextAnalysis?.WordCount, TimingSource = "not_measured", coachingView.Scenario, coachingView.QuestionNumber, coachingView.TotalQuestions,
+                        WordCount = coachingView.TextAnalysis?.WordCount, TimingSource = coachingView.Repeat?.SlowerByPercent is null ? "not_measured" : "captured_speech_duration",
+                        // ADR 0085: the authored pace sentence for a slower repeat; null for every other exercise.
+                        SlowerRepeat = coachingView.Repeat?.Summary, coachingView.Scenario, coachingView.QuestionNumber, coachingView.TotalQuestions,
                         Observations = coachingView.TextAnalysis?.Observations.Take(2).Select(o => new { o.Code, Detail = Clip(o.Detail, 350) }).ToArray(),
                         NextDrills = coachingView.TextAnalysis?.NextDrills.Take(2).Select(d => Clip(d, 200)).ToArray(),
-                        assessment = "Text-only observations. No calibrated AI score or acoustic measurement." }; break;
+                        assessment = coachingView.Repeat is null ? "Text-only observations. No calibrated AI score or acoustic measurement."
+                            : "Text observations and a pace comparison from captured speech durations. Say the slowerRepeat sentence once. It is not a grade." }; break;
                 case DebriefName: result = new { guidance = DebriefGuidance }; break;
                 case "core_coaching_catalog":
                     result = new { communication = Listed(CoachingArea.Communication), interview = Listed(CoachingArea.Interview) }; break;
