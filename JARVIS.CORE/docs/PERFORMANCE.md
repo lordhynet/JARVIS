@@ -137,3 +137,22 @@ history at all was over 250 ms, so treat the p95 values as approximate. The quer
 cost still grows with history, at a much lower rate. No index was added.
 
 Raw values: `claude-review/EVIDENCE_SLOWER_REPEAT_2026-12-17.json`.
+
+### The delivery overview
+
+`Measure_delivery_overview_with_training_history`: the overview of 30 sessions, each with a slower repeat, on the same kind of setup with 5
+warm-up and 50 measured samples per size. Each cell is p50 / p95.
+
+| Training attempts | Whole history loaded first | One query for each session | One query for all 30 |
+|---|---|---|---|
+| 0 | 122 / 360 ms | 187 / 308 ms | 124 / 275 ms |
+| 500 | 209 / 448 ms | 250 / 410 ms | 115 / 181 ms |
+| 2,000 | 538 / 804 ms | 539 / 821 ms | 129 / 212 ms |
+| 10,000 | 2232 / 3182 ms | 1836 / 3079 ms | 192 / 486 ms |
+
+Loading the whole history first is how the overview worked before the times were read on their own. One query for each session, the first
+version of that change, was slower than loading everything. The overview now reads all its sessions' times in one query. The columns come
+from two runs on a busy host (the first and last from the second run; the whole-history p50 at 10,000 was 1,547 ms in the first), so treat
+them as approximate. At 10,000 attempts the p95 is above 250 ms.
+
+Raw values: `claude-review/EVIDENCE_DELIVERY_OVERVIEW_2026-12-17.json`.
