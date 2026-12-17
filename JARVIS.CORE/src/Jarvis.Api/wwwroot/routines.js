@@ -6,7 +6,7 @@ const WORDS = ['title', 'steps', 'days', 'time', 'timeZone', 'reminder', 'enable
 export function initRoutines({ api, node, button, notice }) {
   const card = node('div', '', 'card'); card.id = 'routines';
   document.querySelector('[data-panel=briefing]').append(card);
-  let generation = 0, editing = null, pending = null, loads = 0;
+  let generation = 0, editing = null, pending = null, draft = {}, loads = 0, applied = 0, draws = 0;
   const known = new Map(), deleted = new Set();                                                       // by id: the newest revision Core has sent
   const status = node('p', '', 'muted'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   const list = node('div', '', 'list');
@@ -26,13 +26,17 @@ export function initRoutines({ api, node, button, notice }) {
   const cancel = button('Stop editing', () => { blank(); status.textContent = ''; });
   form.append(heading, title.wrapper, steps.wrapper, dayBox, time.wrapper, zone.wrapper, reminder.wrapper, enabled.wrapper, save, cancel);
 
+  // While a save is on its way its draft is locked, so nothing typed can be lost. Opening another draft unlocks the form, and the save
+  // then leaves that draft alone.
+  function lock(on) { for (const input of form.querySelectorAll('input, textarea')) input.disabled = on; }
+  function open(routine) { editing = routine; pending = null; draft = {}; lock(false); }
   function blank() {
-    editing = pending = null; heading.textContent = 'New routine'; cancel.hidden = true; title.input.value = steps.input.value = ''; time.input.value = '18:00';
+    open(null); heading.textContent = 'New routine'; cancel.hidden = true; title.input.value = steps.input.value = ''; time.input.value = '18:00';
     zone.input.value = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/London'; reminder.input.checked = false; enabled.input.checked = true;
     for (const d of days) d.input.checked = false;
   }
   function edit(routine) {
-    editing = routine; pending = null; heading.textContent = `Edit ${routine.title}`; cancel.hidden = false; title.input.value = routine.title; steps.input.value = routine.steps.join('\n');
+    open(routine); heading.textContent = `Edit ${routine.title}`; cancel.hidden = false; title.input.value = routine.title; steps.input.value = routine.steps.join('\n');
     time.input.value = routine.time.slice(0, 5); zone.input.value = routine.timeZone; reminder.input.checked = routine.reminder; enabled.input.checked = routine.enabled;
     for (const d of days) d.input.checked = routine.days.includes(d.day);
     title.input.focus();
@@ -47,6 +51,7 @@ export function initRoutines({ api, node, button, notice }) {
   function learn(routine) { const had = known.get(routine.id); if (!deleted.has(routine.id) && (!had || routine.revision >= had.revision)) known.set(routine.id, routine); }
 
   function draw() {
+    draws++;
     list.replaceChildren();
     if (!known.size) { list.append(node('p', 'No routines yet.', 'muted')); return; }
     for (const r of [...known.values()].sort((a, b) => Number(b.dueToday) - Number(a.dueToday) || a.time.localeCompare(b.time) || a.title.localeCompare(b.title))) list.append(row(r));
@@ -66,14 +71,17 @@ export function initRoutines({ api, node, button, notice }) {
 
   async function read(token) {
     const mine = ++loads, had = [...known.keys()], routines = await api('/household/routines'); if (token !== generation) return false;
-    if (mine === loads) { const ids = new Set(routines.map(r => r.id)); for (const id of had) if (!ids.has(id)) known.delete(id); }   // not one added since
+    if (mine < applied) return true;                                                                  // a newer list is already shown
+    applied = mine; const ids = new Set(routines.map(r => r.id));
+    for (const id of had) if (!ids.has(id)) { deleted.add(id); known.delete(id); }                    // known before, gone now: deleted. One added since isn't in `had`
     routines.forEach(learn); return true;
   }
   async function load() {
     const token = generation;
     card.replaceChildren(node('h2', 'Household routines'), node('p', 'Checklists you write, with today’s ticks. JARVIS can remind you that a routine is due. It never turns anything on or off.', 'muted'), status, list, form);
+    const shown = draws;
     try { if (await read(token)) draw(); }
-    catch { if (token === generation) list.replaceChildren(node('p', 'Routines are unavailable. Open this tab again to retry.', 'muted')); }
+    catch { if (token === generation && (!applied || shown === draws)) list.replaceChildren(node('p', 'Routines are unavailable. Open this tab again to retry.', 'muted')); }
   }
 
   // A reminder or a tick elsewhere moves the revision without changing the owner's words. Then the same change is sent once more at the
@@ -118,7 +126,7 @@ export function initRoutines({ api, node, button, notice }) {
   form.addEventListener('submit', async event => {
     event.preventDefault(); const token = generation, routine = typed(), target = editing;
     if (!routine.steps.length || !routine.days.length) { status.textContent = 'Add at least one step and choose at least one day.'; return; }
-    save.disabled = true;
+    const mine = draft, focused = document.activeElement; save.disabled = true; lock(true);
     try {
       let saved;
       if (target) saved = await change(token, target.id, target, r => api(`/household/routines/${target.id}`, { expectedRevision: r.revision, routine }, 'PUT'), now => sameWords(now, target));
@@ -128,17 +136,19 @@ export function initRoutines({ api, node, button, notice }) {
         saved = await api('/household/routines', { requestId: pending.id, routine });
       }
       if (token !== generation) return;
-      learn(saved); if (editing === target) blank(); status.textContent = `${saved.title} saved.`; draw();
+      learn(saved); if (draft === mine) blank(); status.textContent = `${saved.title} saved.`; draw();
     } catch (error) {
       if (token !== generation) return;
       if (target && error.status === 409 && known.has(target.id)) {
-        if (editing === target) editing = known.get(target.id);                                       // what is typed stays; saving again is a decision
+        if (draft === mine) editing = known.get(target.id);                                           // what is typed stays; saving again is a decision
         status.textContent = 'The routine was changed somewhere else. Your text is still here. Check the routine above, then save again to replace it.';
-      } else if (target && error.status === 404) { if (editing === target) { editing = null; heading.textContent = 'New routine'; } status.textContent = 'That routine was deleted. Your text is still here; save it to make a new one.'; }
+      } else if (target && error.status === 404) { if (draft === mine) { editing = null; heading.textContent = 'New routine'; } status.textContent = 'That routine was deleted. Your text is still here; save it to make a new one.'; }
       else notice(error.message, true);
-    } finally { save.disabled = false; }
+    } finally {
+      if (token === generation) { save.disabled = false; if (draft === mine) lock(false); if (document.activeElement === document.body) focused?.focus(); }
+    }
   });
 
   blank();
-  return { load, clear() { generation++; known.clear(); deleted.clear(); blank(); status.textContent = ''; save.disabled = false; list.replaceChildren(); card.replaceChildren(); } };
+  return { load, clear() { generation++; applied = 0; known.clear(); deleted.clear(); blank(); status.textContent = ''; save.disabled = false; list.replaceChildren(); card.replaceChildren(); } };
 }

@@ -59,6 +59,7 @@ async function mount(page, routines) {
     const api = async (path, body, method) => {
       const verb = method || (body === undefined ? 'GET' : 'POST'); f.sent.push({ path, body: structuredClone(body), verb });
       if (verb === 'GET') { const snapshot = structuredClone(f.routines); if (f.hold) await f.hold; return snapshot; }
+      if (f.holdSave) await f.holdSave;
       const failure = f.fail.shift(); if (failure) { failure.before?.(f); if (!failure.after) refuse(failure.status, failure.message); }
       if (path === '/household/routines') {
         let made = f.routines.find(r => r.requestId === body.requestId);
@@ -141,6 +142,86 @@ test('a slow load cannot undo a newer tick, hide a new routine or bring back a d
   await page.evaluate(async () => { window.fixture.release(); await window.fixture.slow; });
   await expect(card.getByLabel('Laundry')).toBeChecked(); await expect(card.locator(`[data-routine="${other.id}"]`)).toHaveCount(0);
   await expect(card.locator('[data-routine]')).toHaveCount(2); await expect(card).toContainText('Added');
+});
+
+test('an older list cannot bring back a routine deleted in another browser', async ({ page }) => {
+  const other = routine({ id: '33333333-3333-4333-8333-333333333333', title: 'Bins', steps: ['Put out'] });
+  const card = await mount(page, [routine(), other]); const bins = card.locator(`[data-routine="${other.id}"]`);
+  // Holds a list that still has both routines, deletes one remotely, and shows a newer list.
+  await page.evaluate(async id => {
+    const f = window.fixture; f.hold = new Promise(r => { f.release = r; }); f.slow = f.card.load(); f.hold = null;
+    f.routines = f.routines.filter(r => r.id !== id); await f.card.load();
+  }, other.id);
+  await expect(bins).toHaveCount(0); await page.evaluate(async () => { window.fixture.release(); await window.fixture.slow; });
+  await expect(bins).toHaveCount(0); await expect(card.locator('[data-routine]')).toHaveCount(1);
+  // The same when this page had never seen the routine: the older list is dropped whole.
+  await page.evaluate(async unseen => {
+    const f = window.fixture; f.routines.push(unseen); f.hold = new Promise(r => { f.release = r; }); f.slow = f.card.load(); f.hold = null;
+    f.routines.pop(); await f.card.load(); f.release(); await f.slow;
+  }, { ...other, id: '44444444-4444-4444-8444-444444444444', title: 'Never seen' });
+  await expect(card).not.toContainText('Never seen'); await expect(card.locator('[data-routine]')).toHaveCount(1);
+  // Core can also read the second request first. Its list still has the routine, but the first one has already shown that it's gone.
+  await page.evaluate(async () => {
+    const f = window.fixture, hold = () => { let go; f.hold = new Promise(r => { go = r; }); return go; }, before = f.routines;
+    const first = hold(); f.routines = []; const a = f.card.load(); const second = hold(); f.routines = before; const b = f.card.load();
+    first(); await a; second(); await b;
+  });
+  await expect(card).toContainText('No routines yet.');
+});
+
+test('an older load that fails does not hide a newer list or a newer tick', async ({ page }) => {
+  const card = await mount(page, [routine()]);
+  const failing = () => page.evaluate(() => { const f = window.fixture; f.hold = new Promise((_, no) => { f.drop = no; }); f.slow = f.card.load(); f.hold = null; });
+  const drop = () => page.evaluate(async () => { window.fixture.drop(new Error('PRIVATE_CORE_DETAIL')); await window.fixture.slow; });
+  await failing(); await page.evaluate(() => window.fixture.card.load()); await drop();
+  await expect(card.getByLabel('Laundry')).toBeVisible(); await expect(card).not.toContainText('unavailable');
+  await failing(); await card.getByLabel('Laundry').check(); await expect(card).toContainText('1 of 2 done today'); await drop();
+  await expect(card.getByLabel('Laundry')).toBeChecked(); await expect(card).not.toContainText('unavailable');
+  await failing(); await drop(); await expect(card).toContainText('Routines are unavailable.');          // nothing newer: say so
+});
+
+// Submits the form and holds Core's reply until release().
+const saveHeld = async (page, card) => {
+  await page.evaluate(() => { const f = window.fixture; f.holdSave = new Promise(r => { f.releaseSave = r; }); });
+  await card.getByRole('button', { name: 'Save routine', exact: true }).click(); await expect(card.getByRole('button', { name: 'Save routine', exact: true })).toBeDisabled();
+};
+const release = page => page.evaluate(() => { const f = window.fixture; f.holdSave = null; f.releaseSave(); });
+const fill = async (card, name) => { await card.getByLabel('Routine name').fill(name); await card.getByLabel('Steps, one on each line').fill('A step'); await card.getByLabel('Monday', { exact: true }).check(); };
+const locked = async (card, on) => { for (const input of await card.locator('form input, form textarea').all()) await (on ? expect(input).toBeDisabled() : expect(input).toBeEnabled()); };
+
+test('nothing can be typed into a routine while it is being saved', async ({ page }) => {
+  const card = await mount(page, [routine()]); const name = card.getByLabel('Routine name');
+  await fill(card, 'New one'); await saveHeld(page, card); await locked(card, true); await expect(name).toHaveValue('New one');
+  await release(page); await expect(card).toContainText('New one saved.'); await locked(card, false); await expect(name).toHaveValue('');
+
+  const row = card.locator('[data-routine="22222222-2222-4222-8222-222222222222"]');
+  await row.getByRole('button', { name: 'Edit' }).click(); await name.fill('Edited'); await saveHeld(page, card); await locked(card, true);
+  await release(page); await expect(card).toContainText('Edited saved.'); await locked(card, false); await expect(name).toHaveValue('');
+
+  // A refused save unlocks the same text.
+  await page.evaluate(() => window.fixture.fail.push({ status: 400, message: 'Not valid.' })); await fill(card, 'Kept'); await saveHeld(page, card); await release(page);
+  await expect.poll(() => page.evaluate(() => window.fixture.notices)).toEqual(['Not valid.']); await locked(card, false); await expect(name).toHaveValue('Kept');
+});
+
+test('a save that finishes late leaves another draft alone', async ({ page }) => {
+  const other = routine({ id: '33333333-3333-4333-8333-333333333333', title: 'Bins', steps: ['Put out'] });
+  const card = await mount(page, [routine(), other]); const name = card.getByLabel('Routine name'); const puts = async () => (await sent(page, 'PUT')).length;
+  const edit = id => card.locator(`[data-routine="${id}"]`).getByRole('button', { name: 'Edit' }).click();
+  // Another routine is opened while a new one is being saved.
+  await fill(card, 'First'); await saveHeld(page, card); await edit(other.id); await locked(card, false); await name.fill('Bins, typed later');
+  await release(page); await expect(card).toContainText('First saved.'); await expect(name).toHaveValue('Bins, typed later'); await expect(card.getByRole('heading', { name: 'Edit Bins' })).toBeVisible();
+  expect(await puts()).toBe(0);
+  // Editing is stopped while the edit is being saved, and a new routine is started.
+  await saveHeld(page, card); await card.getByRole('button', { name: 'Stop editing' }).click(); await locked(card, false); await name.fill('Started later');
+  await release(page); await expect(card).toContainText('Bins, typed later saved.'); await expect(name).toHaveValue('Started later'); await expect(card.getByRole('heading', { name: 'New routine' })).toBeVisible();
+  expect(await puts()).toBe(1); expect((await sent(page, 'POST')).length).toBe(1);
+  // The card is cleared, as by disconnecting or erasing, and used again: the old reply changes nothing, not even the new save's lock.
+  await fill(card, 'PRIVATE_OLD'); await saveHeld(page, card);
+  await page.evaluate(async () => { const f = window.fixture; f.releaseOld = f.releaseSave; f.holdSave = null; f.card.clear(); f.routines = []; await f.card.load(); });
+  await locked(card, false); await expect(name).toHaveValue(''); await fill(card, 'After'); await saveHeld(page, card);
+  await page.evaluate(() => window.fixture.releaseOld()); await page.evaluate(() => new Promise(r => setTimeout(r)));
+  await locked(card, true); await expect(card.getByRole('button', { name: 'Save routine', exact: true })).toBeDisabled(); await expect(card).not.toContainText('PRIVATE_OLD');
+  await release(page); await expect(card).toContainText('After saved.'); await locked(card, false);
 });
 
 test('clear removes everything, even from a load still running', async ({ page }) => {
