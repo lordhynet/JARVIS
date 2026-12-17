@@ -28,7 +28,7 @@ public sealed class VoiceModePolicyTests
     [Fact]
     public void Rate_cards_keep_the_legacy_everyday_route_and_require_a_reviewed_full_model_for_serious()
     {
-        var clock = new BudgetClock();
+        var clock = new BudgetClock { Now = DateTimeOffset.UtcNow };
         var configuration = new ConfigurationBuilder().AddInMemoryCollection().Build();
         configuration[ConfigKeys.OpenAiApiKey] = "fixture-key-not-live";
         void Set(string key, string value) => configuration[key] = value;
