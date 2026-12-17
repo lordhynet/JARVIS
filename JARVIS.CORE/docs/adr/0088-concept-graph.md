@@ -32,10 +32,19 @@ builds on ADR 0087, which is also still proposed.
    | Edge | Source |
    |---|---|
    | skill **needs** skill | The existing prerequisites |
-   | explanation **teaches** skill | Derived: both reference the same question id **and** version |
+   | explanation **helps with** skill | Derived: both reference the same question id **and** version |
    | Lab exercise **practises** skill | A new authored list in code, pinned to the exercise version |
 
-   The Lab list starts with the five current exercises. An exercise with no fitting skill is listed with none, rather than forced into one.
+   "Helps with" is deliberate: the idempotency lesson reaches Payments through one question, and doesn't teach Payments. All nine current
+   explanations reach at least one skill this way.
+
+   The proposed Lab list, all at version 1. An exercise with no fitting skill is listed with none, rather than forced into one:
+
+   | Lab exercise | Skill |
+   |---|---|
+   | `capacity-orders`, `capacity-events` | `tech.system-design-basics` |
+   | `insertion-sort-three`, `binary-search-nine` | `tech.algorithms` |
+   | `order-lines-model` | None: no current skill covers table design and normalisation |
 
 4. **Mistakes are attached, not copied.** A skill shows its existing questions to revisit, and the open Lab criteria of the exercises that
    practise it. Both come from their own read models, so a deletion, correction or new version changes the graph at once.
@@ -52,7 +61,7 @@ builds on ADR 0087, which is also still proposed.
 ## Checks the slices must carry
 
 - Every edge resolves to an existing key and version, and the prerequisite edges have no cycle.
-- Every worked explanation with a practice link reaches at least one skill, or is named in the test as having none.
+- Every current worked explanation reaches at least one skill, or is named in the test as having none.
 - Every current Lab exercise version is in the authored list, including any listed with no skill, so a new version fails the test until
   someone decides.
 - A missed question and a missed Lab criterion each appear on the right skill, and leave when answered well or deleted.
@@ -64,7 +73,7 @@ builds on ADR 0087, which is also still proposed.
 ## Slices
 
 1. Core: the authored Lab list, the read model and the route, with tests.
-2. Browser: on each skill in the existing skill map, the explanations that teach it, the Lab exercises that practise it, and "Start here".
+2. Browser: on each skill in the existing skill map, the explanations that help with it, the Lab exercises that practise it, and "Start here".
 
 ## Not included
 
