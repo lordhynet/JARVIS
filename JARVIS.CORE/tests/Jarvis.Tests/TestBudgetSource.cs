@@ -12,10 +12,12 @@ public sealed class TestBudgetSource(TimeProvider clock) : IBudgetPolicySource
     public GbpBudgetPolicy Read() => new(true, "fixture-account", "Development", "fixture-v1",
         new("synthetic-test-only", 1m, clock.GetUtcNow().AddMinutes(-1), clock.GetUtcNow().AddHours(1)), 1m, 1m);
     public static readonly BudgetActor Owner = new("fixture-owner", ["budget.manage"]);
+    // Core refuses a price list more than 90 days old, so a fixed date here would stop the whole suite on a later day.
+    public static string RateCardDate => DateTime.UtcNow.AddDays(-1).ToString("yyyy-MM-dd");
     public static void Configure(IWebHostBuilder builder)
     {
         TestOwnerManagement.Configure(builder);
-        foreach (var profile in new[] { "Chat", "Agent", "Research", "Coach", "Training", "Voice", "Transcription" }) builder.UseSetting($"AI:{profile}:RateCardDate", "2026-11-13");
+        foreach (var profile in new[] { "Chat", "Agent", "Research", "Coach", "Training", "Voice", "Transcription" }) builder.UseSetting($"AI:{profile}:RateCardDate", RateCardDate);
         foreach (var profile in new[] { "Chat", "Agent", "Research", "Coach", "Training" }) builder.UseSetting($"AI:{profile}:RateCardModel", "gpt-4.1-mini");
         foreach (var profile in new[] { "Chat", "Coach" })
         {

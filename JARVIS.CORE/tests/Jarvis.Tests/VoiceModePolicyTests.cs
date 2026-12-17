@@ -28,7 +28,7 @@ public sealed class VoiceModePolicyTests
     [Fact]
     public void Rate_cards_keep_the_legacy_everyday_route_and_require_a_reviewed_full_model_for_serious()
     {
-        var clock = new BudgetClock();
+        var clock = new BudgetClock { Now = DateTimeOffset.UtcNow };
         var configuration = new ConfigurationBuilder().AddInMemoryCollection().Build();
         configuration[ConfigKeys.OpenAiApiKey] = "fixture-key-not-live";
         void Set(string key, string value) => configuration[key] = value;
@@ -119,7 +119,7 @@ public sealed class VoiceModePolicyTests
     {
         set(prefix + ConfigKeys.Model, model);
         set(prefix + ConfigKeys.RateCardModel, model);
-        set(prefix + ConfigKeys.RateCardDate, "2026-11-13");
+        set(prefix + ConfigKeys.RateCardDate, TestBudgetSource.RateCardDate);
         foreach (var key in new[] { "AudioInput", "TextInput", "CachedAudioInput", "CachedTextInput", "AudioOutput", "TextOutput" })
             set(prefix + key + "UsdPerMillion", "1");
         set(prefix + "TranscriptionUsdPerMinute", ".01");
