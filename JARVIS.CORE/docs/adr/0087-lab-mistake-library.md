@@ -49,6 +49,7 @@ review.
 - A miss opens a criterion; an unassisted pass closes only the criteria it meets; an assisted pass closes nothing; a later miss reopens.
 - The counts, last-missed time and attempt id are from graded attempts only, and a skip changes nothing.
 - A deleted attempt no longer counts, whether it opened or closed a mistake.
+- An attempt from a private interview's session, recorded or remembered, neither opens nor closes a mistake, and adds no count, time or id.
 - Another exercise version, rubric version or calculator version is ignored.
 - An open exam step hides that exercise only, and it returns when the exam is cancelled or answered.
 - No solution, prediction or task text is in the response. Ordinary interview attempts never appear.

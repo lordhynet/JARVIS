@@ -142,6 +142,36 @@ public sealed class ForgeConceptTests
         Assert.Empty(Skill(Sql).Revisit); Assert.Empty(Skill(Transactions).StartHere); Assert.Single(Skill(Transactions).Revisit);
     }
 
+    // E389-1: a lab attempt in a private interview's session is left out before the mistakes are worked out, for both kinds of interview.
+    [Theory, InlineData(true), InlineData(false)]
+    public async Task Private_lab_attempts_change_neither_the_mistakes_nor_where_to_start(bool recording)
+    {
+        LabPrediction wrong = new(Result: [1, 2, 3], Comparisons: 3, Swaps: 1);
+        void MakePrivate(TrainingAttempt attempt)
+        {
+            var practice = new VoiceCoaching(Guid.NewGuid(), attempt.SessionId, "interview-debrief", null, null, null, Guid.Empty, Now,
+                SourceRecordingId: recording ? Guid.NewGuid() : null, InterviewRecordId: recording ? null : Guid.NewGuid());
+            state.VoiceCoachings[practice.Id] = practice;
+        }
+        Answer(15, 1); var miss = Lab(Sort, wrong); Assert.Equal([Structures], Skill(Algorithms).StartHere);
+        MakePrivate(miss); Assert.Empty(Skill(Algorithms).LabMistakes); Assert.Empty(Skill(Algorithms).StartHere);
+        // An ordinary miss with a private miss and a private pass after it: only the ordinary one counts, and it stays open.
+        var ordinary = Lab(Sort, wrong); var later = Lab(Sort, wrong); var pass = Lab(Sort, LabExercises.Solution(Sort)); Assert.Empty(Skill(Algorithms).LabMistakes);
+        MakePrivate(later); MakePrivate(pass);
+        Assert.Equal(new LabOpenMistake("Swaps", 1, ordinary.SubmittedAt, ordinary.Id), Assert.Single(Assert.Single(Skill(Algorithms).LabMistakes).Open));
+        Assert.Equal([Structures], Skill(Algorithms).StartHere);
+
+        using var host = new ForgeApiFactory(); using var owner = host.Owner();
+        await host.Services.GetRequiredService<IRuntimeStore>().UpdateAsync(s =>
+        {
+            foreach (var a in state.TrainingAttempts.Values) s.TrainingAttempts[a.Id] = a;
+            foreach (var p in state.VoiceCoachings.Values) s.VoiceCoachings[p.Id] = p;
+            return true;
+        });
+        var body = await owner.GetStringAsync(Route); Assert.Contains(ordinary.Id.ToString(), body);
+        foreach (var hidden in new[] { miss, later, pass }) Assert.DoesNotContain(hidden.Id.ToString(), body);
+    }
+
     [Fact]
     public async Task The_route_needs_the_owner_refuses_a_lab_phone_hides_an_open_exam_and_returns_no_answer_text()
     {
