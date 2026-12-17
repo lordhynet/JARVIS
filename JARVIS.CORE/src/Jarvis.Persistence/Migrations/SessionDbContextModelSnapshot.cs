@@ -923,6 +923,9 @@ namespace Jarvis.Persistence.Migrations
                         .HasMaxLength(4802)
                         .HasColumnType("character varying(4802)");
 
+                    b.Property<DateOnly?>("InterviewOn")
+                        .HasColumnType("date");
+
                     b.Property<string>("InterviewRecordIdsJson")
                         .HasMaxLength(802)
                         .HasColumnType("character varying(802)");

@@ -16,6 +16,9 @@ public static class CareerEndpoints
             service.UpdateAsync(id, request, ct));
         group.MapPost("/applications/{id:guid}/status", (Guid id, MoveJobApplicationRequest request, JobApplicationService service, CancellationToken ct) =>
             service.MoveAsync(id, request, ct));
+        // ADR 0090: its own route, because an edit replaces every field it carries and would clear the date from an older page.
+        group.MapPost("/applications/{id:guid}/interview-date", (Guid id, SetInterviewDateRequest request, JobApplicationService service, CancellationToken ct) =>
+            service.SetInterviewDateAsync(id, request, ct));
         group.MapDelete("/applications/{id:guid}", async (Guid id, int expectedRevision, JobApplicationService service, CancellationToken ct) =>
         {
             await service.DeleteAsync(id, expectedRevision, ct);

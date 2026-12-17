@@ -12,13 +12,16 @@ public sealed record JobApplication(string OwnerScope, Guid Id, Guid RequestId, 
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Notes,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<Guid>? InterviewRecordIds,
     DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, int Revision,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? DeletedAt = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? DeletedAt = null,
+    // ADR 0090: the next interview. Changed only by its own route, so an ordinary edit keeps it.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateOnly? InterviewOn = null);
 
 /// <summary>One recorded status: the status the application moved to and when.</summary>
 public sealed record JobApplicationStatusChange(string Status, DateTimeOffset At);
 
 public static class JobApplicationLimits
 {
+    public const int InterviewDaysAhead = 365;
     public const int Applications = 1_000, Company = 120, Role = 120, Link = 500, Contact = 120, Notes = 2_000, Interviews = 20, History = 40;
     public const string Interested = "interested", Applied = "applied", Screening = "screening", Interviewing = "interviewing", Offer = "offer",
         Rejected = "rejected", Withdrawn = "withdrawn";
@@ -34,5 +37,7 @@ public sealed record CreateJobApplicationRequest(Guid RequestId, Guid GoalId, st
 public sealed record UpdateJobApplicationRequest(int ExpectedRevision, string Company, string Role, string? Link = null, DateOnly? AppliedOn = null,
     DateOnly? NextFollowUp = null, string? Contact = null, string? Notes = null, IReadOnlyList<Guid>? InterviewRecordIds = null);
 public sealed record MoveJobApplicationRequest(int ExpectedRevision, string Status);
+/// <summary>ADR 0090: sets the next interview date, or clears it when the date is null.</summary>
+public sealed record SetInterviewDateRequest(int ExpectedRevision, DateOnly? InterviewOn);
 /// <summary>A due follow-up: the application, and how many days the follow-up date has passed (0 is today).</summary>
 public sealed record JobApplicationFollowUp(JobApplication Application, int DaysOverdue);
