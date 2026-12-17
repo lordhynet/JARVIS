@@ -109,6 +109,16 @@ public sealed partial class PostgresSessionTests
         return (await response.Content.ReadFromJsonAsync<ConversationSession>(Json))!;
     }
 
+    [PostgresFact]
+    public async Task Manual_agents_hosts_do_not_run_the_agent_worker()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        static int Agents(IServiceProvider services) => services.GetServices<Microsoft.Extensions.Hosting.IHostedService>()
+            .OfType<Jarvis.Api.Hosting.GatedHostedService>().Count(g => g.Inner is Jarvis.Api.AgentWorker);
+        using (var usual = new PostgresApiFactory(database.ConnectionString)) Assert.Equal(1, Agents(usual.Services));
+        using (var manual = new PostgresApiFactory(database.ConnectionString, manualAgents: true)) Assert.Equal(0, Agents(manual.Services));
+    }
+
     private sealed class PostgresApiFactory(string connection, TimeProvider? clock = null, bool manualAgents = false) : WebApplicationFactory<Program>
     {
         protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -119,9 +129,18 @@ public sealed partial class PostgresSessionTests
             builder.UseSetting("Jarvis:StorageProvider", "Postgres");
             builder.UseSetting("ConnectionStrings:Jarvis", connection);
             if (clock is not null) builder.ConfigureTestServices(services => services.AddSingleton<TimeProvider>(clock));
-            if (manualAgents) builder.ConfigureTestServices(services => {
-                foreach (var worker in services.Where(d => d.ServiceType == typeof(Microsoft.Extensions.Hosting.IHostedService) &&
-                    d.ImplementationType == typeof(Jarvis.Api.AgentWorker)).ToArray()) services.Remove(worker);
+            // Core wraps its workers in the hosting gate, which hides their type from the registration. So each one is built as usual, and
+            // the agent worker is then swapped for one that does nothing.
+            if (manualAgents) builder.ConfigureTestServices(services =>
+            {
+                for (var i = 0; i < services.Count; i++)
+                    if (services[i] is { ImplementationFactory: { } create } d && d.ServiceType == typeof(Microsoft.Extensions.Hosting.IHostedService))
+                        services[i] = ServiceDescriptor.Singleton<Microsoft.Extensions.Hosting.IHostedService>(provider =>
+                        {
+                            var worker = (Microsoft.Extensions.Hosting.IHostedService)create(provider);
+                            if (worker is not Jarvis.Api.Hosting.GatedHostedService { Inner: Jarvis.Api.AgentWorker } gated) return worker;
+                            gated.Dispose(); return new NoWorker();
+                        });
             });
         }
 
@@ -132,6 +151,12 @@ public sealed partial class PostgresSessionTests
             TestOwnerManagement.Authorize(client);
             return client;
         }
+    }
+
+    private sealed class NoWorker : Microsoft.Extensions.Hosting.IHostedService
+    {
+        public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     private sealed class TestDatabase(string adminConnection, string name, string connection) : IAsyncDisposable
