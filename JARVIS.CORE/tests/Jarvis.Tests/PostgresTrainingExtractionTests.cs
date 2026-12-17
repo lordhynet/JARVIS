@@ -135,6 +135,28 @@ public sealed partial class PostgresSessionTests
     }
 
     [PostgresFact]
+    public async Task Training_answer_times_match_the_full_history_without_loading_it()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        using var root = new PostgresApiFactory(database.ConnectionString, manualAgents: true);
+        using var host = root.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.RemoveAll<IHostedService>()));
+        var store = host.Services.GetRequiredService<IRuntimeStore>(); var session = Guid.NewGuid();
+        var at = new DateTimeOffset(2026, 12, 17, 12, 0, 0, TimeSpan.Zero).AddTicks(1234567);
+        static TrainingAttempt Attempt(Guid inSession, DateTimeOffset when, bool skipped = false) =>
+            TrainingRowFixture(Guid.NewGuid()) with { SessionId = inSession, SubmittedAt = when, Skipped = skipped };
+        var rows = new[] { Attempt(session, at), Attempt(session, at.AddMinutes(1).ToOffset(TimeSpan.FromHours(5.5))), Attempt(session, at.AddMinutes(2), skipped: true),
+            Attempt(Guid.NewGuid(), at.AddMinutes(3)), Attempt(session, at.AddMinutes(4)) with { DeletedAt = at.AddMinutes(5) } };
+        await store.UpdateAsync(s => { foreach (var a in rows) s.TrainingAttempts.Add(a.Id, a); return true; });
+        var expected = new[] { at, at.AddMinutes(1), at.AddMinutes(4) };   // exact ticks; skips and other sessions left out
+        Assert.Equal(expected, await store.ReadAsync(s => { var times = s.TrainingAnswerTimes(session).Order().ToArray(); Assert.False(s.AreTrainingPropertiesLoaded); return times; }));
+        Assert.Equal(expected, await store.ReadAsync(s => { _ = s.TrainingAttempts.Count; Assert.True(s.AreTrainingPropertiesLoaded); return s.TrainingAnswerTimes(session).Order().ToArray(); }));
+        // Inside a write, an answer added in the same callback counts; reading only the times loads and changes nothing.
+        Assert.Equal(4, await store.UpdateAsync(s => { var a = Attempt(session, at.AddMinutes(6)); s.TrainingAttempts.Add(a.Id, a); return s.TrainingAnswerTimes(session).Count(); }));
+        await store.UpdateAsync(s => { Assert.Equal(4, s.TrainingAnswerTimes(session).Count()); Assert.False(s.AreTrainingPropertiesLoaded); return true; });
+        Assert.Equal(rows.Length + 1, await store.ReadAsync(s => s.TrainingAttempts.Count));
+    }
+
+    [PostgresFact]
     public async Task Training_export_retention_and_bulk_erasure_use_only_the_canonical_rows()
     {
         await using var database = await TestDatabase.CreateAsync(); var fixture = new TrainingMigrationFixture();
