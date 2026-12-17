@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using Jarvis.Orchestrator.Runtime;
 using Microsoft.EntityFrameworkCore;
 
@@ -13,7 +14,20 @@ internal sealed class PostgresRuntimeTrainingState
     public PostgresRuntimeTrainingState(SessionDbContext db, RuntimeState state)
     {
         this.db = db;
-        state.DeferTrainingProperties(() => before = Load(state));
+        state.DeferTrainingProperties(() => before = Load(state), AnswerTimes);
+    }
+    private sealed record AnswerTime(Guid SessionId, string SubmittedAt);
+    // These sessions' times only, in one query, as text so no precision is lost. Same transaction and canonical rows as the full load.
+    private ILookup<Guid, DateTimeOffset> AnswerTimes(IReadOnlyCollection<Guid> sessionIds)
+    {
+        var phase = Stopwatch.GetTimestamp();
+        var ids = sessionIds.ToArray();
+        var times = db.Database.SqlQuery<AnswerTime>($"""
+            SELECT ("Json"->>'SessionId')::uuid AS "SessionId", "Json"->>'SubmittedAt' AS "SubmittedAt" FROM "RuntimeTrainingRows"
+            WHERE "Kind"='TrainingAttempts' AND ("Json"->>'SessionId')::uuid = ANY({ids}) AND ("Json"->>'Skipped') IS DISTINCT FROM 'true'
+            """).ToArray().ToLookup(x => x.SessionId, x => DateTimeOffset.Parse(x.SubmittedAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind));
+        CoreTelemetry.RecordStoragePhase(phase, "runtime.training.answer_times");
+        return times;
     }
     private RuntimeTrainingSnapshot Load(RuntimeState state)
     {

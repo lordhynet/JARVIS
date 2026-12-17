@@ -12,7 +12,34 @@ public sealed class RuntimeState
 {
     private Action? trainingLoader;
     [System.Text.Json.Serialization.JsonIgnore] public bool AreTrainingPropertiesLoaded => trainingLoader is null;
-    public void DeferTrainingProperties(Action loader) => trainingLoader = loader;
+    private Func<IReadOnlyCollection<Guid>, ILookup<Guid, DateTimeOffset>>? answerTimesLoader;
+    private readonly Dictionary<Guid, IReadOnlyList<DateTimeOffset>> answerTimes = [];
+    public void DeferTrainingProperties(Action loader, Func<IReadOnlyCollection<Guid>, ILookup<Guid, DateTimeOffset>>? answerTimes = null)
+    {
+        (trainingLoader, answerTimesLoader) = (loader, answerTimes); this.answerTimes.Clear();
+    }
+    /// <summary>
+    /// When each training answer in a session was submitted, skips left out. While the training history is still deferred this reads only
+    /// that session's times, once for each callback, and does not load the history.
+    /// </summary>
+    public IReadOnlyList<DateTimeOffset> TrainingAnswerTimes(Guid sessionId)
+    {
+        if (trainingLoader is null || answerTimesLoader is null)
+            return TrainingAttempts.Values.Where(a => a.SessionId == sessionId && !a.Skipped).Select(a => a.SubmittedAt).ToArray();
+        ReadTrainingAnswerTimes([sessionId]);
+        return answerTimes[sessionId];
+    }
+    /// <summary>
+    /// Reads several sessions' times together, for a caller about to ask for each: one pass over the history, not one for each session.
+    /// It does nothing when the history is already loaded, or when there is no narrow read.
+    /// </summary>
+    public void ReadTrainingAnswerTimes(IEnumerable<Guid> sessionIds)
+    {
+        if (trainingLoader is null || answerTimesLoader is not { } read) return;
+        var missing = sessionIds.Where(id => !answerTimes.ContainsKey(id)).Distinct().ToArray(); if (missing.Length == 0) return;
+        var times = read(missing);
+        foreach (var id in missing) answerTimes[id] = times[id].ToArray();
+    }
     public void LoadTrainingProperties() {
         if (trainingLoader is not { } load) return;
         trainingLoader = null;
@@ -20,6 +47,7 @@ public sealed class RuntimeState
     }
     public void CloseTrainingProperties() {
         if (trainingLoader is not null) trainingLoader = () => throw new InvalidOperationException("Materialize training projections inside the store callback.");
+        answerTimesLoader = null;
     }
     private Action? learningLoader;
     [System.Text.Json.Serialization.JsonIgnore] public bool AreLearningPropertiesLoaded => learningLoader is null;

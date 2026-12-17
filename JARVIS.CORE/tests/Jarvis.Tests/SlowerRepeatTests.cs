@@ -122,6 +122,34 @@ public sealed class SlowerRepeatTests
     }
 
     [Fact]
+    public void Technical_answer_times_are_read_without_loading_the_training_history()
+    {
+        Spoken("point-first", 100, 40); var first = Spoken(SlowerRepeat.Exercise, 100, 50).Record; var reads = 0; var technicalAt = now.AddSeconds(5);
+        state.DeferTrainingProperties(() => throw new InvalidOperationException("The training history must not be loaded."), asked => {
+            reads++; Assert.Equal([session], asked); return new[] { technicalAt }.ToLookup(_ => session);
+        });
+        Assert.Equal(20, SlowerRepeat.Compare(state, first)!.SlowerByPercent);   // the technical answer came after this one
+        NotCompared("a technical one", Repeat());
+        Assert.Equal(1, reads); Assert.False(state.AreTrainingPropertiesLoaded);
+        // A state that has left its store callback can't read anything more.
+        state.CloseTrainingProperties(); Assert.Throws<InvalidOperationException>(() => SlowerRepeat.Compare(state, first));
+    }
+
+    [Fact]
+    public void The_overview_asks_once_for_the_sessions_with_a_repeat()
+    {
+        var other = Guid.NewGuid(); Spoken("point-first", 100, 40); Spoken(SlowerRepeat.Exercise, 100, 50);
+        Spoken("point-first", 100, 40, other); Spoken(SlowerRepeat.Exercise, 100, 50, other); Spoken("point-first", 100, 40, Guid.NewGuid());
+        var asked = new List<Guid[]>();
+        state.DeferTrainingProperties(() => throw new InvalidOperationException("The training history must not be loaded."),
+            ids => { asked.Add(ids.Order().ToArray()); return Array.Empty<Guid>().ToLookup(id => id, _ => Start); });
+        var overview = SpeechDelivery.Sessions(state); Assert.Equal(3, overview.Count);
+        Assert.Equal(2, overview.Count(x => x.Trend.Any(t => t.Repeat?.SlowerByPercent == 20)));
+        Assert.Equal(new[] { session, other }.Order(), Assert.Single(asked));
+        SpeechDelivery.Sessions(state, session); Assert.Single(asked);                                       // already read, though there was nothing to find
+    }
+
+    [Fact]
     public void The_word_second_and_length_limits_are_inclusive()
     {
         Spoken("point-first", 20, 5);
