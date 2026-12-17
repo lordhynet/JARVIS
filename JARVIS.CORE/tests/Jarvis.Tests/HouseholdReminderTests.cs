@@ -24,6 +24,36 @@ public sealed partial class PostgresSessionTests
         using var second = new PostgresApiFactory(database.ConnectionString, clock); using var b = HouseholdReminderTests.Quiesced(second);
         await HouseholdReminderTests.Exercise(a.Services, b.Services, clock);
     }
+
+    // A real reminder, then its notice cleared, then a new host: the date stored with the routine is what stops a second one.
+    [PostgresFact]
+    public async Task A_cleared_household_reminder_is_not_added_again_after_a_restart()
+    {
+        await using var database = await TestDatabase.CreateAsync(); var clock = new HouseholdReminderTests.Clock(); Guid id; Guid notice;
+        async Task<T> Host<T>(Func<IServiceProvider, Task<T>> act)
+        {
+            using var root = new PostgresApiFactory(database.ConnectionString, clock); using var host = HouseholdReminderTests.Quiesced(root); return await act(host.Services);
+        }
+        static Task<int> Remind(IServiceProvider s) => s.GetRequiredService<HouseholdRoutineService>().RemindAsync(default);
+        static Task<Guid[]> Notices(IServiceProvider s) => s.GetRequiredService<IRuntimeStore>().ReadAsync(r => r.AgentOutbox.Values.Where(n => n.Title == HouseholdReminders.Title).Select(n => n.Id).ToArray());
+        (id, notice) = await Host(async s =>
+        {
+            var made = await s.GetRequiredService<HouseholdRoutineService>().CreateAsync(new(Guid.NewGuid(), HouseholdRoutineTests.Input() with { Reminder = true }), default);
+            clock.Now = clock.Now.AddMinutes(1); Assert.Equal(1, await Remind(s)); return (made.Id, Assert.Single(await Notices(s)));
+        });
+        Assert.Equal(HouseholdReminders.NoticeId(id, new(2026, 12, 17)), notice);
+        await Host(async s =>
+        {
+            Assert.Equal(0, await Remind(s)); Assert.Equal([notice], await Notices(s));                        // kept across the restart, and not repeated
+            Assert.True(await s.GetRequiredService<IRuntimeStore>().UpdateAsync(r => r.AgentOutbox.Remove(notice))); return 0;
+        });
+        await Host(async s =>
+        {
+            clock.Now = clock.Now.AddMinutes(1); Assert.Equal(0, await Remind(s)); Assert.Empty(await Notices(s));
+            clock.Now = clock.Now.AddDays(3); Assert.Equal(1, await Remind(s));                                // Sunday, its next day
+            Assert.Equal(HouseholdReminders.NoticeId(id, new(2026, 12, 20)), Assert.Single(await Notices(s))); return 0;
+        });
+    }
 }
 
 /// <summary>ADR 0086 slice 2: one generic reminder for each routine and date, held like any notice and ended with its reason.</summary>
