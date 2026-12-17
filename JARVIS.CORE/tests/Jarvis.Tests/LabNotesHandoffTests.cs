@@ -26,7 +26,7 @@ public sealed class LabNotesHandoffTests
         await devices.VerifyAsync(deviceId);
         var issued = await Read<IssuedDeviceCredential>(await owner.PostAsJsonAsync($"/api/devices/{deviceId}/credential", new { }));
         await Read<DeviceCapabilityGrantView>(await owner.PostAsJsonAsync($"/api/devices/{deviceId}/grants",
-            new GrantDeviceCapabilityRequest(LabAccess.CapabilityId, LabAccess.CapabilityVersion, "{}", DateTimeOffset.UtcNow.AddDays(30), Guid.NewGuid(), "Lab notes")));
+            new GrantDeviceCapabilityRequest(LabAccess.CapabilityId, LabAccess.CapabilityVersion, "{}", host.Services.GetRequiredService<TimeProvider>().GetUtcNow().AddDays(30), Guid.NewGuid(), "Lab notes")));
         var phone = host.CreateClient();
         phone.DefaultRequestHeaders.Add("X-Jarvis-Key", issued.Secret);
         phone.DefaultRequestHeaders.Add(LabProtocol.DeviceLockHeader, LabProtocol.Unlocked);
