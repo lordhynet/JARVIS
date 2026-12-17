@@ -108,3 +108,27 @@ test('exam actions respect disconnects, reveal once and retry by replay', async 
   expect(attempts.length).toBe(2); expect(attempts[1].requestId).toBe(attempts[0].requestId);
   await expect(row).not.toContainText('This exercise is an open exam.');
 });
+
+// ADR 0087: the criteria still to put right, as Core lists them. Routed answers, so no real attempt is made.
+test('lab exercises list what is still to put right, and survive a Core without that list', async ({ page }) => {
+  const id = '0f4a3c52-6f0e-4c55-9b8e-1a7d2c0b5503'; let mistakes = { status: 200, json: [{ exerciseId: id, exerciseVersion: 1, key: 'insertion-sort-three', title: 'Insertion sort by hand',
+    open: [{ criterion: 'Swaps', timesMissed: 2, lastMissedAt: '2026-12-16T12:00:00Z', lastMissedAttemptId: id }, { criterion: 'Result', timesMissed: 1, lastMissedAt: '2026-12-15T12:00:00Z', lastMissedAttemptId: id }] }] };
+  const started = [];
+  await page.route('**/api/lab/v1/labs/mistakes', route => route.fulfill(mistakes));
+  await page.route('**/api/training/drills', route => { started.push(route.request().postDataJSON()); return route.fulfill({ status: 409, json: { title: 'Stopped by the test.' } }); });
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill('browser-test-only-key');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Lab calculators', exact: true }).click();
+  const panel = page.locator('[data-panel=labs]'); const load = panel.getByRole('button', { name: 'Load exercises', exact: true });
+  await load.click();
+  const row = panel.locator('[data-mistake="insertion-sort-three"]');
+  await expect(row).toContainText('Swaps: missed 2 times, last on 16/12/2026'); await expect(row).toContainText('Result: missed once, last on 15/12/2026');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+  await row.getByRole('button', { name: 'Try again', exact: true }).click();
+  await expect.poll(() => started.length).toBe(1); expect(started[0]).toMatchObject({ questionId: id, exam: true });
+
+  mistakes = { status: 200, json: [] }; await load.click(); await expect(row).toHaveCount(0);
+  await expect(panel.getByRole('heading', { name: 'To put right', exact: true })).toHaveCount(0);
+  mistakes = { status: 404, json: { title: 'Not found' } }; await load.click();
+  await expect(panel.locator('[data-exercise="insertion-sort-three"]')).toBeVisible(); await expect(row).toHaveCount(0);
+});
