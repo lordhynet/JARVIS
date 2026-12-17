@@ -205,8 +205,10 @@ export function initLabs({ api, node, button, notice, practise = () => {} }) {
   async function loadExercises() {
     const token = generation, mine = ++listSeq;                                                     // the newest load wins
     try {
-      // A Core without the mistakes route, or a failed read of it, still shows the exercises.
-      const [list, open] = await Promise.all([api('/lab/v1/labs/exercises'), api('/lab/v1/labs/mistakes').catch(() => null)]);
+      // The exercises show whatever happens to the mistakes read. A Core without that route (404) has no list; any other failure is
+      // 'unavailable', so it never looks like an empty list.
+      const [list, open] = await Promise.all([api('/lab/v1/labs/exercises'),
+        api('/lab/v1/labs/mistakes').catch(error => error.status === 404 ? null : 'unavailable')]);
       if (token !== generation || mine !== listSeq) return;
       renderMistakes(open, list); catalogue.replaceChildren();
       for (const exercise of list) {
@@ -216,11 +218,17 @@ export function initLabs({ api, node, button, notice, practise = () => {} }) {
         row.append(button('Start exam', () => startExam(exercise)));
         catalogue.append(row);
       }
-    } catch (error) { if (token === generation) notice(error.message, true); }
+    } catch (error) { if (token === generation && mine === listSeq) notice(error.message, true); }   // an older load's failure says nothing
   }
 
   function renderMistakes(open, exercises) {
-    mistakes.replaceChildren(); if (!open?.length) return;
+    mistakes.replaceChildren();
+    if (open === 'unavailable') {
+      mistakes.append(node('h3', 'To put right'), node('p', "This list couldn't be loaded, so there may be criteria it isn't showing. The exercises below still work."),
+        button('Load this list again', () => loadExercises()));
+      return;
+    }
+    if (!open?.length) return;
     mistakes.append(node('h3', 'To put right'), node('p', 'Criteria you missed and have not yet met without help.'));
     for (const entry of open) {
       const row = node('div', '', 'list-item'); row.dataset.mistake = entry.key; row.append(node('strong', entry.title));
