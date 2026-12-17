@@ -115,7 +115,7 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
       el('p', 'Pace: ' + (session.wordsPerMinute == null ? 'unavailable' : session.wordsPerMinute + ' words/min') + ' · Filler candidates: ' + session.fillers + ' · I: ' + session.firstPersonSingular + ' · We: ' + session.firstPersonPlural + paceText(session), entry);
       el('p', 'Pause ratio: ' + (session.pauseRatio == null ? 'unavailable' : Math.round(session.pauseRatio * 100) + '% (quiet-audio heuristic)') + ' · Opening score: ' + session.openingScore + '/2', entry);
       const trend = el('ol', '', entry);
-      for (const turn of session.trend) el('li', new Date(turn.at).toLocaleTimeString() + ' · ' + turn.words + ' words · ' + (turn.wordsPerMinute == null ? 'pace unavailable' : turn.wordsPerMinute + ' words/min') + ' · fillers ' + turn.fillers + ' · opening ' + turn.openingScore + '/2' + paceText(turn), trend);
+      for (const turn of session.trend) el('li', new Date(turn.at).toLocaleTimeString() + ' · ' + turn.words + ' words · ' + (turn.wordsPerMinute == null ? 'pace unavailable' : turn.wordsPerMinute + ' words/min') + ' · fillers ' + turn.fillers + ' · opening ' + turn.openingScore + '/2' + paceText(turn) + (turn.repeat ? ' · Slower repeat: ' + turn.repeat.summary : ''), trend);
     }
   }
   action(coaching, 'Review current session', async () => {

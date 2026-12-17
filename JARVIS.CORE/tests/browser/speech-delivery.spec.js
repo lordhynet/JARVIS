@@ -31,3 +31,18 @@ test('speech delivery shows the practice-guide labels only where Core set them (
   await expect(items.nth(0)).toContainText('recruiter guide 140–170 words/min: within the guide (pace-targets-v1');
   await expect(items.nth(1)).not.toContainText('guide');
 });
+
+test('speech delivery shows the slower-repeat sentence only on the repeat (ADR 0085)', async ({ page }) => {
+  const summary = "150 words a minute in 'Point first', then 120 in the repeat: 20% slower.";
+  await page.route('**/api/coaching/delivery', route => route.fulfill({ json: [{ sessionId: '12345678-1111-4111-8111-111111111111', turns: 2, words: 200, timedTurns: 2, wordsPerMinute: 133.3,
+    fillers: 0, firstPersonSingular: 2, firstPersonPlural: 0, pauseRatio: null, openingScore: 1,
+    trend: [{ at: '2026-12-17T12:00:00Z', words: 100, wordsPerMinute: 150, fillers: 0, openingScore: 1, repeat: null },
+      { at: '2026-12-17T12:01:00Z', words: 100, wordsPerMinute: 120, fillers: 0, openingScore: 1, repeat: { label: 'about 20% slower', summary } }] }] }));
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill('browser-test-only-key');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click(); await page.getByRole('button', { name: 'Coaching', exact: true }).click();
+  const panel = page.locator('[data-panel=coaching]');
+  await panel.getByText('Session 12345678 · 2 turns · 200 words', { exact: true }).click();
+  const items = panel.locator('details ol li');
+  await expect(items.nth(0)).not.toContainText('Slower repeat'); await expect(items.nth(1)).toContainText('Slower repeat: ' + summary);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+});

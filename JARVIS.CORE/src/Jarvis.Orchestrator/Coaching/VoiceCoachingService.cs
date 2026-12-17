@@ -9,7 +9,8 @@ namespace Jarvis.Orchestrator.Coaching;
 // Stores selection/lifecycle only. Answers live in the existing canonical coaching history.
 public sealed record VoiceCoachingView(Guid Id, string Status, CoachingPrompt? Prompt, Guid? AttemptId,
     string? CapturedAnswer, CoachingAnalysis? TextAnalysis, int? Revision = null, CoachingScenarioDebrief? Scenario = null,
-    int? QuestionNumber = null, int? TotalQuestions = null, Jarvis.Orchestrator.Recordings.RecordedAnswerComparison? Recorded = null);
+    int? QuestionNumber = null, int? TotalQuestions = null, Jarvis.Orchestrator.Recordings.RecordedAnswerComparison? Recorded = null,
+    RepeatPace? Repeat = null);
 
 public sealed class VoiceCoachingService(IRuntimeStore store, ISessionReader sessions, TimeProvider clock, IDomainRegistry? domains = null, ICoreTransaction? transaction = null)
 {
@@ -198,7 +199,7 @@ public sealed class VoiceCoachingService(IRuntimeStore store, ISessionReader ses
         return new(x.Id, x.Status, x.Status == "Question" ? CoachingService.Prompt(s, x.ExerciseId, x.StoryId, x.StoryVersion, x.ClaimIndex) : null,
             x.AttemptId, answer?.Attempt.Answers.Last().Text, answer?.Analysis, answer?.Attempt.Revision,
             x.ScenarioKey is null ? null : Debrief(s, x), x.ScenarioKey is null ? null : x.ScenarioStep + 1,
-            x.ScenarioKey is null ? null : CoachingScenarios.Get(x.ScenarioKey).Turns.Count);
+            x.ScenarioKey is null ? null : CoachingScenarios.Get(x.ScenarioKey).Turns.Count, Repeat: SlowerRepeat.Compare(s, x));
     }
     public static CoachingScenarioDebrief Debrief(RuntimeState state, VoiceCoaching practice)
     {
