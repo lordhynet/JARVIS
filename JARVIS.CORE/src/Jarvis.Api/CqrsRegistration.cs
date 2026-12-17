@@ -46,6 +46,7 @@ public static class CqrsRegistration
         services.AddSingleton<Jarvis.Orchestrator.Forge.ForgeDrillWrites>();
         services.AddSingleton<Jarvis.Orchestrator.Lab.LabNotebookService>();
         services.AddSingleton<Jarvis.Orchestrator.Career.JobApplicationService>();
+        services.AddSingleton<Jarvis.Orchestrator.Household.HouseholdRoutineService>();
         services.AddSingleton<Jarvis.Orchestrator.Lab.LabNoteService>();
         services.AddSingleton<Jarvis.Orchestrator.Lab.LabPlanService>();
         services.AddSingleton<Jarvis.Orchestrator.Lab.LabSourceService>();
