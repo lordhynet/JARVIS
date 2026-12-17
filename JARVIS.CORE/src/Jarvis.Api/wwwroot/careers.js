@@ -21,6 +21,19 @@ export function initCareers({ api, node, button, notice, openStory }) {
   card.append(preparation, due, form, board);
   // generation: the connection (bumped by clear); loadSeq: the newest read, so an older overlapping read never redraws the board (CAREERB-1).
   let generation = 0, loadSeq = 0, pending = null;
+  // E396-1: a date the owner has typed and not saved, by application and field. Redrawing the board keeps it, and an answer to an
+  // earlier save removes it only if it is still the value that was sent. It is never sent without the owner pressing Save.
+  const dateDrafts = new Map();
+  function dateInput(application, name, label, saved) {
+    const key = `${application.id}:${name}`, input = document.createElement('input'); input.type = 'date'; input.setAttribute('aria-label', label);
+    if (dateDrafts.get(key) === (saved ?? '')) dateDrafts.delete(key);
+    input.value = dateDrafts.get(key) ?? saved ?? '';
+    const mark = () => { if (dateDrafts.has(key)) input.dataset.unsaved = ''; else delete input.dataset.unsaved; }; mark();
+    const edited = () => { if (input.value === (saved ?? '')) dateDrafts.delete(key); else dateDrafts.set(key, input.value); mark(); };
+    input.addEventListener('input', edited); input.addEventListener('change', edited);
+    return input;
+  }
+  const settle = (application, name, sent) => () => { const key = `${application.id}:${name}`; if (dateDrafts.get(key) === (sent ?? '')) dateDrafts.delete(key); };
 
   async function load() {
     const token = generation, mine = ++loadSeq;
@@ -40,6 +53,7 @@ export function initCareers({ api, node, button, notice, openStory }) {
         const row = node('p', `${item.application.company} · ${item.application.role} · ${item.daysOverdue === 0 ? 'due today' : `${item.daysOverdue} days overdue`}`);
         row.dataset.due = item.application.id; due.append(row);
       }
+      for (const key of [...dateDrafts.keys()]) if (!applications.some(a => key.startsWith(a.id + ':') && !['rejected', 'withdrawn'].includes(a.status))) dateDrafts.delete(key);
       renderBoard(applications);
     } catch (error) { if (token === generation && mine === loadSeq) notice(error.message, true); }
     await prepared;
@@ -95,26 +109,26 @@ export function initCareers({ api, node, button, notice, openStory }) {
       const at = PIPELINE.indexOf(application.status);
       for (const next of [...PIPELINE.slice(at + 1, at + 2), 'rejected', 'withdrawn'])
         item.append(button(`Move to ${next}`, () => change(`/career/applications/${application.id}/status`, { expectedRevision: application.revision, status: next }, 'POST')));
-      const date = document.createElement('input'); date.type = 'date'; date.setAttribute('aria-label', `Follow-up for ${application.company}`); date.value = application.nextFollowUp || '';
+      const date = dateInput(application, 'followUp', `Follow-up for ${application.company}`, application.nextFollowUp);
       item.append(date, button('Save follow-up', () => change(`/career/applications/${application.id}`, {
         expectedRevision: application.revision, company: application.company, role: application.role, link: application.link ?? null, appliedOn: application.appliedOn ?? null,
         nextFollowUp: date.value || null, contact: application.contact ?? null, notes: application.notes ?? null, interviewRecordIds: application.interviewRecordIds ?? null,
-      }, 'PUT')));
-      const interview = document.createElement('input'); interview.type = 'date'; interview.setAttribute('aria-label', `Interview date for ${application.company}`);
-      interview.value = application.interviewOn || '';
+      }, 'PUT', settle(application, 'followUp', date.value))));
+      const interview = dateInput(application, 'interview', `Interview date for ${application.company}`, application.interviewOn);
       item.append(interview, button('Save interview date', () => interview.value ? setInterview(application, interview.value) : notice('Choose an interview date first.', true)));
     }
-    if (application.interviewOn) item.append(button('Clear interview date', () => setInterview(application, null)));
+    if (application.interviewOn) item.append(button('Clear interview date', () => { dateDrafts.delete(`${application.id}:interview`); return setInterview(application, null); }));
     item.append(button('Delete application', () => change(`/career/applications/${application.id}?expectedRevision=${application.revision}`, undefined, 'DELETE')));
     return item;
   }
 
   const setInterview = (application, interviewOn) =>
-    change(`/career/applications/${application.id}/interview-date`, { expectedRevision: application.revision, interviewOn }, 'POST');
+    change(`/career/applications/${application.id}/interview-date`, { expectedRevision: application.revision, interviewOn }, 'POST', settle(application, 'interview', interviewOn));
 
-  async function change(path, body, method) {
+  // saved runs only for an answer on this connection, before the board is read again.
+  async function change(path, body, method, saved) {
     const token = generation;
-    try { await api(path, body, method); if (token === generation) await load(); }
+    try { await api(path, body, method); if (token === generation) { saved?.(); await load(); } }
     catch (error) { if (token === generation) notice(error.message, true); }
   }
 
@@ -133,5 +147,5 @@ export function initCareers({ api, node, button, notice, openStory }) {
     } catch (error) { if (token === generation) notice(error.message, true); }
   }
 
-  return { load, clear() { generation++; pending = null; preparation.replaceChildren(); due.replaceChildren(); board.replaceChildren(); goal.replaceChildren(); form.reset(); } };
+  return { load, clear() { generation++; pending = null; dateDrafts.clear(); preparation.replaceChildren(); due.replaceChildren(); board.replaceChildren(); goal.replaceChildren(); form.reset(); } };
 }

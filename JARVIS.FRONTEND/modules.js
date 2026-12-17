@@ -233,15 +233,18 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
   const titles = { title: 'Title', companyProject: 'Company / project', serviceFeature: 'Exact service / feature', context: 'Context', problem: 'Problem', constraints: 'Constraints', personalOwnership: 'Personal ownership', technicalDecisions: 'Technical decisions', tradeOffs: 'Trade-offs', implementation: 'Implementation', collaboration: 'Collaboration', failureModes: 'Failure modes', result: 'Outcome', metrics: 'Verified metrics', changeToday: 'What I would change today', followUpQuestions: 'Follow-up questions · one per line', cvClaims: 'CV claims · one per line' };
   for (const [key, title] of Object.entries(titles)) storyFields.set(key, field(storyForm, title, ['title', 'companyProject', 'serviceFeature'].includes(key) ? 'input' : 'textarea', { required: ['title', 'companyProject', 'serviceFeature'].includes(key), maxLength: key === 'title' ? 200 : ['companyProject', 'serviceFeature'].includes(key) ? 300 : ['followUpQuestions', 'cvClaims'].includes(key) ? 60000 : 8000 }));
   const storySave = el('button', 'Save real story', storyForm, 'primary');
-  action(storyPanel, 'New story / clear editor', () => { editStory = null; storyForm.reset(); storySave.textContent = 'Save real story'; });
+  action(storyPanel, 'New story / clear editor', () => { pendingStory = null; editStory = null; storyForm.reset(); storySave.textContent = 'Save real story'; });
   const storyList = el('div', '', storyPanel, 'list');
+  // E396-2: a story asked for from another tab opens when the list arrives, unless the owner has done something newer in the editor
+  // first: cleared it, typed in it, saved it or chosen a story here. Any of those drops the request.
   let storyLoadEpoch = 0, pendingStory = null;
+  storyForm.addEventListener('input', () => { pendingStory = null; });
   function editStoryInForm(story) {
     editStory = story; for (const [key, input] of storyFields) input.value = Array.isArray(story.content[key]) ? story.content[key].join('\n') : story.content[key] || '';
     storySave.textContent = `Save changes · v${story.version}`; storyForm.scrollIntoView({ block: 'start', behavior: 'smooth' });
   }
   storyForm.addEventListener('submit', async event => {
-    event.preventDefault(); storySave.disabled = true;
+    event.preventDefault(); storySave.disabled = true; pendingStory = null;
     try {
       const content = Object.fromEntries([...storyFields].map(([key, input]) => [key, ['followUpQuestions', 'cvClaims'].includes(key) ? input.value.split('\n').map(x => x.trim()).filter(Boolean) : input.value]));
       const saved = editStory ? await api(`/stories/${editStory.id}`, { expectedVersion: editStory.version, content }, 'PUT') : await mutate('story-create', '/stories', { content });
@@ -292,7 +295,7 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
         const details = el('details', '', card); el('summary', 'Readiness checklist', details);
         for (const check of ready.checks) el('p', `${check.status === 'ready' ? '✓' : check.status === 'weak' ? '~' : '✗'} ${check.label}${check.status === 'ready' ? '' : ` · ${check.advice}`}`, details);
       }
-      action(card, 'Edit story', () => editStoryInForm(story));
+      action(card, 'Edit story', () => { pendingStory = null; editStoryInForm(story); });
       // ADR 0057 §1a: the story's saved CV claims, the owner's mark on each (defended or needs work) and a practice card for a claim that
       // needs work. Core keeps the marks and cards; each request names the story version and mark revision it was looking at.
       const claimBox = el('div', '', card, 'list'); claimBox.dataset.claims = story.id;
