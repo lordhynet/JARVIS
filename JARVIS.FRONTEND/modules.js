@@ -235,7 +235,11 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
   const storySave = el('button', 'Save real story', storyForm, 'primary');
   action(storyPanel, 'New story / clear editor', () => { editStory = null; storyForm.reset(); storySave.textContent = 'Save real story'; });
   const storyList = el('div', '', storyPanel, 'list');
-  let storyLoadEpoch = 0;
+  let storyLoadEpoch = 0, pendingStory = null;
+  function editStoryInForm(story) {
+    editStory = story; for (const [key, input] of storyFields) input.value = Array.isArray(story.content[key]) ? story.content[key].join('\n') : story.content[key] || '';
+    storySave.textContent = `Save changes · v${story.version}`; storyForm.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }
   storyForm.addEventListener('submit', async event => {
     event.preventDefault(); storySave.disabled = true;
     try {
@@ -271,7 +275,9 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
   }
   async function loadStories() {
     const epoch = ++storyLoadEpoch;
-    const loadedStories = await api('/stories');
+    let loadedStories;
+    try { loadedStories = await api('/stories'); }
+    catch (error) { if (epoch === storyLoadEpoch) pendingStory = null; throw error; }                 // a later load must not open it by surprise
     if (epoch !== storyLoadEpoch) return;
     stories = loadedStories;
     // Deterministic readiness checklist (no AI); optional, so a failure never blocks the Story Bank.
@@ -286,7 +292,7 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
         const details = el('details', '', card); el('summary', 'Readiness checklist', details);
         for (const check of ready.checks) el('p', `${check.status === 'ready' ? '✓' : check.status === 'weak' ? '~' : '✗'} ${check.label}${check.status === 'ready' ? '' : ` · ${check.advice}`}`, details);
       }
-      action(card, 'Edit story', () => { editStory = story; for (const [key, input] of storyFields) input.value = Array.isArray(story.content[key]) ? story.content[key].join('\n') : story.content[key] || ''; storySave.textContent = `Save changes · v${story.version}`; storyForm.scrollIntoView({ block: 'start', behavior: 'smooth' }); });
+      action(card, 'Edit story', () => editStoryInForm(story));
       // ADR 0057 §1a: the story's saved CV claims, the owner's mark on each (defended or needs work) and a practice card for a claim that
       // needs work. Core keeps the marks and cards; each request names the story version and mark revision it was looking at.
       const claimBox = el('div', '', card, 'list'); claimBox.dataset.claims = story.id;
@@ -300,6 +306,10 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
         await loadStories();
       }, 'danger');
     });
+    if (pendingStory) {                                                                               // ADR 0090: asked for from another tab
+      const wanted = loadedStories.find(story => story.id === pendingStory); pendingStory = null;
+      if (wanted) editStoryInForm(wanted); else notice('That story is no longer in your Story Bank.', true);
+    }
     if (!stories.length) el('p', 'Add your first real story. No fabricated examples are seeded.', storyList);
   }
 
@@ -561,6 +571,8 @@ export function initModules({ api, notice, node, button, on, selectedSession, en
       if (tab === 'training') { const epoch = ++trainingLoadEpoch; const loaded = await api('/training/questions'); if (epoch !== trainingLoadEpoch) return; questions = loaded; const old = questionInput.value; questionInput.replaceChildren(); questions.forEach(x => option(questionInput, `${x.domain} · ${x.title}`, x.id)); if (questions.some(x => x.id === old)) questionInput.value = old; applyPendingQuestion(); questionBox.textContent = questions.find(x => x.id === questionInput.value)?.prompt || ''; const modes = await api('/training/modes'); if (epoch !== trainingLoadEpoch) return; modeCatalog = modes; const selectedMode = guideMode.value; guideMode.replaceChildren(); modeCatalog.forEach(x => option(guideMode, x.title, x.mode)); if (modeCatalog.some(x => x.mode === selectedMode)) guideMode.value = selectedMode; guideDescription.textContent = modeCatalog.find(x => x.mode === guideMode.value)?.description || ''; await loadGuidedHistory(); }
       if (tab === 'programme') await loadProgramme(); if (tab === 'workflows') await loadWorkflows(); if (tab === 'modules') await loadModules();
     },
-    clear() { workflowsLoadEpoch++; ceiling.clear(); trainingLoadEpoch++; pendingQuestion = null; storyLoadEpoch++; guideEpoch++; attackPlan = null; attack.replaceChildren(); guided = null; guideDrafts.clear(); guideBody.replaceChildren(); guideHistory.replaceChildren(); guideMode.replaceChildren(); modeCatalog = []; guideDescription.textContent = ""; pending.clear(); drafts.clear(); contextId = null; exercises = []; stories = []; questions = []; prompt = coach = drill = report = programme = editStory = null; coachingForm.reset(); answerForm.reset(); storyForm.reset(); drillForm.reset(); [exerciseInput, storyInput, claimInput, questionInput, promptBox, feedback, history, reportBox, deliveryBox, scenarioBox, storyList, questionBox, drillResult, programmeBody, workBody, moduleList].forEach(x => x.replaceChildren()); promptBox.hidden = answerForm.hidden = true; }
+    // ADR 0090: the next Story Bank load opens this story in the editor.
+    preselectStory(id) { pendingStory = id; },
+    clear() { pendingStory = null; workflowsLoadEpoch++; ceiling.clear(); trainingLoadEpoch++; pendingQuestion = null; storyLoadEpoch++; guideEpoch++; attackPlan = null; attack.replaceChildren(); guided = null; guideDrafts.clear(); guideBody.replaceChildren(); guideHistory.replaceChildren(); guideMode.replaceChildren(); modeCatalog = []; guideDescription.textContent = ""; pending.clear(); drafts.clear(); contextId = null; exercises = []; stories = []; questions = []; prompt = coach = drill = report = programme = editStory = null; coachingForm.reset(); answerForm.reset(); storyForm.reset(); drillForm.reset(); [exerciseInput, storyInput, claimInput, questionInput, promptBox, feedback, history, reportBox, deliveryBox, scenarioBox, storyList, questionBox, drillResult, programmeBody, workBody, moduleList].forEach(x => x.replaceChildren()); promptBox.hidden = answerForm.hidden = true; }
   };
 }
