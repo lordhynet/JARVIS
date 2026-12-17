@@ -12,7 +12,7 @@ test('the owner writes, ticks, edits and deletes a routine', async ({ page }) =>
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
   await page.getByRole('button', { name: 'Daily briefing', exact: true }).click();
   const card = page.locator('#routines'); await expect(card).toContainText('It never turns anything on or off.');
-  await expect(card.getByLabel('Remind me when it is due')).not.toBeChecked();
+  await expect(card.getByLabel('Remind me when it is due')).not.toBeChecked(); await expect(card.getByLabel('Allow voice to read this routine')).not.toBeChecked();
   await card.getByLabel('Routine name').fill(name); await card.getByLabel('Steps, one on each line').fill('Start the laundry\n\n <b>Change</b> the bedding \n');
   await card.getByRole('button', { name: 'Save routine', exact: true }).click(); await expect(card).toContainText('choose at least one day');
   for (const day of WEEK) await card.getByLabel(day, { exact: true }).check();
@@ -32,15 +32,19 @@ test('the owner writes, ticks, edits and deletes a routine', async ({ page }) =>
   expect((await page.request.post(`/api/household/routines/${saved.id}/ticks`, { headers, data: { expectedRevision: saved.revision, step: 2, done: true, date: saved.today } })).ok()).toBeTruthy();
   await first.uncheck(); await expect(row).toContainText('1 of 2 done today'); await expect(second).toBeChecked();
 
-  // An edit keeps the voice consent this page doesn't show.
+  // An edit starts from what is stored, the voice consent included, and can take the consent back.
   const current = (await (await page.request.get('/api/household/routines', { headers })).json()).find(r => r.id === saved.id);
   const { title, steps, days, time, timeZone, reminder, enabled } = current;
   expect((await page.request.put(`/api/household/routines/${saved.id}`, { headers, data: { expectedRevision: current.revision, routine: { title, steps, days, time, timeZone, reminder, enabled, voiceAllowed: true } } })).ok()).toBeTruthy();
   await page.getByRole('button', { name: 'Conversations', exact: true }).click(); await page.getByRole('button', { name: 'Daily briefing', exact: true }).click();
   await row.getByRole('button', { name: 'Edit', exact: true }).click(); await expect(card.getByLabel('Steps, one on each line')).toHaveValue('Start the laundry\n<b>Change</b> the bedding');
+  await expect(card.getByLabel('Allow voice to read this routine')).toBeChecked(); await expect(row).toContainText('Voice can read it');
   await card.getByLabel('Remind me when it is due').check(); await card.getByRole('button', { name: 'Save routine', exact: true }).click();
   await expect(row).toContainText('Reminder on'); await expect(second).toBeChecked();                  // the steps are the same, so the ticks stay
   expect((await (await page.request.get('/api/household/routines', { headers })).json()).find(r => r.id === saved.id)).toMatchObject({ voiceAllowed: true, reminder: true });
+  await row.getByRole('button', { name: 'Edit', exact: true }).click(); await card.getByLabel('Allow voice to read this routine').uncheck(); await card.getByRole('button', { name: 'Save routine', exact: true }).click();
+  await expect(row).not.toContainText('Voice can read it');
+  expect((await (await page.request.get('/api/household/routines', { headers })).json()).find(r => r.id === saved.id)).toMatchObject({ voiceAllowed: false, reminder: true });
 
   await row.getByRole('button', { name: 'Delete', exact: true }).click(); await expect(row).toHaveCount(0); await expect(card).toContainText('Routine deleted.');
   await page.evaluate(() => document.getElementById('disconnect').click()); await expect(card).toHaveText('');
