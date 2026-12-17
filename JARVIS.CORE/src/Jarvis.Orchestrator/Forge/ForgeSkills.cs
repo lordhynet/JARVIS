@@ -64,6 +64,11 @@ public static class ForgeSkills
         Voice("conversation", "Natural conversation", [], "small-talk"),
         Voice("presenting", "Presenting a recommendation", ["structure"], ScenarioTurns("scenario-presentation")),
         Voice("rapid", "Rapid communication", ["plain-words", "conversation"], ScenarioTurns("scenario-rapid-communication")),
+        // ADR 0084 §4: the speaking contexts.
+        Voice("meetings", "Technical meetings", ["structure"], ScenarioTurns("scenario-technical-meeting")),
+        Voice("calls", "Phone calls", ["structure"], ScenarioTurns("scenario-phone-call")),
+        Voice("social", "Networking and social conversation", ["conversation"],
+            [..ScenarioTurns("scenario-networking"), ..ScenarioTurns("scenario-social")]),
         // ADR 0080 §2: CAREER, every Interview-area exercise and scenario turn except interview-debrief (a real interview, not practice).
         Career("stories", "Telling real stories", [], "story-30", "story-60"),
         Career("screening", "Recruiter and phone screens", [], ["recruiter", "phone-screen",

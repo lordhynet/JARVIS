@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Jarvis.Contracts;
 using Jarvis.Orchestrator.Runtime;
 using Jarvis.Orchestrator.Training;
@@ -330,7 +331,7 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
                         assessment = "Text-only observations. No calibrated AI score or acoustic measurement." }; break;
                 case DebriefName: result = new { guidance = DebriefGuidance }; break;
                 case "core_coaching_catalog":
-                    result = CoachingCatalog.Exercises.Select(e => new { e.Id, e.Version, e.Title, e.Area, e.RequiresStory, e.RequiresClaim, e.TargetSeconds }).ToArray(); break;
+                    result = new { communication = Listed(CoachingArea.Communication), interview = Listed(CoachingArea.Interview) }; break;
                 case "core_coaching_prompt":
                     var story = args.GetProperty("story_id");
                     var version = args.GetProperty("story_version");
@@ -471,6 +472,12 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
         catch (Exception e) when (e is JsonException or InvalidOperationException or ArgumentException or FormatException or KeyNotFoundException)
         { return Failure("Malformed Core tool arguments. Use the declared schema and captured utterance ID."); }
     }
+    // ADR 0084 §5: every exercise must fit one voice result, so the list is grouped by area and a flag is sent only when it is true.
+    private sealed record ListedExercise(string Id, string Title, int? TargetSeconds,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? RequiresStory,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? RequiresClaim);
+    private static ListedExercise[] Listed(CoachingArea area) => CoachingCatalog.Exercises.Where(e => e.Area == area)
+        .Select(e => new ListedExercise(e.Id, e.Title, e.TargetSeconds, e.RequiresStory ? true : null, e.RequiresClaim ? true : null)).ToArray();
     // ADR 0063 slice 2: overview and due read through the learning ports, so the voice model's context never hydrates every card.
     // LPUB1 (ADR 0049 §1) and ADR 0021 / 0056 §1a: Lab and private interview cards are never given to the voice model, so they are
     // neither counted nor listed (LearningOverviewBuilder.General).

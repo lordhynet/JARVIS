@@ -25,7 +25,8 @@ public sealed class ForgeSkillCatalogueTests
     public void The_voice_catalogue_lists_existing_communication_exercises_including_every_scenario_turn()
     {
         var voice = ForgeSkills.All.Where(s => s.DivisionKey == "forge.voice").ToArray();
-        Assert.Equal(["voice.conversation", "voice.pace", "voice.plain-words", "voice.presenting", "voice.rapid", "voice.structure"],
+        Assert.Equal(["voice.calls", "voice.conversation", "voice.meetings", "voice.pace", "voice.plain-words", "voice.presenting",
+            "voice.rapid", "voice.social", "voice.structure"],
             voice.Select(s => s.Key).Order());
         Assert.All(voice, s => { Assert.Equal(ForgeSkills.CoachingAttempts, s.EvidenceType); Assert.Empty(s.Questions); Assert.NotEmpty(s.Exercises); });
         // E352-1: all eight scenario turns resolve at v1, including the six that CoachingCatalog.Exercises does not list.
