@@ -92,3 +92,174 @@ test('a failed read says unavailable, never that there is no interview', async (
   await expect(block).toContainText('unavailable'); await expect(block).not.toContainText('No interview');
   await expect(panel.locator(`[data-application="${id}"]`)).toBeVisible();                                  // the board still loads
 });
+
+// E396-1 and E396-2: an answer that arrives late must not replace what the owner did after asking.
+// Dates well outside the seven-day window, so what these tests leave behind never becomes another test's nearest interview.
+const day = n => new Date(Date.now() + (n + 30) * 86400000).toISOString().slice(0, 10);
+
+// Holds the next matching request after arm(): before Core sees it, or after Core has answered but before the page hears.
+async function holder(page, matches, afterCore = false) {
+  let armed = false, held = false, release, gate;
+  await page.route(url => url.pathname.startsWith('/api/'), async route => {
+    if (!armed || !matches(route.request())) return route.fallback();
+    armed = false;
+    if (afterCore) { const response = await route.fetch(); held = true; await gate; return route.fulfill({ response }); }
+    held = true; await gate; return route.fallback();
+  });
+  return { arm() { held = false; gate = new Promise(r => { release = r; }); armed = true; }, held: () => held, release: () => release() };
+}
+const path = request => new URL(request.url()).pathname;
+
+test('a date typed while an earlier save is still answering stays as an unsaved draft', async ({ page }) => {
+  const { company, id } = await application(page), other = await application(page);
+  const sent = [];
+  page.on('request', r => { if (r.url().endsWith(`/applications/${id}/interview-date`)) sent.push(r.postDataJSON()); });
+  const save = await holder(page, r => r.method() === 'POST' && path(r).endsWith(`/applications/${id}/interview-date`), true);
+  const { panel } = await open(page);
+  const card = panel.locator(`[data-application="${id}"]`), input = card.getByLabel(`Interview date for ${company}`, { exact: true });
+  const otherInput = panel.locator(`[data-application="${other.id}"]`).getByLabel(`Interview date for ${other.company}`, { exact: true });
+  await expect(card).toBeVisible();
+  await otherInput.fill(day(5));                                                                           // another row, typed and not saved
+
+  await input.fill(day(2)); save.arm();
+  await card.getByRole('button', { name: 'Save interview date', exact: true }).click();
+  await expect.poll(save.held).toBe(true);
+  await input.fill(day(3));                                                                                // newer than what was sent
+  save.release();
+  await expect(card).toContainText(`Interview ${day(2)}`);                                                 // the first save landed and the board was redrawn
+  await expect(input).toHaveValue(day(3)); await expect(input).toHaveAttribute('data-unsaved', '');
+  await expect(otherInput).toHaveValue(day(5));
+  expect(sent).toEqual([{ expectedRevision: 1, interviewOn: day(2) }]);                                    // the draft was not sent by itself
+
+  await card.getByRole('button', { name: 'Save interview date', exact: true }).click();                    // saved against the current revision
+  await expect(card).toContainText(`Interview ${day(3)}`);
+  await expect(input).not.toHaveAttribute('data-unsaved', '');
+  expect(sent[1]).toEqual({ expectedRevision: 2, interviewOn: day(3) });
+  await expect(otherInput).toHaveValue(day(5));
+});
+
+test('a date typed while the board is being read again is kept, and the follow-up date too', async ({ page }) => {
+  const { company, id } = await application(page);
+  const read = await holder(page, r => r.method() === 'GET' && path(r) === '/api/career/applications', true);
+  const { panel } = await open(page);
+  const card = panel.locator(`[data-application="${id}"]`);
+  const interview = card.getByLabel(`Interview date for ${company}`, { exact: true }), followUp = card.getByLabel(`Follow-up for ${company}`, { exact: true });
+  await expect(card).toBeVisible();
+
+  await interview.fill(day(2)); read.arm();
+  await card.getByRole('button', { name: 'Save interview date', exact: true }).click();
+  await expect.poll(read.held).toBe(true);                                                                 // saved; the new board is on its way
+  await interview.fill(day(4)); await followUp.fill(day(1));
+  read.release();
+  await expect(card).toContainText(`Interview ${day(2)}`);
+  await expect(interview).toHaveValue(day(4)); await expect(followUp).toHaveValue(day(1));
+
+  await followUp.fill(day(6)); read.arm();                                                                 // the same for a follow-up save
+  await card.getByRole('button', { name: 'Save follow-up', exact: true }).click();
+  await expect.poll(read.held).toBe(true);
+  await followUp.fill(day(7));
+  read.release();
+  await expect(card).toContainText(`Next follow-up ${day(6)}`);
+  await expect(followUp).toHaveValue(day(7)); await expect(interview).toHaveValue(day(4));
+});
+
+test('a refused save keeps the draft, a deleted application does not come back, and disconnecting forgets drafts', async ({ page }) => {
+  const { company, id } = await application(page), gone = await application(page);
+  const { panel } = await open(page);
+  const tab = page.getByRole('button', { name: 'Job applications', exact: true });
+  const card = panel.locator(`[data-application="${id}"]`), input = card.getByLabel(`Interview date for ${company}`, { exact: true });
+  const goneCard = panel.locator(`[data-application="${gone.id}"]`);
+  await expect(card).toBeVisible(); await expect(goneCard).toBeVisible();
+
+  // Changed somewhere else since this board was drawn: Core refuses the old revision, and the typed date stays.
+  expect((await page.request.post(`/api/career/applications/${id}/status`, { headers, data: { expectedRevision: 1, status: 'screening' } })).ok()).toBeTruthy();
+  await input.fill(day(2));
+  await card.getByRole('button', { name: 'Save interview date', exact: true }).click();
+  await expect(page.locator('#notice')).not.toBeEmpty();
+  await expect(input).toHaveValue(day(2)); await expect(card).not.toContainText(`Interview ${day(2)}`);
+
+  // Deleted somewhere else with a draft typed on it: the next read removes the row and its draft.
+  await goneCard.getByLabel(`Interview date for ${gone.company}`, { exact: true }).fill(day(3));
+  expect((await page.request.delete(`/api/career/applications/${gone.id}?expectedRevision=1`, { headers })).ok()).toBeTruthy();
+  await tab.click();
+  await expect(goneCard).toHaveCount(0);
+  await expect(input).toHaveValue(day(2));                                                                 // the other draft survives that read
+  await card.getByRole('button', { name: 'Save interview date', exact: true }).click();                    // and now saves against the current revision
+  await expect(card).toContainText(`Interview ${day(2)}`);
+
+  // A draft belongs to the connection it was typed on.
+  await input.fill(day(4));
+  await page.getByRole('button', { name: 'Connections', exact: true }).click(); await page.getByRole('button', { name: 'Disconnect this tab', exact: true }).click();
+  await page.getByLabel('API key', { exact: true }).fill(headers['X-Jarvis-Key']); await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await tab.click();
+  await expect(card).toContainText(`Interview ${day(2)}`); await expect(input).toHaveValue(day(2));
+});
+
+async function twoStories(page) {
+  const make = async () => {
+    const title = 'Story ' + randomUUID().slice(0, 8);
+    const saved = await page.request.post('/api/stories', { headers, data: { requestId: randomUUID(), content: { title, companyProject: 'Acme', serviceFeature: 'Ledger' } } });
+    expect(saved.ok(), await saved.text()).toBeTruthy();
+    return { title, id: (await saved.json()).id };
+  };
+  const asked = await make(), second = await make();
+  await page.route(VIEW, route => route.fulfill({ json: { windowDays: 7, moreInterviews: 0, moreStories: 0, message: '1 story to strengthen before the interview.',
+    scoreMeaning: 'The score shows how complete the written story is.',
+    interview: { applicationId: randomUUID(), company: 'Late Co', role: 'Engineer', interviewOn: '2027-01-02', daysLeft: 1 },
+    stories: [{ storyId: asked.id, title: asked.title, score: 6, level: 'draft', followUp: null }] } }));
+  return { asked, second };
+}
+
+for (const slow of ['/api/stories', '/api/stories/readiness'])
+  test(`a story opened from the block never replaces a newer draft when ${slow} answers late`, async ({ page }) => {
+    const { asked } = await twoStories(page);
+    const read = await holder(page, r => r.method() === 'GET' && path(r) === slow, true);
+    const writes = [];
+    page.on('request', r => { if (/\/api\/stories(\/|$)/.test(path(r)) && r.method() !== 'GET') writes.push([r.method(), path(r)]); });
+    const { block } = await open(page);
+    const stories = page.locator('[data-panel=stories]'), title = stories.getByLabel('Title', { exact: true });
+
+    read.arm();
+    await block.locator(`[data-strengthen="${asked.id}"]`).getByRole('button').click();
+    await expect(stories).toBeVisible(); await expect.poll(read.held).toBe(true);
+    await stories.getByRole('button', { name: 'New story / clear editor', exact: true }).click();
+    const mine = 'Typed while waiting ' + randomUUID().slice(0, 8);
+    await title.fill(mine);
+    read.release();
+    await expect(stories.locator('.list h3').filter({ hasText: asked.title })).toHaveCount(1);             // the late list did arrive
+    await expect(title).toHaveValue(mine);
+    await expect(stories.getByRole('button', { name: 'Save real story', exact: true })).toBeVisible();
+
+    await stories.getByLabel('Company / project', { exact: true }).fill('Acme');
+    await stories.getByLabel('Exact service / feature', { exact: true }).fill('Ledger');
+    await stories.getByRole('button', { name: 'Save real story', exact: true }).click();
+    await expect(page.locator('#notice')).toContainText('Real story saved.');
+    expect(writes).toEqual([['POST', '/api/stories']]);                                                    // a new story, never an update of the one asked for
+    const kept = await (await page.request.get(`/api/stories`, { headers })).json();
+    expect(kept.find(s => s.id === asked.id).content.title).toBe(asked.title);
+  });
+
+test('typing alone, or choosing another story, also wins over a story asked for earlier', async ({ page }) => {
+  const { asked, second } = await twoStories(page);
+  const read = await holder(page, r => r.method() === 'GET' && path(r) === '/api/stories/readiness', true);
+  const { block } = await open(page);
+  const tab = page.getByRole('button', { name: 'Job applications', exact: true });
+  const stories = page.locator('[data-panel=stories]'), title = stories.getByLabel('Title', { exact: true });
+  const ask = async () => { read.arm(); await block.locator(`[data-strengthen="${asked.id}"]`).getByRole('button').click(); await expect(stories).toBeVisible(); await expect.poll(read.held).toBe(true); };
+
+  await block.locator(`[data-strengthen="${asked.id}"]`).getByRole('button').click();                      // the shortcut itself still works
+  await expect(title).toHaveValue(asked.title);
+
+  await tab.click(); await ask();
+  await stories.locator('.list-item').filter({ hasText: second.title }).getByRole('button', { name: 'Edit story', exact: true }).click();
+  read.release();
+  await expect(stories.locator('.list h3').filter({ hasText: asked.title })).toHaveCount(1); await page.waitForTimeout(300);
+  await expect(title).toHaveValue(second.title);
+
+  await tab.click(); await ask();                                                                          // typing, without clearing first
+  const typed = 'Changed by hand ' + randomUUID().slice(0, 8);
+  await title.fill(typed);
+  read.release(); await page.waitForTimeout(300);
+  await expect(title).toHaveValue(typed);
+  await expect(stories.getByRole('button', { name: 'Save changes · v1', exact: true })).toBeVisible();     // still the story chosen here
+});
