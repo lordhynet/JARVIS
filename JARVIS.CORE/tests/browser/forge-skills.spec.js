@@ -25,17 +25,28 @@ async function setup(page, mode) {
       { key: 'career.stories', divisionKey: 'forge.career', evidenceType: 'coaching-attempts', title: 'Telling real stories', confidence: 'not started',
         accuracy: null, accuracyProvenance: null, independence: null, retention: null, fluency: null, fluencyTurns: 0,
         fluencyGuideVersion: null, readiness: 'ready' } ] };
+    const skill = (key, title, more = {}) => ({ key, version: 1, title, needs: [], explanations: [], exercises: [], revisit: [], labMistakes: [], startHere: [], ...more });
+    const graph = {
+      skills: [skill('tech.async', '.NET async and cancellation'),
+        skill('tech.payments', 'Payments', { explanations: ['idempotency-key', 'outbox'], exercises: ['sort'], startHere: ['tech.messaging'],
+          labMistakes: [{ key: 'sort', title: 'Insertion sort by hand', open: [{ criterion: 'Swaps' }, { criterion: 'Result' }] }] }),
+        skill('tech.messaging', 'Messaging and retries', { explanations: ['outbox'] })],
+      explanations: [{ id: 'idempotency-key', title: 'How an idempotency key makes a retry safe' }, { id: 'outbox', title: 'How an outbox closes the dual-write gap' }],
+      exercises: [{ key: 'sort', title: 'Insertion sort by hand', practises: 'tech.payments' }] };
     const api = path => {
       calls.push(path);
       if (path === '/forge/today') return Promise.resolve({ status: 'active', day: 2, days: 261, dueReviews: 0, scheduled: false, top: [] });
       if (path === '/forge/week') return Promise.resolve({ from: '2026-12-01', to: '2026-12-07', reviews: 0, trainingAnswers: 0, coachingAnswers: 0, practiceCoverage: null, divisions: [] });
       if (path === '/forge/evening') return Promise.resolve({ tomorrow: { status: 'active', day: 3, days: 261, scheduled: false, top: [] } });
+      if (path === '/forge/concepts' && mode === 'no-links') return Promise.reject(new Error('PRIVATE_SKILL_DETAIL'));
+      if (path === '/forge/concepts' && mode === 'pending-links') return new Promise(resolve => pending.push({ resolve }));
+      if (path === '/forge/concepts') return Promise.resolve(graph);
       if (mode === 'failure') return Promise.reject(new Error('PRIVATE_SKILL_DETAIL'));
       if (mode === 'pending') return new Promise((resolve, reject) => pending.push({ resolve, reject }));
       return Promise.resolve(map);
     };
     const view = initForgeToday({ api, node, button }); await view.load();
-    window.skillFixture = { view, panel, calls, pending, map };
+    window.skillFixture = { view, panel, calls, pending, map, graph };
   }, mode);
 }
 
@@ -94,4 +105,44 @@ test('questions to revisit are listed as text under their skill', async ({ page 
   await expect(panel).toContainText('Revisit: Retries that make it worse (1 of 4, AI-assessed)');
   await expect(panel.locator('li', { hasText: /^Revisit:/ })).toHaveCount(2);
   await expect(panel.locator('img')).toHaveCount(0); expect(await page.evaluate(() => !!window.revisitInjected)).toBe(false);
+});
+
+// ADR 0088: explanations, Lab exercises and the prerequisite to start with, added under their skill after the map is drawn.
+test('each skill lists what helps with it, its Lab practice and where to start', async ({ page }) => {
+  await setup(page, 'ok');
+  await page.evaluate(() => { window.skillFixture.graph.explanations[1].title = '<img src=x onerror="window.linkInjected=true">'; });
+  await page.getByRole('button', { name: 'Show skill map' }).click();
+  const panel = page.locator('[data-panel=briefing]'), payments = panel.locator('li', { hasText: /^Payments/ });
+  await expect(payments.locator('li')).toHaveText(['Start here: Messaging and retries (also needs work)',
+    'Explanations that help: How an idempotency key makes a retry safe, <img src=x onerror="window.linkInjected=true">',
+    'Lab practice: Insertion sort by hand', 'Still to put right in the Lab: Insertion sort by hand (Swaps, Result)']);
+  await expect(panel.locator('li', { hasText: /^Messaging and retries/ }).locator('li')).toHaveCount(1);
+  await expect(panel.locator('li', { hasText: /^\.NET async/ }).locator('li')).toHaveCount(0);
+  await expect(panel.locator('img')).toHaveCount(0); expect(await page.evaluate(() => !!window.linkInjected)).toBe(false);
+  await expect(panel).not.toContainText('unavailable');
+});
+
+test('the skill map stays when its links cannot be read, and none are half shown', async ({ page }) => {
+  await setup(page, 'no-links');
+  const panel = page.locator('[data-panel=briefing]'), show = page.getByRole('button', { name: 'Show skill map' });
+  await show.click();
+  await expect(panel).toContainText('Links to explanations and Lab exercises are unavailable');
+  await expect(panel).toContainText('Payments · not started'); await expect(panel).not.toContainText('PRIVATE_SKILL_DETAIL');
+  await expect(show).toBeEnabled();
+  await page.reload(); await setup(page, 'ok');
+  await page.evaluate(() => { delete window.skillFixture.graph.skills[2].explanations; });
+  await show.click();
+  await expect(panel).toContainText('Links to explanations and Lab exercises are unavailable');
+  await expect(panel).not.toContainText('Start here');
+});
+
+test('clear discards links that arrive late', async ({ page }) => {
+  await setup(page, 'pending-links');
+  await page.getByRole('button', { name: 'Show skill map' }).click();
+  await expect(page.locator('[data-panel=briefing]')).toContainText('Payments · not started');
+  const text = await page.evaluate(async () => {
+    const f = window.skillFixture; f.view.clear(); f.pending[0].resolve(f.graph);
+    await new Promise(r => setTimeout(r, 0)); return f.panel.textContent;
+  });
+  expect(text).toBe('');
 });

@@ -85,7 +85,7 @@ export function initForgeToday({ api, node, button }) {
     target.append(node('p', 'Summaries of your existing assessed answers and review cards, labelled with where each score came from. Suggestions only; nothing is locked.', 'muted'));
     // ADR 0079: grouped by division in the order Core returns them. A coaching skill has no assisted mode and no review cards, so
     // independence and retention are "not measured"; its fluency compares timed answers with an authored practice pace guide.
-    const divisions = [...new Set(map.skills.map(s => s.divisionKey))];
+    const divisions = [...new Set(map.skills.map(s => s.divisionKey))], items = new Map();
     for (const division of divisions) {
       const label = typeof division === 'string' && division.startsWith('forge.') ? division.slice('forge.'.length).toUpperCase() : 'Other';
       target.append(node('h4', label));
@@ -114,15 +114,42 @@ export function initForgeToday({ api, node, button }) {
           for (const r of revisit) sub.append(node('li', `Revisit: ${r.title} (${Number.isInteger(r.score) ? r.score : Number(r.score).toFixed(1)} of 4, ${r.provenance})`, 'muted'));
           item.append(sub);
         }
-        list.append(item);
+        list.append(item); items.set(s.key, item);
       }
       target.append(list);
+    }
+    return items;
+  }
+  // ADR 0088: under each TECH skill, the explanations that help with it, the Lab exercises that practise it, what is still to put
+  // right there, and the direct prerequisites that also need work. Text only. "Also needs work" never claims a cause.
+  function drawConcepts(graph, items) {
+    if (!graph || ![graph.skills, graph.explanations, graph.exercises].every(Array.isArray)) throw new Error('Unexpected concept graph');
+    const titles = (rows, key) => new Map(rows.map(row => [row[key], row.title]));
+    const skills = titles(graph.skills, 'key'), explanations = titles(graph.explanations, 'id'), exercises = titles(graph.exercises, 'key');
+    const named = (keys, from) => keys.map(key => from.get(key)).filter(Boolean).join(', ');
+    // Every line is worked out before any is shown, so an unexpected reply never leaves half the links on the page.
+    const ready = graph.skills.map(s => [items.get(s.key), [
+      ['Start here', named(s.startHere, skills), ' (also needs work)'],
+      ['Explanations that help', named(s.explanations, explanations), ''],
+      ['Lab practice', named(s.exercises, exercises), ''],
+      ['Still to put right in the Lab', s.labMistakes.map(m => `${m.title} (${m.open.map(o => o.criterion).join(', ')})`).join(', '), '']
+    ].filter(line => line[1])]).filter(([item, lines]) => item && lines.length);
+    for (const [item, lines] of ready) {
+      const sub = node('ul', '', 'list');
+      for (const [label, text, after] of lines) sub.append(node('li', `${label}: ${text}${after}`, 'muted'));
+      item.append(sub);
     }
   }
   async function loadSkills(token, target, trigger) {
     if (token !== generation) return;
     trigger.disabled = true; target.replaceChildren(node('p', 'Loading the skill map…', 'muted'));
-    try { const map = await api('/forge/skills'); if (token === generation) drawSkills(map, target); }
+    try {
+      const map = await api('/forge/skills'); if (token !== generation) return;
+      const items = drawSkills(map, target);
+      // The map stays useful on its own, so a failed second read only says that its links are missing.
+      try { const graph = await api('/forge/concepts'); if (token === generation) drawConcepts(graph, items); }
+      catch { if (token === generation) target.append(node('p', 'Links to explanations and Lab exercises are unavailable. Show the skill map again to retry.', 'muted')); }
+    }
     catch { if (token === generation) target.replaceChildren(node('p', 'Skill map is unavailable. Try again.', 'muted')); }
     finally { if (token === generation) trigger.disabled = false; }
   }
