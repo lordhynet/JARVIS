@@ -41,5 +41,8 @@ public static class ForgeEndpoints
         // ADR 0064 slice 2: the skill map with scores computed on request from existing records; read-only.
         app.MapGet(Root + "/skills", (IQueryHandler<GetForgeSkills, ForgeSkillMap> h, CancellationToken ct) => h.HandleAsync(new(), ct))
             .WithTags("Forge").RequireAuthorization(CorePolicies.Owner);
+        // ADR 0088: how skills, worked explanations and Lab exercises join up, with what is still to put right; read-only.
+        app.MapGet(Root + "/concepts", (IQueryHandler<GetForgeConcepts, ForgeConceptGraph> h, CancellationToken ct) => h.HandleAsync(new(), ct))
+            .WithTags("Forge").RequireAuthorization(CorePolicies.Owner);
     }
 }

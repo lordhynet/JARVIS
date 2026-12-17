@@ -19,7 +19,7 @@ public sealed class LabNotesHandoffTests
 
     internal sealed record Phone(HttpClient Client, string DeviceId) : IDisposable { public void Dispose() => Client.Dispose(); }
 
-    internal static async Task<Phone> Granted(JarvisApiFactory host, HttpClient owner, string deviceId)
+    internal static async Task<Phone> Granted(Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program> host, HttpClient owner, string deviceId)
     {
         var devices = host.Services.GetRequiredService<DeviceService>();
         await devices.RegisterAsync(new(deviceId, "Lab notes fixture", DeviceKind.AndroidCompanion, new(true, true, false, false, [])));
