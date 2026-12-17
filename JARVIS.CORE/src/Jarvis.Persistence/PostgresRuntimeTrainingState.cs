@@ -16,14 +16,16 @@ internal sealed class PostgresRuntimeTrainingState
         this.db = db;
         state.DeferTrainingProperties(() => before = Load(state), AnswerTimes);
     }
-    // One session's times only, as text so no precision is lost. Same transaction and canonical rows as the full load.
-    private IReadOnlyList<DateTimeOffset> AnswerTimes(Guid sessionId)
+    private sealed record AnswerTime(Guid SessionId, string SubmittedAt);
+    // These sessions' times only, in one query, as text so no precision is lost. Same transaction and canonical rows as the full load.
+    private ILookup<Guid, DateTimeOffset> AnswerTimes(IReadOnlyCollection<Guid> sessionIds)
     {
         var phase = Stopwatch.GetTimestamp();
-        var times = db.Database.SqlQuery<string>($"""
-            SELECT "Json"->>'SubmittedAt' AS "Value" FROM "RuntimeTrainingRows"
-            WHERE "Kind"='TrainingAttempts' AND ("Json"->>'SessionId')::uuid = {sessionId} AND ("Json"->>'Skipped') IS DISTINCT FROM 'true'
-            """).ToArray().Select(x => DateTimeOffset.Parse(x, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind)).ToArray();
+        var ids = sessionIds.ToArray();
+        var times = db.Database.SqlQuery<AnswerTime>($"""
+            SELECT ("Json"->>'SessionId')::uuid AS "SessionId", "Json"->>'SubmittedAt' AS "SubmittedAt" FROM "RuntimeTrainingRows"
+            WHERE "Kind"='TrainingAttempts' AND ("Json"->>'SessionId')::uuid = ANY({ids}) AND ("Json"->>'Skipped') IS DISTINCT FROM 'true'
+            """).ToArray().ToLookup(x => x.SessionId, x => DateTimeOffset.Parse(x.SubmittedAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind));
         CoreTelemetry.RecordStoragePhase(phase, "runtime.training.answer_times");
         return times;
     }

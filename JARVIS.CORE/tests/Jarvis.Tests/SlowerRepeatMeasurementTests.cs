@@ -17,6 +17,43 @@ namespace Jarvis.Tests;
 // an ordinary exercise, which never reads that history, at 0 to 10,000 attempts (10,000 is the limit). It reports; it sets no target.
 public sealed partial class PostgresSessionTests
 {
+    // The delivery overview: 30 sessions, each with a slower repeat. "Full" loads the whole history first, which is what it did before
+    // the times were read on their own.
+    [RuntimeMeasurementFact]
+    public async Task Measure_delivery_overview_with_training_history()
+    {
+        const int warmup = 5, samples = 50; var reports = new List<object>();
+        foreach (var count in new[] { 0, 500, 2_000, 10_000 }) {
+            await using var database = await TestDatabase.CreateAsync();
+            var connection = new NpgsqlConnectionStringBuilder(database.ConnectionString) { Pooling = true }.ConnectionString;
+            try {
+                using var original = new PostgresApiFactory(connection, manualAgents: true);
+                using var host = original.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.RemoveAll<IHostedService>()));
+                var store = host.Services.GetRequiredService<IRuntimeStore>(); var old = Guid.NewGuid(); var text = string.Join(' ', Enumerable.Repeat("words", 250)) + ".";
+                for (var from = 0; from < count; from += 1_000) {
+                    var batch = Enumerable.Range(from, Math.Min(1_000, count - from)).Select(i => new TrainingAttempt(Guid.NewGuid(), old,
+                        Guid.Parse($"735a3100-44bf-4f9b-8db5-{1 + i % 65:000000000000}"), 1, TrainingMode.RapidDrill, i + 1, 1, false, DeliveryStart.AddDays(-30).AddMinutes(i),
+                        [new(1, text, null, DeliveryStart.AddDays(-30).AddMinutes(i))], [])).ToArray();
+                    await store.UpdateAsync(s => { foreach (var a in batch) s.TrainingAttempts.Add(a.Id, a); return true; });
+                }
+                await store.UpdateAsync(s => { AddSlowerRepeats(s, 30); s.TrainingAttempts.Keys.Except(s.TrainingAttempts.Where(x => x.Value.SessionId == old).Select(x => x.Key)).ToList().ForEach(k => s.TrainingAttempts.Remove(k)); return true; });
+                var reader = host.Services.GetRequiredService<IRuntimeReader>(); List<double> overview = [], full = [];
+                async Task<double> Time(bool load) {
+                    var timer = Stopwatch.StartNew();
+                    var sessions = await reader.ReadAsync(s => { if (load) s.LoadTrainingProperties(); return SpeechDelivery.Sessions(s); });
+                    var ms = timer.Elapsed.TotalMilliseconds; Assert.Equal(30, sessions.Count(x => x.Trend.Any(t => t.Repeat?.SlowerByPercent == 20))); return ms;
+                }
+                for (var i = 0; i < warmup + samples; i++) { var a = await Time(false); var b = await Time(true); if (i >= warmup) { overview.Add(a); full.Add(b); } }
+                object Report(List<double> values) { var sorted = values.Order().ToArray(); return new { p50 = (sorted[24] + sorted[25]) / 2, p95 = sorted[47], max = sorted[^1] }; }
+                reports.Add(new { trainingAttempts = count, sessions = 30, samples, warmup, overviewMs = Report(overview), overviewWithFullHistoryMs = Report(full) });
+            } finally { using var pool = new NpgsqlConnection(connection); NpgsqlConnection.ClearPool(pool); }
+        }
+        await File.WriteAllTextAsync(Environment.GetEnvironmentVariable("JARVIS_PERF_OUTPUT")!, JsonSerializer.Serialize(new {
+            generatedAt = DateTimeOffset.UtcNow, synthetic = true, backgroundWorkers = false, pooled = true,
+            boundary = "ADR 0085 delivery overview of 30 sessions with slower repeats, on the PostgreSQL runtime store. No provider calls.", reports
+        }, new JsonSerializerOptions { WriteIndented = true }));
+    }
+
     [RuntimeMeasurementFact]
     public async Task Measure_slower_repeat_with_training_history()
     {

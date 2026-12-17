@@ -47,10 +47,15 @@ public static class SpeechDelivery
     }
 
     private static IReadOnlyList<SpeechDeliverySession> SessionsCore(RuntimeState state, Guid? sessionId, Func<Guid, string?> contextOf,
-        IReadOnlyDictionary<Guid, VoiceCoaching>? repeats) => state.VoiceTurns.Values
+        IReadOnlyDictionary<Guid, VoiceCoaching>? repeats)
+    {
+        var recent = state.VoiceTurns.Values
         .Where(t => t.Role == ChatRoles.User && !t.Restricted && !state.RetiredSessions.Contains(t.SessionId) && (sessionId is null || t.SessionId == sessionId))
         .Select(ForRead)
-        .GroupBy(t => t.SessionId).OrderByDescending(g => g.Max(t => t.At)).Take(30).Select(group => {
+        .GroupBy(t => t.SessionId).OrderByDescending(g => g.Max(t => t.At)).Take(30).ToArray();
+        // Each comparison asks for its session's technical answer times, so they are read together first.
+        if (repeats is not null) state.ReadTrainingAnswerTimes(recent.Where(g => g.Any(t => repeats.ContainsKey(t.Id))).Select(g => g.Key));
+        return recent.Select(group => {
             var turns = group.OrderBy(t => t.At).ThenBy(t => t.Id).Select(t => Label(Measure(t), contextOf(t.Id))).ToArray();
             var timed = turns.Where(t => t.Seconds is > 0).ToArray();
             var pauses = group.Where(t => t.Timing is not null).Select(t => t.Timing!).ToArray();
@@ -68,6 +73,7 @@ public static class SpeechDelivery
                 PaceLabel = PaceTargets.Compare(session.WordsPerMinute, guide.MinimumWordsPerMinute, guide.MaximumWordsPerMinute),
                 QuietLabel = PaceTargets.CompareQuiet(session.PauseRatio, guide.MinimumQuietShare, guide.MaximumQuietShare) };
         }).ToArray();
+    }
     // Stored timing that no longer validates is read as untimed (also used by the Forge VOICE skill map, ADR 0079).
     public static VoiceTurn ForRead(VoiceTurn turn)
     {

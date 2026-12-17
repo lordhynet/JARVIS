@@ -12,9 +12,9 @@ public sealed class RuntimeState
 {
     private Action? trainingLoader;
     [System.Text.Json.Serialization.JsonIgnore] public bool AreTrainingPropertiesLoaded => trainingLoader is null;
-    private Func<Guid, IReadOnlyList<DateTimeOffset>>? answerTimesLoader;
+    private Func<IReadOnlyCollection<Guid>, ILookup<Guid, DateTimeOffset>>? answerTimesLoader;
     private readonly Dictionary<Guid, IReadOnlyList<DateTimeOffset>> answerTimes = [];
-    public void DeferTrainingProperties(Action loader, Func<Guid, IReadOnlyList<DateTimeOffset>>? answerTimes = null)
+    public void DeferTrainingProperties(Action loader, Func<IReadOnlyCollection<Guid>, ILookup<Guid, DateTimeOffset>>? answerTimes = null)
     {
         (trainingLoader, answerTimesLoader) = (loader, answerTimes); this.answerTimes.Clear();
     }
@@ -24,10 +24,21 @@ public sealed class RuntimeState
     /// </summary>
     public IReadOnlyList<DateTimeOffset> TrainingAnswerTimes(Guid sessionId)
     {
-        if (trainingLoader is null || answerTimesLoader is not { } read)
+        if (trainingLoader is null || answerTimesLoader is null)
             return TrainingAttempts.Values.Where(a => a.SessionId == sessionId && !a.Skipped).Select(a => a.SubmittedAt).ToArray();
-        if (!answerTimes.TryGetValue(sessionId, out var times)) answerTimes[sessionId] = times = read(sessionId);
-        return times;
+        ReadTrainingAnswerTimes([sessionId]);
+        return answerTimes[sessionId];
+    }
+    /// <summary>
+    /// Reads several sessions' times together, for a caller about to ask for each: one pass over the history, not one for each session.
+    /// It does nothing when the history is already loaded, or when there is no narrow read.
+    /// </summary>
+    public void ReadTrainingAnswerTimes(IEnumerable<Guid> sessionIds)
+    {
+        if (trainingLoader is null || answerTimesLoader is not { } read) return;
+        var missing = sessionIds.Where(id => !answerTimes.ContainsKey(id)).Distinct().ToArray(); if (missing.Length == 0) return;
+        var times = read(missing);
+        foreach (var id in missing) answerTimes[id] = times[id].ToArray();
     }
     public void LoadTrainingProperties() {
         if (trainingLoader is not { } load) return;

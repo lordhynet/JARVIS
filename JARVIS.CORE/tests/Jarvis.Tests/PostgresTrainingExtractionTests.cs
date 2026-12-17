@@ -3,6 +3,9 @@ using System.Data.Common;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Jarvis.Contracts;
+using Jarvis.Orchestrator.Coaching;
+using Jarvis.Orchestrator.Cqrs;
+using Jarvis.Orchestrator.Cqrs.Coaching;
 using Jarvis.Orchestrator.Runtime;
 using Jarvis.Orchestrator.Sessions;
 using Jarvis.Orchestrator.Training;
@@ -154,6 +157,96 @@ public sealed partial class PostgresSessionTests
         Assert.Equal(4, await store.UpdateAsync(s => { var a = Attempt(session, at.AddMinutes(6)); s.TrainingAttempts.Add(a.Id, a); return s.TrainingAnswerTimes(session).Count(); }));
         await store.UpdateAsync(s => { Assert.Equal(4, s.TrainingAnswerTimes(session).Count()); Assert.False(s.AreTrainingPropertiesLoaded); return true; });
         Assert.Equal(rows.Length + 1, await store.ReadAsync(s => s.TrainingAttempts.Count));
+    }
+
+    private static readonly DateTimeOffset DeliveryStart = new DateTimeOffset(2026, 12, 17, 9, 0, 0, TimeSpan.Zero).AddTicks(1234567);
+
+    /// <summary>Sessions that each hold a spoken answer and its slower repeat, with a different technical answer around them by session number.</summary>
+    private static Dictionary<Guid, int> AddSlowerRepeats(RuntimeState s, int sessions)
+    {
+        static string Words() => string.Join(' ', Enumerable.Repeat("word", 100)) + ".";
+        var ids = new Dictionary<Guid, int>();
+        for (var i = 0; i < sessions; i++)
+        {
+            var session = Guid.NewGuid(); ids[session] = i; var said = DeliveryStart.AddHours(i);
+            Guid Say(string exercise, DateTimeOffset at, double seconds)
+            {
+                var attempt = new CoachingAttempt(Guid.NewGuid(), session, exercise, 1, null, null, null, 1, at, [new(1, Words(), null, at)]); s.CoachingAttempts[attempt.Id] = attempt;
+                var turn = new VoiceTurn(Guid.NewGuid(), session, ChatRoles.User, Words(), seconds, at); s.VoiceTurns[turn.Id] = turn;
+                var record = new VoiceCoaching(Guid.NewGuid(), session, exercise, null, null, null, Guid.NewGuid(), at.AddSeconds(-30), "Completed", turn.Id, attempt.Id);
+                s.VoiceCoachings[record.Id] = record; return turn.Id;
+            }
+            Say("point-first", said, 40); Say(SlowerRepeat.Exercise, said.AddMinutes(2), 50);                // the repeat starts 90 seconds after the answer
+            void Technical(DateTimeOffset at, bool skipped = false, bool deleted = false)
+            {
+                var a = TrainingRowFixture(Guid.NewGuid()) with { SessionId = session, SubmittedAt = at, Skipped = skipped, DeletedAt = deleted ? at.AddMinutes(1) : null };
+                s.TrainingAttempts[a.Id] = a;
+            }
+            switch (i % 6)
+            {
+                case 1: Technical(said.AddTicks(1).ToOffset(TimeSpan.FromHours(5.5))); break;                  // one tick later, at another offset
+                case 2: Technical(said.AddMinutes(1), skipped: true); break;
+                case 3: Technical(said.AddMinutes(1), deleted: true); break;
+                case 4: Technical(said); break;                                                                // a tie: the spoken answer is the one compared
+                case 5: Technical(said.AddSeconds(90).AddTicks(1)); Technical(said.AddHours(-1)); break;       // after the repeat began, and long before
+            }
+        }
+        return ids;
+    }
+    private static bool TechnicalIsLatest(int session) => session % 6 is 1 or 3;
+
+    // E381-1: the overview of up to 30 sessions reads the technical answer times once, and says what the full history would say.
+    [PostgresFact]
+    public async Task The_delivery_overview_reads_every_sessions_answer_times_in_one_query()
+    {
+        await using var database = await TestDatabase.CreateAsync(); var capture = new TrainingCommandCapture();
+        using var root = new PostgresApiFactory(database.ConnectionString, manualAgents: true);
+        using var host = root.WithWebHostBuilder(b => b.ConfigureTestServices(s => {
+            s.RemoveAll<IHostedService>(); s.RemoveAll<IDbContextFactory<SessionDbContext>>();
+            s.AddSingleton<IDbContextFactory<SessionDbContext>>(new TrainingContextFactory(database.ConnectionString, capture));
+        }));
+        var store = host.Services.GetRequiredService<IRuntimeStore>(); Dictionary<Guid, int> sessions = [];
+        await store.UpdateAsync(s =>
+        {
+            sessions = AddSlowerRepeats(s, 30);
+            for (var i = 0; i < 3_000; i++) { var a = TrainingRowFixture(Guid.NewGuid()) with { SessionId = Guid.NewGuid(), SubmittedAt = DeliveryStart.AddMinutes(i) }; s.TrainingAttempts[a.Id] = a; }
+            return true;
+        });
+        async Task<(T Result, int Reads)> Counted<T>(Func<Task<T>> act)
+        {
+            capture.Commands.Clear(); capture.Enabled = true; var result = await act(); capture.Enabled = false;
+            return (result, capture.Commands.Count(c => c.Contains("RuntimeTrainingRows", StringComparison.Ordinal)));
+        }
+        Task<IReadOnlyList<SpeechDeliverySession>> Overview(Guid? only = null) => host.Services.GetRequiredService<IQueryHandler<GetSpeechDelivery, IReadOnlyList<SpeechDeliverySession>>>().HandleAsync(new(only));
+        static string Text(object value) => JsonSerializer.Serialize(value);
+
+        var (overview, reads) = await Counted(() => Overview());
+        Assert.Equal((30, 1), (overview.Count, reads));
+        foreach (var session in overview)
+        {
+            var repeat = Assert.Single(session.Trend, t => t.Repeat is not null).Repeat!;
+            if (TechnicalIsLatest(sessions[session.SessionId])) Assert.Contains("a technical one", repeat.Summary); else Assert.Equal(20, repeat.SlowerByPercent);
+        }
+        var full = await store.ReadAsync(s => { _ = s.TrainingAttempts.Count; return SpeechDelivery.Sessions(s); });
+        Assert.Equal(Text(full), Text(overview));
+
+        // One session still reads only its own, once, and its entry is the same; nothing loads the history.
+        var (one, single) = await Counted(() => Overview(sessions.Keys.First())); Assert.Equal(1, single); Assert.Equal(Text(full.Single(x => x.SessionId == sessions.Keys.First())), Text(Assert.Single(one)));
+        var (loaded, again) = await Counted(() => store.ReadAsync(s => { SpeechDelivery.Sessions(s); SpeechDelivery.Sessions(s); foreach (var id in sessions.Keys) s.TrainingAnswerTimes(id); return s.AreTrainingPropertiesLoaded; }));
+        Assert.Equal((false, 1), (loaded, again));
+        // An answer added in the same callback after the times were read is seen, and the next callback reads again.
+        var plain = sessions.Single(x => x.Value == 0).Key;
+        RepeatPace Pace(RuntimeState s) => SpeechDelivery.Sessions(s).Single(x => x.SessionId == plain).Trend.Single(t => t.Repeat is not null).Repeat!;
+        await store.UpdateAsync(s =>
+        {
+            Assert.Equal(20, Pace(s).SlowerByPercent); var a = TrainingRowFixture(Guid.NewGuid()) with { SessionId = plain, SubmittedAt = DeliveryStart.AddMinutes(1) };
+            s.TrainingAttempts[a.Id] = a; Assert.Contains("a technical one", Pace(s).Summary); return true;
+        });
+        Assert.Contains("a technical one", (await store.ReadAsync(s => Pace(s))).Summary);
+        Assert.Equal(3_031, await store.ReadAsync(s => s.TrainingAttempts.Count));                            // 30 around the sessions, 3,000 others and that one
+        // Outside the callback neither read is allowed.
+        RuntimeState? escaped = null; await host.Services.GetRequiredService<IRuntimeReader>().ReadAsync(s => { escaped = s; return s.Devices.Count; });
+        Assert.Throws<InvalidOperationException>(() => escaped!.TrainingAnswerTimes(plain));
     }
 
     [PostgresFact]
