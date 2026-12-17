@@ -11,7 +11,7 @@ public sealed record LabMistakeEntry(Guid ExerciseId, int ExerciseVersion, strin
 /// <summary>
 /// ADR 0087: the Lab mistake library, derived from the canonical lab attempts at each exercise's current version. A miss opens a
 /// criterion; only a later unassisted attempt that meets it closes it. Attempts from a private interview's session are left out before
-/// anything is worked out, so they neither open nor close a criterion. Nothing is stored, and no solution or prediction is returned.
+/// anything is worked out, also after that interview is deleted, so they neither open nor close a criterion. Nothing is stored, and no solution or prediction is returned.
 /// </summary>
 public static class LabMistakes
 {
@@ -19,7 +19,7 @@ public static class LabMistakes
     {
         var withheld = ExamPolicy.Withheld(state);
         var graded = state.TrainingAttempts.Values.Where(a => LabAttempts.IsLab(a) && !a.Skipped && a.Lab is not null &&
-            !Recordings.RecordedPracticePrivacy.PrivateSession(state, a.SessionId)).ToLookup(a => a.QuestionId);
+            Recordings.RecordedPracticePrivacy.OrdinarySession(state, a.SessionId)).ToLookup(a => a.QuestionId);
         return LabExercises.All
             .Where(e => LabExercises.Current(e.Id) == e && !ExamPolicy.IsWithheld(withheld, e.Id, e.Version))
             .Select(e => new LabMistakeEntry(e.Id, e.Version, e.Key, e.Title, Open(e, graded[e.Id])))

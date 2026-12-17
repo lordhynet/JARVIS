@@ -186,12 +186,12 @@ public sealed class ForgeSkillService(IForgeAvailability feature, IRuntimeReader
 {
     public bool Enabled => feature.Enabled;
 
-    /// <summary>The attempts on these skills' questions that may be read: none from a private interview session.</summary>
+    /// <summary>The attempts on these skills' questions that may be read: none from a private interview session, deleted or not.</summary>
     internal static TrainingAttempt[] Evidence(RuntimeState state, IReadOnlyList<ForgeSkill> skills)
     {
         var questions = skills.SelectMany(s => s.Questions).Select(q => q.QuestionId).ToHashSet();
         return state.TrainingAttempts.Values.Where(a => questions.Contains(a.QuestionId) &&
-            !Recordings.RecordedPracticePrivacy.PrivateSession(state, a.SessionId)).ToArray();
+            Recordings.RecordedPracticePrivacy.OrdinarySession(state, a.SessionId)).ToArray();
     }
 
     public async Task<ForgeSkillMap?> BuildAsync(DateTimeOffset now, CancellationToken ct = default)

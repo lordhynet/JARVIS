@@ -76,8 +76,8 @@ public sealed class ForgeTodayService(IForgeAvailability feature, IForgeProgramm
         // interview session, and Lab attempts never count, so private interview material can't reach the Week view or the spoken briefing.
         return ForgeWeeklySummary.Build(Start(programme, fromDate), Start(programme, today.AddDays(1)), fromDate, today,
             state.Reviews.Values.Where(r => Runtime.LearningOverviewBuilder.General(r.Result)),
-            state.TrainingAttempts.Values.Where(a => a.Lab is null && !Recordings.RecordedPracticePrivacy.PrivateSession(state, a.SessionId)),
-            state.CoachingAttempts.Values.Where(a => !Recordings.RecordedPracticePrivacy.PrivateSession(state, a.SessionId)), state.Goals.Values, now);
+            state.TrainingAttempts.Values.Where(a => a.Lab is null && Recordings.RecordedPracticePrivacy.OrdinarySession(state, a.SessionId)),
+            state.CoachingAttempts.Values.Where(a => Recordings.RecordedPracticePrivacy.OrdinarySession(state, a.SessionId)), state.Goals.Values, now);
     }
 
     private static ForgeBriefing ProjectToday(ForgeProgramme programme, DateTimeOffset at, DateTimeOffset end,

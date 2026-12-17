@@ -11,6 +11,12 @@ public static class RecordedPracticePrivacy
     public static bool PrivatePractice(VoiceCoaching practice) => practice.SourceRecordingId is not null || practice.InterviewRecordId is not null;
     public static bool PrivateCard(LearningItem card) => card.SourceRecordingId is not null || card.InterviewRecordId is not null;
     public static bool PrivateSession(RuntimeState state, Guid session) => state.VoiceCoachings.Values.Any(p => PrivatePractice(p) && p.SessionId == session);
+    /// <summary>
+    /// What general readers may count: an attempt whose session isn't a private interview's and hasn't been retired. Deleting a private
+    /// interview removes its marker but retires the session, so its attempts stay out. Retention retires an ordinary session only
+    /// together with its attempts, so nothing ordinary is lost.
+    /// </summary>
+    public static bool OrdinarySession(RuntimeState state, Guid session) => !state.RetiredSessions.Contains(session) && !PrivateSession(state, session);
     public static ConversationSession Redact(ConversationSession session, DateTimeOffset at) => session with {
         Title = "Removed private interview practice", Status = SessionStatus.Ended, ActiveDeviceId = null, CurrentTask = null,
         Messages = [], Checkpoints = [], Handoff = null, PendingVoiceProjectionIds = [], VoiceSummary = null, UpdatedAt = at
