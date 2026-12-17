@@ -108,3 +108,95 @@ test('exam actions respect disconnects, reveal once and retry by replay', async 
   expect(attempts.length).toBe(2); expect(attempts[1].requestId).toBe(attempts[0].requestId);
   await expect(row).not.toContainText('This exercise is an open exam.');
 });
+
+// ADR 0087: the criteria still to put right, as Core lists them. Routed answers, so no real attempt is made.
+test('lab exercises list what is still to put right, and survive a Core without that list', async ({ page }) => {
+  const id = '0f4a3c52-6f0e-4c55-9b8e-1a7d2c0b5503'; let mistakes = { status: 200, json: [{ exerciseId: id, exerciseVersion: 1, key: 'insertion-sort-three', title: 'Insertion sort by hand',
+    open: [{ criterion: 'Swaps', timesMissed: 2, lastMissedAt: '2026-12-16T12:00:00Z', lastMissedAttemptId: id }, { criterion: 'Result', timesMissed: 1, lastMissedAt: '2026-12-15T12:00:00Z', lastMissedAttemptId: id }] }] };
+  const started = [];
+  await page.route('**/api/lab/v1/labs/mistakes', route => route.fulfill(mistakes));
+  await page.route('**/api/training/drills', route => { started.push(route.request().postDataJSON()); return route.fulfill({ status: 409, json: { title: 'Stopped by the test.' } }); });
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill('browser-test-only-key');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Lab calculators', exact: true }).click();
+  const panel = page.locator('[data-panel=labs]'); const load = panel.getByRole('button', { name: 'Load exercises', exact: true });
+  await load.click();
+  const row = panel.locator('[data-mistake="insertion-sort-three"]');
+  await expect(row).toContainText('Swaps: missed 2 times, last on 16/12/2026'); await expect(row).toContainText('Result: missed once, last on 15/12/2026');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+  await row.getByRole('button', { name: 'Try again', exact: true }).click();
+  await expect.poll(() => started.length).toBe(1); expect(started[0]).toMatchObject({ questionId: id, exam: true });
+
+  mistakes = { status: 200, json: [] }; await load.click(); await expect(row).toHaveCount(0);
+  await expect(panel.getByRole('heading', { name: 'To put right', exact: true })).toHaveCount(0);
+  mistakes = { status: 404, json: { title: 'Not found' } }; await load.click();
+  await expect(panel.locator('[data-exercise="insertion-sort-three"]')).toBeVisible(); await expect(row).toHaveCount(0);
+});
+
+async function openLabs(page) {
+  await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill('browser-test-only-key');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Lab calculators', exact: true }).click();
+  return page.locator('[data-panel=labs]');
+}
+const missed = title => [{ exerciseId: '0f4a3c52-6f0e-4c55-9b8e-1a7d2c0b5503', exerciseVersion: 1, key: 'insertion-sort-three', title,
+  open: [{ criterion: 'Swaps', timesMissed: 1, lastMissedAt: '2026-12-16T12:00:00Z', lastMissedAttemptId: '0f4a3c52-6f0e-4c55-9b8e-1a7d2c0b5503' }] }];
+function deferred() { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; }
+
+// E379-1: a failed read of the mistakes says so and offers another try; it never looks like "nothing to put right".
+test('a failed read of what is still to put right is not shown as an empty list', async ({ page }) => {
+  let answer = r => r.fulfill({ json: missed('Insertion sort by hand') });
+  await page.route('**/api/lab/v1/labs/mistakes', route => answer(route));
+  const panel = await openLabs(page); const load = panel.getByRole('button', { name: 'Load exercises', exact: true });
+  const row = panel.locator('[data-mistake]'), unavailable = panel.getByText("This list couldn't be loaded", { exact: false });
+  const exercise = panel.locator('[data-exercise="insertion-sort-three"]');
+  await load.click(); await expect(row).toHaveCount(1); await expect(unavailable).toHaveCount(0);
+  for (const fail of [r => r.fulfill({ status: 503, json: { title: 'Unavailable' } }), r => r.fulfill({ status: 500, body: 'not json' }), r => r.abort()]) {
+    answer = fail; await load.click();
+    await expect(unavailable).toBeVisible(); await expect(row).toHaveCount(0);
+    await expect(exercise.getByRole('button', { name: 'Start exam', exact: true })).toBeEnabled();
+    answer = r => r.fulfill({ json: missed('Insertion sort by hand') });
+    await panel.getByRole('button', { name: 'Load this list again', exact: true }).click();
+    await expect(row).toHaveCount(1); await expect(unavailable).toHaveCount(0);
+  }
+  // Nothing missed, and a Core without the route: no list and no warning.
+  for (const none of [r => r.fulfill({ json: [] }), r => r.fulfill({ status: 404, json: { title: 'Not found' } })]) {
+    answer = r => r.fulfill({ json: missed('Insertion sort by hand') }); await load.click(); await expect(row).toHaveCount(1);
+    answer = none; await load.click(); await expect(row).toHaveCount(0);
+    await expect(unavailable).toHaveCount(0); await expect(exercise).toBeVisible();
+  }
+  // Disconnecting clears the warning as it clears the list.
+  answer = r => r.fulfill({ status: 503, json: { title: 'Unavailable' } }); await load.click(); await expect(unavailable).toBeVisible();
+  await page.evaluate(() => document.getElementById('disconnect').click()); await expect(unavailable).toHaveCount(0);
+});
+
+// E379-2: only the newest load shows its result or its failure.
+test('an older load of the exercises cannot report its failure over a newer one', async ({ page }) => {
+  const reads = []; let titles = 0;
+  await page.route('**/api/lab/v1/labs/mistakes', route => route.fulfill({ json: missed(`Load ${++titles}`) }));
+  await page.route('**/api/lab/v1/labs/exercises', async route => { const gate = deferred(); reads.push(gate); const fail = await gate.promise;
+    return fail ? route.fulfill({ status: 503, json: { error: fail } }) : route.continue(); });
+  const panel = await openLabs(page); const load = panel.getByRole('button', { name: 'Load exercises', exact: true });
+  const exercise = panel.locator('[data-exercise="insertion-sort-three"]');
+  const startTwo = async () => { const from = reads.length; await page.evaluate(() => {
+    const button = [...document.querySelectorAll('[data-panel=labs] button')].find(b => b.textContent === 'Load exercises');
+    button.disabled = false; button.click(); button.disabled = false; button.click(); });
+    await expect.poll(() => reads.length).toBe(from + 2); return reads.slice(from); };
+  const settled = path => page.waitForResponse(r => r.url().endsWith(path) && r.status() === 503);
+
+  // The older one fails after the newer one is shown: the newer view stays and no error appears.
+  let [older, newer] = await startTwo(); newer.resolve(null); await expect(exercise).toBeVisible();
+  let failed = settled('/labs/exercises'); older.resolve('Older load failed.'); await failed; await page.waitForTimeout(200);
+  await expect(page.getByText('Older load failed.')).toHaveCount(0); await expect(exercise).toBeVisible(); await expect(panel.locator('[data-mistake]')).toHaveCount(1);
+
+  // The older one fails first: still silent, and the newer one decides. Here it fails too, and that is reported.
+  [older, newer] = await startTwo(); failed = settled('/labs/exercises'); older.resolve('Older load failed.'); await failed; await page.waitForTimeout(200);
+  await expect(page.getByText('Older load failed.')).toHaveCount(0);
+  newer.resolve('Newest load failed.'); await expect(page.getByText('Newest load failed.')).toBeVisible();
+
+  // A load still running when the owner disconnects reports nothing.
+  const from = reads.length; await load.click(); await expect.poll(() => reads.length).toBe(from + 1);
+  await page.evaluate(() => document.getElementById('disconnect').click());
+  failed = settled('/labs/exercises'); reads.at(-1).resolve('Late failure.'); await failed; await page.waitForTimeout(200);
+  await expect(page.getByText('Late failure.')).toHaveCount(0); await expect(exercise).toHaveCount(0);
+});
