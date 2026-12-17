@@ -11,6 +11,7 @@ public static class RuntimeEndpoints
         app.MapStoryEndpoints();
         app.MapInterviewEndpoints();
         app.MapCareerEndpoints();
+        app.MapHouseholdEndpoints();
         app.MapWorkflowEndpoints();
         app.MapToolEndpoints();
         app.MapIntegrationEndpoints();
