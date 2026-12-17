@@ -143,16 +143,16 @@ Raw values: `claude-review/EVIDENCE_SLOWER_REPEAT_2026-12-17.json`.
 `Measure_delivery_overview_with_training_history`: the overview of 30 sessions, each with a slower repeat, on the same kind of setup with 5
 warm-up and 50 measured samples per size. Each cell is p50 / p95.
 
-| Training attempts | Whole history loaded first | One query for each session | One query for all 30 |
-|---|---|---|---|
-| 0 | 122 / 360 ms | 187 / 308 ms | 124 / 275 ms |
-| 500 | 209 / 448 ms | 250 / 410 ms | 115 / 181 ms |
-| 2,000 | 538 / 804 ms | 539 / 821 ms | 129 / 212 ms |
-| 10,000 | 2232 / 3182 ms | 1836 / 3079 ms | 192 / 486 ms |
+| Training attempts | First run: whole history loaded | One query for each session | Second run: whole history loaded | One query for all 30 |
+|---|---|---|---|---|
+| 0 | 108 / 193 ms | 187 / 308 ms | 122 / 360 ms | 124 / 275 ms |
+| 500 | 151 / 221 ms | 250 / 410 ms | 209 / 448 ms | 115 / 181 ms |
+| 2,000 | 360 / 561 ms | 539 / 821 ms | 538 / 804 ms | 129 / 212 ms |
+| 10,000 | 1,547 / 2,348 ms | 1,836 / 3,079 ms | 2,232 / 3,182 ms | 192 / 486 ms |
 
-Loading the whole history first is how the overview worked before the times were read on their own. One query for each session, the first
-version of that change, was slower than loading everything. The overview now reads all its sessions' times in one query. The columns come
-from two runs on a busy host (the first and last from the second run; the whole-history p50 at 10,000 was 1,547 ms in the first), so treat
-them as approximate. At 10,000 attempts the p95 is above 250 ms.
+Loading the whole history is how the overview worked before the times were read on their own. Compare each version with the whole-history
+column of its own run, because the host was busy and the two runs differ. One query for each session, the first version of that change, had
+a higher p50 than loading everything at every size. The overview now reads all its sessions' times in one query. At 10,000 attempts its p95
+is still above 250 ms.
 
 Raw values: `claude-review/EVIDENCE_DELIVERY_OVERVIEW_2026-12-17.json`.
