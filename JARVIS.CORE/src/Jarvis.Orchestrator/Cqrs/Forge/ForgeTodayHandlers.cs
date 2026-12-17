@@ -61,3 +61,17 @@ public sealed class ForgeSkillQueries(ForgeSkillService skills, IForgeAvailabili
         return (await skills.BuildAsync(clock.GetUtcNow(), ct))!;
     }
 }
+
+public sealed record GetForgeConcepts : IQuery<ForgeConceptGraph>;
+
+/// <summary>ADR 0088: the concept graph over existing content and evidence, from one state read; read-only.</summary>
+public sealed class ForgeConceptQueries(Jarvis.Orchestrator.Runtime.IRuntimeReader runtime, IForgeAvailability feature, TimeProvider clock) :
+    IQueryHandler<GetForgeConcepts, ForgeConceptGraph>
+{
+    public Task<ForgeConceptGraph> HandleAsync(GetForgeConcepts query, CancellationToken ct = default)
+    {
+        ForgeProgrammePolicy.RequireEnabled(feature);
+        var now = clock.GetUtcNow();
+        return runtime.ReadAsync(s => ForgeConcepts.Build(s, now), ct);
+    }
+}
