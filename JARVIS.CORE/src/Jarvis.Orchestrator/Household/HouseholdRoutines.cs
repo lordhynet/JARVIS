@@ -1,5 +1,6 @@
 using System.Globalization;
 using Jarvis.Contracts;
+using Jarvis.Orchestrator.Domains;
 using Jarvis.Orchestrator.Runtime;
 using Jarvis.Orchestrator.Training;
 
@@ -74,11 +75,69 @@ public static class HouseholdRoutines
 
     public static IReadOnlyList<int> TickedToday(HouseholdRoutine routine, DateTimeOffset at) => routine.TickedOn == Today(routine, at) ? routine.Ticks : [];
 
+    /// <summary>
+    /// When the routine falls on a local date: the agent schedule's rule, so a time skipped by the spring change is an hour later and a
+    /// time that happens twice in autumn is the first of the two.
+    /// </summary>
+    public static DateTimeOffset DueAt(HouseholdRoutine routine, DateOnly date)
+    {
+        var zone = TrainingProjection.Zone(routine.TimeZone); var local = date.ToDateTime(routine.Time);
+        if (zone.IsInvalidTime(local)) local = local.AddHours(1);
+        return new DateTimeOffset(local, zone.IsAmbiguousTime(local) ? zone.GetAmbiguousTimeOffsets(local).Max() : zone.GetUtcOffset(local)).ToUniversalTime();
+    }
+
+    internal static bool AllTicked(HouseholdRoutine routine, DateOnly date) => routine.TickedOn == date && routine.Ticks.Count == routine.Steps.Count;
+
     public static HouseholdRoutineView View(HouseholdRoutine r, DateTimeOffset at)
     {
         var today = Today(r, at); var ticked = TickedToday(r, at);
         return new(r.Id, r.Title, r.Steps, r.Days, r.Time, r.TimeZone, r.Reminder, r.Enabled, r.VoiceAllowed, today,
             r.Enabled && r.Days.Contains(today.DayOfWeek), ticked, ticked.Count == r.Steps.Count, r.Revision, r.UpdatedAt);
+    }
+}
+
+/// <summary>ADR 0086 §4: when a routine's reminder is due and what ends it. The notice never holds the owner's words.</summary>
+public static class HouseholdReminders
+{
+    public const string Title = "A household routine is due";
+    public static readonly TimeSpan Window = TimeSpan.FromMinutes(30), Life = TimeSpan.FromHours(2);
+
+    public static Guid NoticeId(Guid routineId, DateOnly date) =>
+        DomainPolicy.StableId($"household-routine-v1:{routineId:N}:{date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}");
+
+    /// <summary>
+    /// The local date to remind for now, or null. Yesterday counts too: a routine at 23:50 is still within its half hour just after
+    /// midnight. There is one reminder for each local date at most.
+    /// </summary>
+    public static DateOnly? DueDate(HouseholdRoutine routine, DateTimeOffset at)
+    {
+        if (routine is not { DeletedAt: null, Enabled: true, Reminder: true }) return null;
+        var today = HouseholdRoutines.Today(routine, at);
+        foreach (var date in new[] { today, today.AddDays(-1) })
+        {
+            if (!routine.Days.Contains(date.DayOfWeek) || routine.RemindedOn >= date || HouseholdRoutines.AllTicked(routine, date)) continue;
+            var due = HouseholdRoutines.DueAt(routine, date);
+            if (at >= due && at - due <= Window) return date;
+        }
+        return null;
+    }
+
+    /// <summary>The change takes away the reminder's reason: the last step is ticked, or the routine no longer asks for it as it was.</summary>
+    public static bool Ends(HouseholdRoutine before, HouseholdRoutine after, DateTimeOffset at) =>
+        after is not { DeletedAt: null, Enabled: true, Reminder: true } || after.Time != before.Time || after.TimeZone != before.TimeZone ||
+        !after.Days.SequenceEqual(before.Days) || !after.Steps.SequenceEqual(before.Steps) || HouseholdRoutines.AllTicked(after, HouseholdRoutines.Today(after, at));
+
+    public static void Raise(RuntimeState state, HouseholdRoutine routine, DateOnly date, DateTimeOffset at)
+    {
+        var id = NoticeId(routine.Id, date);
+        state.AgentOutbox.TryAdd(id, new(id, Guid.Empty, Title, at, at, HouseholdRoutines.DueAt(routine, date) + Life, Category: NotificationCategories.Agent));
+    }
+
+    /// <summary>Expires the latest reminder if it is unread. Release and push both skip an expired notice.</summary>
+    public static void Expire(RuntimeState state, HouseholdRoutine before, DateTimeOffset at)
+    {
+        if (before.RemindedOn is { } date && state.AgentOutbox.TryGetValue(NoticeId(before.Id, date), out var notice) && !notice.Read && notice.ExpiresAt > at)
+            state.AgentOutbox[notice.Id] = notice with { ExpiresAt = at };
     }
 }
 
@@ -148,8 +207,28 @@ public sealed class HouseholdRoutineService(ICoreTransaction transaction, TimePr
         Guard.Require(found is not null, 404, "There's no routine with that id.");
         if (found!.DeletedAt is not null) return true;
         RequireRevision(found, expectedRevision);
-        await w.SaveHouseholdRoutineAsync(HouseholdRoutines.Deleted(found, clock.GetUtcNow()));
+        var at = clock.GetUtcNow();
+        await w.SaveHouseholdRoutineAsync(HouseholdRoutines.Deleted(found, at));
+        HouseholdReminders.Expire(w.Runtime, found, at);
         return true;
+    }, ct);
+
+    /// <summary>
+    /// ADR 0086 §4: adds the reminders that are due, each with its routine's last reminded date in the same transaction, so a restart, a
+    /// second host or a cleared notice can't add another. They are ordinary notices: quiet hours and the agent pause hold them. Returns how
+    /// many were added.
+    /// </summary>
+    public Task<int> RemindAsync(CancellationToken ct) => transaction.ExecuteAsync(async w =>
+    {
+        var at = clock.GetUtcNow(); var added = 0;
+        foreach (var routine in await w.ListHouseholdRoutinesAsync(Owner))
+        {
+            if (HouseholdReminders.DueDate(routine, at) is not { } date) continue;
+            await w.SaveHouseholdRoutineAsync(routine with { RemindedOn = date, Revision = routine.Revision + 1 });
+            HouseholdReminders.Raise(w.Runtime, routine, date, at);
+            added++;
+        }
+        return added;
     }, ct);
 
     private Task<HouseholdRoutineView> ChangeAsync(Guid id, int expectedRevision, Func<HouseholdRoutine, DateTimeOffset, HouseholdRoutine> change, CancellationToken ct) =>
@@ -160,6 +239,7 @@ public sealed class HouseholdRoutineService(ICoreTransaction transaction, TimePr
             RequireRevision(current!, expectedRevision);
             var at = clock.GetUtcNow(); var changed = change(current!, at);
             await w.SaveHouseholdRoutineAsync(changed);
+            if (HouseholdReminders.Ends(current!, changed, at)) HouseholdReminders.Expire(w.Runtime, current!, at);
             return HouseholdRoutines.View(changed, at);
         }, ct);
 
