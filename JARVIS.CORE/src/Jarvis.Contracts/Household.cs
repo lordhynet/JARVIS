@@ -27,6 +27,15 @@ public sealed record UpdateHouseholdRoutineRequest(int ExpectedRevision, Househo
 /// <summary>Ticks or unticks one step (from 1). <paramref name="Date"/> is the date the owner was looking at; another date is refused.</summary>
 public sealed record TickHouseholdStepRequest(int ExpectedRevision, int Step, bool Done, DateOnly Date);
 
+/// <summary>
+/// ADR 0086 §6: what voice may read, only from routines the owner allows. The list has no step text. <c>LeftOut</c> is how many come after
+/// this page, and <c>ContinueAfter</c> is the id to pass to get them.
+/// </summary>
+public sealed record VoiceRoutineList(IReadOnlyList<VoiceRoutineSummary> Routines, int Total, int LeftOut, Guid? ContinueAfter);
+public sealed record VoiceRoutineSummary(Guid Id, string Title, string Time, int StepsDone, int Steps);
+public sealed record VoiceRoutineSteps(Guid Id, string Title, IReadOnlyList<VoiceRoutineStep> Steps, int Total, int? NextStep);
+public sealed record VoiceRoutineStep(int Number, string Text, bool Done);
+
 /// <summary>A routine as it stands today: the local date, whether it is due on this weekday, and the steps ticked today (from 1).</summary>
 public sealed record HouseholdRoutineView(Guid Id, string Title, IReadOnlyList<string> Steps, IReadOnlyList<DayOfWeek> Days, TimeOnly Time,
     string TimeZone, bool Reminder, bool Enabled, bool VoiceAllowed, DateOnly Today, bool DueToday, IReadOnlyList<int> TickedToday,
