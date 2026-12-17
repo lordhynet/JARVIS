@@ -56,6 +56,7 @@ public static class RetentionCatalog
         ["HostingState"] = new(RetentionClass.Hosting, "no personal data; never exported; kept through erasure (ADR 0078)"),
         ["GeneratedPracticeQuestions"] = Cascade("their retired conversation (text purged)"),
         ["InterviewRecords"] = Owner(), ["InterviewQuestions"] = Owner(), ["JobApplications"] = Owner(),
+        ["HouseholdRoutines"] = Owner("kept until deleted; then only the ids of the last 100"),
         ["InterviewRecordings"] = Aged("RecordingRetention: audio after 30 days"),
         ["RecordingChunks"] = Aged("RecordingRetention: audio after 30 days"),
         ["LabNotebooks"] = Owner(), ["LabNotebookOverlays"] = Owner(), ["LabPlanRevisions"] = Owner(), ["LabDerivedItems"] = Owner(),
