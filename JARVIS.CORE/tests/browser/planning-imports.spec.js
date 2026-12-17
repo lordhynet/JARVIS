@@ -1,6 +1,8 @@
 const { test, expect } = require('@playwright/test');
 const { randomUUID } = require('node:crypto');
 const headers = { 'X-Jarvis-Key': 'browser-test-only-key' };
+// Always ahead of today: Core expires an active goal once its deadline passes, which can happen in the middle of a test.
+const inDays = days => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 11) + '10:00';
 async function connect(page) { await page.goto('/'); await page.getByLabel('API key', { exact: true }).fill('browser-test-only-key'); await page.getByLabel('Owner key (optional)', { exact: true }).fill('browser-test-only-owner-management-123456789'); await page.getByRole('button', { name: 'Connect', exact: true }).click(); }
 
 test('deleted archive source stays cleared when an earlier detail response arrives', async ({ page }) => {
@@ -32,7 +34,7 @@ test('persistent goal can be saved, updated and deleted without cloud consent', 
   await connect(page); await page.getByRole('button', { name: 'Goals & automation', exact: true }).click(); const panel = page.locator('[data-panel=planning]');
   const title = 'Goal ' + randomUUID(); await panel.getByLabel('Goal title', { exact: true }).fill(title); await panel.getByLabel('Goal context and next step').fill('Explain one genuine project clearly.');
   await panel.getByLabel('Goal workflow', { exact: true }).selectOption('practice-reminder');
-  await panel.getByLabel('Next goal review').fill('2026-12-01T10:00'); await panel.getByLabel('Goal deadline').fill('2026-12-10T10:00');
+  await panel.getByLabel('Next goal review').fill(inDays(7)); await panel.getByLabel('Goal deadline').fill(inDays(21));
   await panel.getByRole('button', { name: 'Save persistent goal', exact: true }).click();
   const row = panel.locator('.list-item').filter({ has: page.getByText(title, { exact: true }) }); await expect(row).toContainText('Active');
   await row.getByRole('button', { name: 'Update goal progress', exact: true }).click(); await panel.getByLabel('Goal state', { exact: true }).selectOption('Completed');
