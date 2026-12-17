@@ -43,10 +43,11 @@ public static class SpeechDelivery
         // The context of each turn: from the caller (a scenario debrief knows its scenario), else from the linked coaching record.
         var linked = contextOf is null ? PaceTargets.LinkedTurns(state) : null;
         string? ContextOf(Guid turn) => contextOf is not null ? contextOf(turn) : linked!.GetValueOrDefault(turn);
-        return SessionsCore(state, sessionId, ContextOf);
+        return SessionsCore(state, sessionId, ContextOf, contextOf is null ? SlowerRepeat.Answers(state) : null);
     }
 
-    private static IReadOnlyList<SpeechDeliverySession> SessionsCore(RuntimeState state, Guid? sessionId, Func<Guid, string?> contextOf) => state.VoiceTurns.Values
+    private static IReadOnlyList<SpeechDeliverySession> SessionsCore(RuntimeState state, Guid? sessionId, Func<Guid, string?> contextOf,
+        IReadOnlyDictionary<Guid, VoiceCoaching>? repeats) => state.VoiceTurns.Values
         .Where(t => t.Role == ChatRoles.User && !t.Restricted && !state.RetiredSessions.Contains(t.SessionId) && (sessionId is null || t.SessionId == sessionId))
         .Select(ForRead)
         .GroupBy(t => t.SessionId).OrderByDescending(g => g.Max(t => t.At)).Take(30).Select(group => {
@@ -57,7 +58,8 @@ public static class SpeechDelivery
                 timed.Length > 0 ? Math.Round(timed.Sum(t => t.Words) * 60d / timed.Sum(t => t.Seconds!.Value), 1) : null,
                 turns.Sum(t => t.Fillers), turns.Sum(t => t.FirstPersonSingular), turns.Sum(t => t.FirstPersonPlural),
                 pauses.Length > 0 ? Math.Round(pauses.Sum(t => t.QuietSeconds) / pauses.Sum(t => t.AudioSeconds), 3) : null,
-                Math.Round(turns.Average(t => t.OpeningScore), 2), turns.TakeLast(100).ToArray());
+                Math.Round(turns.Average(t => t.OpeningScore), 2), turns.TakeLast(100)
+                    .Select(t => repeats?.GetValueOrDefault(t.TurnId) is { } repeat ? t with { Repeat = SlowerRepeat.Compare(state, repeat) } : t).ToArray());
             // ADR 0071 §2b: a session-level comparison only when every timed turn resolves to the same single context.
             var contexts = timed.Select(t => t.PaceContext).Distinct().ToArray();
             if (timed.Length == 0 || contexts.Length != 1 || contexts[0] is not { } context) return session;
