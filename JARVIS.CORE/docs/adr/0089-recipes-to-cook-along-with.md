@@ -1,0 +1,108 @@
+# ADR 0089: recipes to cook along with (requirement §13)
+
+Status: **proposed** (17 December 2026). Design only. Requirement §13 asks for "Cooking/baking guidance" and says to "avoid unsafe
+unattended cooking/heating automation". ADR 0086 left this to its own design. Each slice needs its own exact-source review.
+
+## Context
+
+- JARVIS can already talk about cooking, and timers (ADR 0072) cover the waiting. What is missing is a recipe that stays put: the steps
+  are in the conversation, so the owner loses their place when it ends, and has to ask for the recipe again next time.
+- Hands are busy or dirty while cooking, so moving to the next step has to work by voice.
+- Household routines (ADR 0086) already settled how to store the owner's own steps, page them into the voice limit of 6,000 bytes, and
+  ask for consent before voice reads them. A recipe isn't a routine, though: it has ingredients and waiting times, it has no weekday or
+  reminder, and it needs a place in the steps rather than ticks.
+
+## Decision (proposed)
+
+1. **A recipe is the owner's own text.** A title, how much it makes, 1 to 40 ingredient lines, and 1 to 30 ordered steps. A step may
+   have a waiting time in whole minutes. JARVIS never invents, completes or corrects a saved recipe.
+
+2. **Limits:** 100 recipes; 80 characters for a title and for how much it makes, 120 for an ingredient, 400 for a step; a waiting time
+   from 1 minute to 24 hours, which is the timer's limit. Plain text without control characters. An ingredient is one line of text, so
+   amounts are read out as written and never scaled.
+
+3. **Cooking keeps one place.** Starting a recipe stores the current step and the time. The owner can move to any step, finish or stop.
+   - Only one recipe is being cooked at a time. Starting another one while one is open is refused, and names the open one.
+   - The place is kept for 12 hours after the last move, then reads as not cooking.
+   - Editing the steps ends the cooking, because the place is a step number.
+   - There is no history, rating or streak.
+
+4. **It never acts.** A recipe has no link to Home Assistant, device commands or agent workflows, and no field that could hold one. "Heat
+   the oven to 200°C" is only text for the owner.
+
+5. **Timers stay separate.** A step shows its waiting time. The browser offers a button that sets an ordinary timer through the existing
+   route, and voice uses the existing `core_timer` tool after the owner says yes. A timer never starts by itself and never moves to the
+   next step. The recipe code doesn't call the timer service.
+
+6. **Food safety is fixed text, not advice from a model.**
+   - The recipe panel shows a short authored list: cooking meat through, keeping raw and cooked food apart, cooling and reheating
+     leftovers, and not leaving heat unattended. Each line names its source, the UK Food Standards Agency, with the date it was checked.
+     The wording and any temperature are checked against that source in the slice that adds them, and reviewed there.
+   - The voice tool returns the lines on request. Its description tells the model not to say that food is cooked or safe from a
+     description, and to give those lines instead.
+   - JARVIS doesn't detect allergens, and the panel says so. This guidance in a tool description lowers the risk of a wrong answer, but
+     can't guarantee what a model says.
+
+7. **Voice needs consent for each recipe,** off by default, as with routines. One tool, `core_recipe`:
+
+   | Action | What it does | Changes anything? |
+   |---|---|---|
+   | `list` | Allowed recipes, with titles and which one is being cooked | No |
+   | `ingredients` | Ingredient lines from a given line | No |
+   | `step` | One step with its number, the total and any waiting time | No |
+   | `safety` | The fixed lines | No |
+   | `go` | Starts cooking at step 1, or moves to a given step | Yes |
+   | `finish` | Ends the cooking | Yes |
+
+   - `go` names the step number, not "next", so a repeated call leaves the place where it is.
+   - `go` and `finish` need the latest captured, unrestricted speech, like the other voice writes. Every action needs live, unlocked audio.
+   - Every result is measured on the real serialized bytes, as ADR 0086 §6 does, with whole lines per page and the next line to ask for.
+   - A recipe without consent is neither listed nor counted, and asking for it gives the same answer as an unknown id.
+
+8. **Storage: its own small table, `Recipes`, added by a migration,** for the reasons in ADR 0086 §7. One row per recipe, through the
+   existing `ICoreTransaction`. The same rules apply: revisions, request ids for replay, ids kept after deletion until full erasure so an
+   old request can't bring a recipe back, and reads that load only live rows and the row asked for. It is in the owner export, full
+   erasure and the retention catalogue. There is no model call or cost.
+
+   Recipes don't share the routines table. That would mix two rule sets in one row type, and a build that knows only routines would read
+   recipes as broken routines.
+
+## Rollback
+
+As ADR 0086: an earlier build refuses to start against a database with a migration it doesn't know, so going back means a newer build.
+`Down` refuses while the table has a row. The deploy rehearsal must show the previous image refusing a restored copy, and the recipe and
+the cooking place unchanged afterwards.
+
+## Checks the slices must carry
+
+- Each limit at and just past its boundary, replay, a reused id with other input, a stale revision, and a deleted recipe that stays
+  deleted after 100 newer deletions and a restart, on memory and PostgreSQL.
+- Cooking: a second recipe is refused while one is open; two requests to start different recipes at once leave one open; the place
+  survives a restart and lapses after 12 hours; an edit to the steps ends it, and a new title doesn't.
+- `go` twice with the same step changes nothing the second time. `go` and `finish` are refused without fresh speech.
+- Voice size through the real tool: the longest recipes, in ASCII and in the characters that escape to the most bytes. Each page is at
+  most 6,000 bytes, and following the pages gives every line exactly once.
+- Consent: a recipe without it is absent from every action and every count, including when it is the one being cooked.
+- Browser, at both sizes: an older list never brings back a deleted recipe, and text typed during a save is never lost (E386-1, E386-2).
+- A timer is set only by the button or a spoken yes, and cooking state never creates one.
+- The old-build, `Down`, export, erasure and retention tests of ADR 0086.
+- An architecture test: the recipe code has no reference to device commands, Home Assistant, workflows or timers.
+
+## Slices
+
+1. The table and migration, owner routes, cooking state, export, erasure and retention.
+2. The browser panel, with the safety lines and the timer button.
+3. The voice tool.
+
+## Owner questions
+
+1. **Asking for a recipe:** should "save that recipe" turn the conversation into a saved draft? That would be a paid model call with its
+   own consent, so it isn't in these slices.
+2. **Amounts:** is reading amounts as written enough, or do you want "double it"? Scaling needs amounts and units as separate fields.
+
+## Rejected
+
+- **A routine with ingredients:** routines have weekdays and reminders, and ticks don't hold a place in the steps.
+- **Moving to the next step when a timer ends:** the food may not be ready, and it makes the sequence run without the owner.
+- **Importing recipes from web pages:** it needs the source rules of ADR 0047 and raises copyright questions. Pasting text works today.
+- **Letting a model judge whether food is done:** it can't see, smell or measure it.
