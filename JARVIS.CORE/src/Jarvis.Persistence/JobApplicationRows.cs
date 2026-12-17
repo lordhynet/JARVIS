@@ -25,15 +25,16 @@ public sealed class JobApplicationRow
     public DateTimeOffset UpdatedAt { get; set; }
     public int Revision { get; set; }
     public DateTimeOffset? DeletedAt { get; set; }
+    public DateOnly? InterviewOn { get; set; }
     public JobApplication Contract() => new(OwnerScope, Id, RequestId, GoalId, Company, Role, Link, Status,
         JsonSerializer.Deserialize<JobApplicationStatusChange[]>(HistoryJson) ?? [], AppliedOn, NextFollowUp, Contact, Notes,
-        InterviewRecordIdsJson is null ? null : JsonSerializer.Deserialize<Guid[]>(InterviewRecordIdsJson), CreatedAt, UpdatedAt, Revision, DeletedAt);
+        InterviewRecordIdsJson is null ? null : JsonSerializer.Deserialize<Guid[]>(InterviewRecordIdsJson), CreatedAt, UpdatedAt, Revision, DeletedAt, InterviewOn);
     public void Apply(JobApplication a)
     {
         OwnerScope = a.OwnerScope; Id = a.Id; RequestId = a.RequestId; GoalId = a.GoalId; Company = a.Company; Role = a.Role; Link = a.Link; Status = a.Status;
         HistoryJson = JsonSerializer.Serialize(a.History); AppliedOn = a.AppliedOn; NextFollowUp = a.NextFollowUp; Contact = a.Contact; Notes = a.Notes;
         InterviewRecordIdsJson = a.InterviewRecordIds is null ? null : JsonSerializer.Serialize(a.InterviewRecordIds);
-        CreatedAt = a.CreatedAt; UpdatedAt = a.UpdatedAt; Revision = a.Revision; DeletedAt = a.DeletedAt;
+        CreatedAt = a.CreatedAt; UpdatedAt = a.UpdatedAt; Revision = a.Revision; DeletedAt = a.DeletedAt; InterviewOn = a.InterviewOn;
     }
     public static void Configure(ModelBuilder model) => model.Entity<JobApplicationRow>(b =>
     {

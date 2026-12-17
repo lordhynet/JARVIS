@@ -78,6 +78,25 @@ public sealed class JobApplicationService(ICoreTransaction transaction, TimeProv
         return moved;
     }, ct);
 
+    /// <summary>
+    /// ADR 0090 §1: sets or clears the next interview date at the expected revision. A new date is from today to a year ahead in the owner's
+    /// time zone, and only for an open application; clearing is always allowed. A date that has passed stays until it is changed.
+    /// </summary>
+    public Task<JobApplication> SetInterviewDateAsync(Guid id, SetInterviewDateRequest request, CancellationToken ct) => transaction.ExecuteAsync(async w =>
+    {
+        var current = Current(await w.ReadJobApplicationAsync(Owner, id), request.ExpectedRevision);
+        var now = clock.GetUtcNow();
+        if (request.InterviewOn is { } date)
+        {
+            Guard.Require(current.Status is not (Rejected or Withdrawn), 409, "That application is closed, so it can't have an interview date.");
+            var today = LocalDate(now, w.Runtime.AgentControls.TimeZone);
+            Guard.Require(date >= today && date <= today.AddDays(InterviewDaysAhead), 400, $"The interview date must be from today to {InterviewDaysAhead} days ahead.");
+        }
+        var updated = current with { InterviewOn = request.InterviewOn, UpdatedAt = now, Revision = current.Revision + 1 };
+        await w.SaveJobApplicationAsync(updated);
+        return updated;
+    }, ct);
+
     /// <summary>Soft-deletes at the expected revision. Deleting an already deleted application is a no-op.</summary>
     public Task<bool> DeleteAsync(Guid id, int expectedRevision, CancellationToken ct) => transaction.ExecuteAsync(async w =>
     {
@@ -105,7 +124,7 @@ public sealed class JobApplicationService(ICoreTransaction transaction, TimeProv
 
     private JobApplicationFollowUp[] Due(IEnumerable<JobApplication> applications, string timeZone)
     {
-        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(clock.GetUtcNow(), Training.TrainingProjection.Zone(timeZone)).DateTime);
+        var today = LocalDate(clock.GetUtcNow(), timeZone);
         return applications.Where(a => a.DeletedAt is null && a.Status is not (Rejected or Withdrawn) && a.NextFollowUp is { } due && due <= today)
             .OrderBy(a => a.NextFollowUp).ThenBy(a => a.Company, StringComparer.OrdinalIgnoreCase).ThenBy(a => a.Id)
             .Select(a => new JobApplicationFollowUp(a, today.DayNumber - a.NextFollowUp!.Value.DayNumber)).ToArray();
@@ -119,7 +138,7 @@ public sealed class JobApplicationService(ICoreTransaction transaction, TimeProv
     public Task<int> RaiseDueNoticesAsync(CancellationToken ct) => transaction.ExecuteAsync(async w =>
     {
         var state = w.Runtime; var now = clock.GetUtcNow();
-        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, Training.TrainingProjection.Zone(state.AgentControls.TimeZone)).DateTime);
+        var today = LocalDate(now, state.AgentControls.TimeZone);
         var added = 0;
         foreach (var application in (await w.ListJobApplicationsAsync(Owner)).Where(a => a.DeletedAt is null && a.Status is not (Rejected or Withdrawn) &&
                      a.NextFollowUp is { } due && due <= today))
@@ -132,6 +151,9 @@ public sealed class JobApplicationService(ICoreTransaction transaction, TimeProv
         }
         return added;
     }, ct);
+
+    private static DateOnly LocalDate(DateTimeOffset at, string timeZone) =>
+        DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(at, Training.TrainingProjection.Zone(timeZone)).DateTime);
 
     private static Guid NoticeId(JobApplication application) =>
         Workflows.AgentRuntime.StableId($"career-follow-up-v1:{application.Id:N}:{application.NextFollowUp:yyyy-MM-dd}");

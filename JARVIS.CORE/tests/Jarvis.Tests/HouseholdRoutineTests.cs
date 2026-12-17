@@ -82,7 +82,9 @@ public sealed partial class PostgresSessionTests
         }
         Assert.Equal(before, await Snapshot());
 
-        // Going down refuses while a routine is stored, and works on an empty table.
+        // Going down refuses while a routine is stored, and works on an empty table. Later migrations go down first.
+        await using (var db = SchemaContext(database.ConnectionString)) await db.Database.GetService<IMigrator>().MigrateAsync("20261217043629_HouseholdRoutines");
+        before = await Snapshot();
         await using (var db = SchemaContext(database.ConnectionString))
         {
             var refused = await Assert.ThrowsAsync<PostgresException>(() => db.Database.GetService<IMigrator>().MigrateAsync(BeforeHouseholdRoutines));
