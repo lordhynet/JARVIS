@@ -116,3 +116,24 @@ whole learning store (1.75 s p95 at 10,000).
 
 Raw samples and plans: `claude-review/EVIDENCE_LEARNING_PERF_2026-12-07.json`, `EVIDENCE_LEARNING_PORTS_2026-12-07.json` and
 `EVIDENCE_LEARNING_HOT_PATHS_2026-12-07.json`.
+
+## Slower repeat comparison (ADR 0085), 17 December 2026
+
+`Measure_slower_repeat_with_training_history`: isolated PostgreSQL 17 on a shared workstation, synthetic attempts with one answer of about
+1,500 characters each, 5 warm-up and 50 measured samples per size. Each cell is p50 / p95.
+
+The comparison needs to know whether a technical answer came after the practice answer. At first it loaded the whole training history to
+find out, inside the coaching update, which other writers wait for. It now reads only that session's submission times.
+
+| Training attempts | Save, ordinary exercise | Save, slower repeat: before | After | Ask again: before | After |
+|---|---|---|---|---|---|
+| 0 | 93 / 233 ms | 78 / 110 ms | 113 / 315 ms | 64 / 95 ms | 84 / 324 ms |
+| 500 | 77 / 130 ms | 132 / 179 ms | 89 / 119 ms | 124 / 165 ms | 75 / 101 ms |
+| 2,000 | 75 / 140 ms | 397 / 707 ms | 99 / 162 ms | 379 / 603 ms | 89 / 136 ms |
+| 10,000 | 63 / 106 ms | 1826 / 2518 ms | 143 / 252 ms | 1812 / 2266 ms | 129 / 259 ms |
+
+10,000 attempts is the limit. The ordinary column is from the second run. The host was busy and noisy: in the second run the p95 with no
+history at all was over 250 ms, so treat the p95 values as approximate. The query still reads every attempt row to find the session, so the
+cost still grows with history, at a much lower rate. No index was added.
+
+Raw values: `claude-review/EVIDENCE_SLOWER_REPEAT_2026-12-17.json`.
