@@ -65,7 +65,9 @@ exact-source review.
 
 7. **Storage: its own small table, `HouseholdRoutines`, added by a migration.** One row per routine, holding the owner scope, the
    revision, the request id for replay, and the routine with its ticks and last reminded date. It is read and written through the existing
-   `ICoreTransaction`, as job applications are, so a tick and the notice it expires commit together. It is owner data in the retention
+   `ICoreTransaction`, as job applications are, so a tick and the notice it expires commit together. Deleting a routine removes its
+   words, days and settings, and keeps its ids and times until full erasure: without them, an old repeat of the request that created it
+   would bring it back with its reminder and voice consent. Those rows aren't listed, exported or counted towards the 20. It is owner data in the retention
    catalogue (kept until deleted), and it is added to the owner export and to full erasure. There is no model call or cost.
 
    | Option | What an older build does | Verdict |
