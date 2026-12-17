@@ -5,6 +5,7 @@ using Jarvis.Orchestrator.Sessions;
 using Microsoft.EntityFrameworkCore;
 using Jarvis.Orchestrator.Domains;
 using Jarvis.Orchestrator.Forge;
+using Jarvis.Orchestrator.Household;
 
 namespace Jarvis.Persistence;
 
@@ -451,6 +452,28 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
             Guard.Require(row is not null || existing.Count(x => x.DeletedAt is null) < JobApplicationLimits.Applications, 409,
                 $"You have {JobApplicationLimits.Applications:N0} job applications. Delete one before adding another.");
             if (row is null) { row = new JobApplicationRow(); row.Apply(application); db.JobApplications.Add(row); } else row.Apply(application);
+        }
+        // ADR 0086 §7: household routines as this transaction sees them, the same way (at most 20 live and 100 deleted ids).
+        private async Task<IReadOnlyList<HouseholdRoutineRow>> OwnerRoutinesAsync(string ownerScope)
+        {
+            await db.HouseholdRoutines.Where(x => x.OwnerScope == ownerScope).LoadAsync(ct);
+            return db.HouseholdRoutines.Local.Where(x => x.OwnerScope == ownerScope).ToArray();
+        }
+        public async Task<HouseholdRoutine?> ReadHouseholdRoutineAsync(string ownerScope, Guid id) =>
+            (await OwnerRoutinesAsync(ownerScope)).SingleOrDefault(x => x.Id == id)?.Contract();
+        public async Task<HouseholdRoutine?> ReadHouseholdRoutineByRequestAsync(string ownerScope, Guid requestId) =>
+            (await OwnerRoutinesAsync(ownerScope)).SingleOrDefault(x => x.RequestId == requestId)?.Contract();
+        public async Task<IReadOnlyList<HouseholdRoutine>> ListHouseholdRoutinesAsync(string ownerScope) =>
+            (await OwnerRoutinesAsync(ownerScope)).Select(x => x.Contract()).OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToArray();
+        public async Task SaveHouseholdRoutineAsync(HouseholdRoutine routine)
+        {
+            var rows = await OwnerRoutinesAsync(routine.OwnerScope);
+            HouseholdStorage.RequireSavable(routine, rows.Select(x => x.Contract()).ToArray());
+            var row = rows.SingleOrDefault(x => x.Id == routine.Id);
+            if (row is null) { row = new HouseholdRoutineRow(); row.Apply(routine); db.HouseholdRoutines.Add(row); } else row.Apply(routine);
+            var current = db.HouseholdRoutines.Local.Where(x => x.OwnerScope == routine.OwnerScope).ToArray();
+            var prune = HouseholdStorage.Prunable(current.Select(x => x.Contract())).Select(x => x.Id).ToHashSet();
+            db.HouseholdRoutines.RemoveRange(current.Where(x => prune.Contains(x.Id)));
         }
         // Diagnostic receipts as this transaction sees them (committed rows merged with staged ones through the change tracker), so
         // reads, the duplicate check and pruning agree with the memory store inside one transaction. At most the 500 kept are loaded.
