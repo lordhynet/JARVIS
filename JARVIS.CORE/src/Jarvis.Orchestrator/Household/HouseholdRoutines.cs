@@ -165,6 +165,7 @@ public static class HouseholdStorage
 public sealed class HouseholdRoutineService(ICoreTransaction transaction, TimeProvider clock)
 {
     private const string Owner = HouseholdRoutines.OwnerScope;
+    public const string VoiceToolName = "core_routines";
 
     public Task<IReadOnlyList<HouseholdRoutineView>> ListAsync(CancellationToken ct) => transaction.ExecuteAsync<IReadOnlyList<HouseholdRoutineView>>(async w =>
     {
@@ -232,6 +233,57 @@ public sealed class HouseholdRoutineService(ICoreTransaction transaction, TimePr
         }
         return added;
     }, ct);
+
+    /// <summary>
+    /// ADR 0086 §6: the read-only voice tool. "list" gives today's routines that the owner lets voice read, after the given one if any;
+    /// "read" gives one routine's steps from a step number. Each page takes whole routines or steps while <paramref name="fits"/> accepts
+    /// the real result. A routine voice may not read gives the same answer as an unknown id.
+    /// </summary>
+    public async Task<object> VoiceAsync(string action, Guid session, Guid? routineId, int? fromStep, Func<object, bool> fits,
+        Func<CancellationToken, Task<bool>>? audio, CancellationToken ct)
+    {
+        Guard.Require(action is "list" or "read", 400, "Unsupported routine action.");
+        Guard.Require(action == "list" ? fromStep is null : routineId is not null, 400, "List takes no step. Read needs the routine_id from the list.");
+        Guard.Require(CoreInvocationContext.Origin == InvocationOrigin.Voice && audio is not null && await audio(ct), 403, "A live audio window is required.");
+        return await transaction.ExecuteAsync<object>(async w =>
+        {
+            var at = clock.GetUtcNow();
+            Guard.Require(!VoiceAccessRules.ToolRestricted(w.Runtime, session) && w.Runtime.AudioLease is { } lease && lease.ExpiresAt > at &&
+                !w.Runtime.RetiredSessions.Contains(session), 403, "Routines by voice need current unlocked audio.");
+            var allowed = (await w.ListHouseholdRoutinesAsync(Owner)).Where(r => r is { DeletedAt: null, Enabled: true, VoiceAllowed: true })
+                .OrderBy(r => r.Time).ThenBy(r => r.CreatedAt).ThenBy(r => r.Id).Select(r => HouseholdRoutines.View(r, at)).ToArray();
+            return action == "list" ? VoiceList(allowed.Where(r => r.DueToday).ToArray(), routineId, fits) : VoiceSteps(allowed, routineId!.Value, fromStep ?? 1, fits);
+        }, ct);
+    }
+
+    private static VoiceRoutineList VoiceList(HouseholdRoutineView[] today, Guid? after, Func<object, bool> fits)
+    {
+        var start = after is null ? 0 : Array.FindIndex(today, r => r.Id == after) + 1;
+        Guard.Require(after is null || start > 0, 409, "The list has changed. List the routines again from the start.");
+        VoiceRoutineList Page(int count) => new(today.Skip(start).Take(count)
+            .Select(r => new VoiceRoutineSummary(r.Id, r.Title, r.Time.ToString("HH:mm", CultureInfo.InvariantCulture), r.TickedToday.Count, r.Steps.Count)).ToArray(),
+            today.Length, today.Length - start - count, start + count < today.Length ? today[start + count - 1].Id : null);
+        return Largest(today.Length - start, Page, fits);
+    }
+
+    private static VoiceRoutineSteps VoiceSteps(HouseholdRoutineView[] allowed, Guid id, int from, Func<object, bool> fits)
+    {
+        var routine = allowed.SingleOrDefault(r => r.Id == id);
+        Guard.Require(routine is not null, 404, "There's no routine with that id.");
+        Guard.Require(from >= 1 && from <= routine!.Steps.Count, 400, "That step isn't in this routine.");
+        VoiceRoutineSteps Page(int count) => new(routine.Id, routine.Title, Enumerable.Range(from, count)
+            .Select(n => new VoiceRoutineStep(n, routine.Steps[n - 1], routine.TickedToday.Contains(n))).ToArray(),
+            routine.Steps.Count, from + count <= routine.Steps.Count ? from + count : null);
+        return Largest(routine.Steps.Count - from + 1, Page, fits);
+    }
+
+    // The most whole entries that fit. One always does, within the length limits, so every page moves on.
+    private static T Largest<T>(int available, Func<int, T> page, Func<object, bool> fits) where T : class
+    {
+        if (available == 0) return page(0);
+        var count = 1; while (count < available && fits(page(count + 1))) count++;
+        return page(count);
+    }
 
     private Task<HouseholdRoutineView> ChangeAsync(Guid id, int expectedRevision, Func<HouseholdRoutine, DateTimeOffset, HouseholdRoutine> change, CancellationToken ct) =>
         transaction.ExecuteAsync(async w =>
