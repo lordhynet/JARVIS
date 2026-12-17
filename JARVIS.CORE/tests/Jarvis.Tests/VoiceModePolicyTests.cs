@@ -119,7 +119,7 @@ public sealed class VoiceModePolicyTests
     {
         set(prefix + ConfigKeys.Model, model);
         set(prefix + ConfigKeys.RateCardModel, model);
-        set(prefix + ConfigKeys.RateCardDate, "2026-11-13");
+        set(prefix + ConfigKeys.RateCardDate, TestBudgetSource.RateCardDate);
         foreach (var key in new[] { "AudioInput", "TextInput", "CachedAudioInput", "CachedTextInput", "AudioOutput", "TextOutput" })
             set(prefix + key + "UsdPerMillion", "1");
         set(prefix + "TranscriptionUsdPerMinute", ".01");

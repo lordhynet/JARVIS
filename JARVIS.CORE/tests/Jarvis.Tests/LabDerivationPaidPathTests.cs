@@ -58,7 +58,7 @@ public sealed class LabDerivationPaidPathTests
         {
             b.UseSetting(LabDerivationService.EnabledKey, "true");
             b.UseSetting("AI:LabDerivation:Model", "gpt-4.1-mini"); b.UseSetting("AI:LabDerivation:RateCardModel", "gpt-4.1-mini");
-            b.UseSetting("AI:LabDerivation:RateCardDate", "2026-11-13");
+            b.UseSetting("AI:LabDerivation:RateCardDate", TestBudgetSource.RateCardDate);
             b.UseSetting("AI:LabDerivation:InputUsdPerMillion", "0.4"); b.UseSetting("AI:LabDerivation:OutputUsdPerMillion", "1.6");
             extra?.Invoke(b);
         });
