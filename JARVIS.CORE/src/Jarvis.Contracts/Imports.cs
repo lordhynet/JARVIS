@@ -32,3 +32,5 @@ public sealed record InterviewPrepPack(Guid DocumentId, string Title, IReadOnlyL
 public sealed record CreatePrepPackCardsRequest(IReadOnlyList<int> Questions, string? ExpectedPackFingerprint = null, long? DataEpoch = null);
 /// <summary>Cards are the original creation results; Existing counts questions already turned into cards before.</summary>
 public sealed record PrepPackCards(int Created, int Existing, int Retired, IReadOnlyList<LearningItem> Cards);
+/// <summary>ADR 0083: text extracted from an uploaded Word file. Nothing is stored; the owner reviews it and imports it separately.</summary>
+public sealed record ExtractedDocumentText(string Text, int Characters, bool Truncated, string Format);
