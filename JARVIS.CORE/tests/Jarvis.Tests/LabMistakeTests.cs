@@ -4,6 +4,7 @@ using Jarvis.Api.Endpoints;
 using Jarvis.Contracts;
 using Jarvis.Orchestrator.Lab;
 using Jarvis.Orchestrator.Runtime;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Jarvis.Tests;
 
@@ -64,6 +65,46 @@ public sealed class LabMistakeTests
         var miss = Attempt(Sort, WrongSwaps); var pass = Attempt(Sort, Right); Assert.Empty(Open(Sort));
         state.TrainingAttempts[pass.Id] = pass with { DeletedAt = Start }; Assert.Single(Open(Sort));
         state.TrainingAttempts[miss.Id] = miss with { DeletedAt = Start }; Assert.Empty(Open(Sort));
+    }
+
+    // E389-1. Both kinds of private interview, and the session is marked after its attempts exist.
+    private static void MakePrivate(RuntimeState s, Guid session, bool recording)
+    {
+        var practice = new VoiceCoaching(Guid.NewGuid(), session, "interview-debrief", null, null, null, Guid.Empty, Start,
+            SourceRecordingId: recording ? Guid.NewGuid() : null, InterviewRecordId: recording ? null : Guid.NewGuid());
+        s.VoiceCoachings[practice.Id] = practice;
+    }
+
+    [Theory, InlineData(true), InlineData(false)]
+    public void Private_attempts_neither_open_nor_close_a_mistake(bool recording)
+    {
+        var first = Attempt(Sort, WrongSwaps); var latest = Attempt(Sort, WrongSwaps); var pass = Attempt(Sort, Right); var other = Attempt(Search, new(Result: [0], Comparisons: 0));
+        Assert.Empty(Open(Sort)); Assert.NotEmpty(Open(Search));
+        MakePrivate(state, pass.SessionId, recording);                                                    // the pass no longer closes the ordinary misses
+        Assert.Equal(new LabOpenMistake("Swaps", 2, latest.SubmittedAt, latest.Id), Assert.Single(Open(Sort)));
+        MakePrivate(state, latest.SessionId, recording);                                                  // nor does the private miss count or date them
+        Assert.Equal(new LabOpenMistake("Swaps", 1, first.SubmittedAt, first.Id), Assert.Single(Open(Sort)));
+        MakePrivate(state, first.SessionId, recording); Assert.Empty(Open(Sort));
+        Assert.Equal(other.Id, Open(Search)[0].LastMissedAttemptId);
+        // An ordinary practice in the session doesn't make it private.
+        var ordinary = new VoiceCoaching(Guid.NewGuid(), other.SessionId, "practice", null, null, null, Guid.Empty, Start); state.VoiceCoachings[ordinary.Id] = ordinary;
+        Assert.Equal(other.Id, Open(Search)[0].LastMissedAttemptId);
+    }
+
+    [Theory, InlineData(true), InlineData(false)]
+    public async Task The_route_leaves_private_attempts_out(bool recording)
+    {
+        using var host = new JarvisApiFactory(); using var owner = host.CreateAuthorisedClient(); var store = host.Services.GetRequiredService<IRuntimeStore>();
+        async Task<LabMistakeEntry[]> List() => (await owner.GetFromJsonAsync<LabMistakeEntry[]>(LabEndpoints.Prefix + "/labs/mistakes", LifeScenarioTests.Json))!;
+        var miss = Attempt(Sort, WrongSwaps); var privateMiss = Attempt(Sort, WrongSwaps); var privatePass = Attempt(Sort, Right); var only = Attempt(Search, new(Result: [0], Comparisons: 0));
+        await store.UpdateAsync(s =>
+        {
+            foreach (var a in new[] { miss, privateMiss, privatePass, only }) s.TrainingAttempts[a.Id] = a;
+            foreach (var a in new[] { privateMiss, privatePass, only }) MakePrivate(s, a.SessionId, recording);
+            return 0;
+        });
+        var entry = Assert.Single(await List()); Assert.Equal(Sort.Key, entry.Key);
+        var open = Assert.Single(entry.Open); Assert.Equal((1, miss.SubmittedAt, miss.Id), (open.TimesMissed, open.LastMissedAt, open.LastMissedAttemptId));
     }
 
     [Fact]

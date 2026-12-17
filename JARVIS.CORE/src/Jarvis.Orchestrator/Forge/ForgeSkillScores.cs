@@ -186,6 +186,14 @@ public sealed class ForgeSkillService(IForgeAvailability feature, IRuntimeReader
 {
     public bool Enabled => feature.Enabled;
 
+    /// <summary>The attempts on these skills' questions that may be read: none from a private interview session.</summary>
+    internal static TrainingAttempt[] Evidence(RuntimeState state, IReadOnlyList<ForgeSkill> skills)
+    {
+        var questions = skills.SelectMany(s => s.Questions).Select(q => q.QuestionId).ToHashSet();
+        return state.TrainingAttempts.Values.Where(a => questions.Contains(a.QuestionId) &&
+            !Recordings.RecordedPracticePrivacy.PrivateSession(state, a.SessionId)).ToArray();
+    }
+
     public async Task<ForgeSkillMap?> BuildAsync(DateTimeOffset now, CancellationToken ct = default)
     {
         if (!feature.Enabled) return null;
@@ -197,8 +205,7 @@ public sealed class ForgeSkillService(IForgeAvailability feature, IRuntimeReader
         // are scored from coaching records in the same state read as the attempts; nothing is written.
         var cards = (await runtime.ReadLearningItemsByIdsAsync(questions, ct)).ToDictionary(c => c.Id);
         var (attempts, coaching) = await runtime.ReadAsync(s => (
-            s.TrainingAttempts.Values.Where(a => questions.Contains(a.QuestionId) &&
-                !Recordings.RecordedPracticePrivacy.PrivateSession(s, a.SessionId)).ToArray(),
+            Evidence(s, skills),
             voice.ToDictionary(v => v.Key, v => ForgeSkillScores.ScoreCoaching(v, s), StringComparer.Ordinal)), ct);
         return ForgeSkillScores.Build(skills, attempts, cards, now, coaching);
     }
