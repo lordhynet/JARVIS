@@ -16,3 +16,6 @@ nav{max-height:calc(100vh - 180px);overflow-y:auto;scrollbar-width:thin}
 [data-panel=recordings] form{max-width:850px}[data-panel=recordings] .inline input{width:auto}[data-panel=recordings] .list-item{min-width:0}
 /* ADR 0061 worked explanations: the highlighted step, and controls that wrap on narrow screens (BEX-L1). */
 [data-explanation-view] .row{display:flex;flex-wrap:wrap;gap:8px}[data-explanation-view] [data-from],[data-explanation-view] [data-to]{color:var(--accent);font-weight:700}
+#routines fieldset{min-width:0;border:1px solid var(--line);border-radius:8px;margin:14px 0;padding:12px}
+#routines input[type=checkbox]{display:inline-block;width:auto;margin:0}
+#routines .list-item fieldset label{font-size:14px;color:var(--text);margin-bottom:8px}
