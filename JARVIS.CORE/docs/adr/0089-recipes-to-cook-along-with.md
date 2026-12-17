@@ -36,8 +36,14 @@ unattended cooking/heating automation". ADR 0086 left this to its own design. Ea
 
 6. **Food safety is fixed text, not advice from a model.**
    - The recipe panel shows a short authored list: cooking meat through, keeping raw and cooked food apart, cooling and reheating
-     leftovers, and not leaving heat unattended. Each line names its source, the UK Food Standards Agency, with the date it was checked.
-     The wording and any temperature are checked against that source in the slice that adds them, and reviewed there.
+     leftovers, and not leaving heat unattended. Each line names its own source, with the date it was checked: the UK Food Standards
+     Agency for the food lines, and the London Fire Brigade for unattended cooking, which the Agency's pages read on 17 December 2026
+     don't cover.
+   - The wording and any temperature are checked against those sources in the slice that adds them, and reviewed there. The sources are
+     the Agency's pages on [cooking](https://www.gov.uk/government/publications/cooking-your-food/cooking-your-food),
+     [cross-contamination](https://www.gov.uk/government/publications/why-avoiding-cross-contamination-is-important/why-avoiding-cross-contamination-is-important)
+     and [chilling](https://www.gov.uk/government/publications/how-to-chill-freeze-and-defrost-food-safely/how-to-chill-freeze-and-defrost-food-safely),
+     and the Brigade's page on [cooking](https://www.london-fire.gov.uk/safety/the-home/cooking).
    - The voice tool returns the lines on request. Its description tells the model not to say that food is cooked or safe from a
      description, and to give those lines instead.
    - JARVIS doesn't detect allergens, and the panel says so. This guidance in a tool description lowers the risk of a wrong answer, but
