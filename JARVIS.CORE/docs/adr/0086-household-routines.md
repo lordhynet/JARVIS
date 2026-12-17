@@ -41,22 +41,55 @@ exact-source review.
    - it expires two hours after the routine's time, so one held by quiet hours for longer than that is never shown;
    - no reminder is created once every step is ticked for that day.
 
-   Disabling or deleting the routine, turning the reminder off, or changing its time or days expires an unread notice for it.
+   **A reminder ends when its reason does.** Ticking the last step, disabling or deleting the routine, turning the reminder off, or
+   changing its time, time zone, days or steps expires that day's unread notice in the same transaction as the change. A notice held by
+   quiet hours or the pause is therefore never released afterwards, because the existing release and push checks already skip an expired
+   notice. Unticking a step later doesn't bring the reminder back: one routine gets at most one reminder a day. A push that has already
+   been sent can't be recalled.
 
 5. **It never acts.** A routine has no link to Home Assistant, device commands, timers or agent workflows, and no field that could hold
    one. A step such as "turn the oven on" is only text for the owner. This is how the §13 safety line is kept.
 
 6. **Voice is read-only and needs consent.** A routine's words reach the voice provider only when the owner turns on "Allow voice to
-   read this routine" for it, which is off by default, as with goals. The voice tool lists today's allowed routines and their steps.
-   Ticking by voice is left out of this design.
+   read this routine" for it, which is off by default, as with goals. Ticking by voice is left out of this design. The existing
+   6,000-byte voice result limit stays as it is, so the tool has two bounded reads:
+   - **Today's list:** for each allowed routine, its id, title, time, and how many steps are done out of how many. No step text. It adds
+     whole routines in time order while the serialized result still fits, and says how many there are in total, how many it left out, and
+     the id to continue after.
+   - **One routine:** its steps in order, with which are ticked, from a given step number. It adds whole steps while the result fits, and
+     gives the total and the next step number when there are more.
 
-7. **Storage:** a new `HouseholdRoutines` collection in the runtime state, keyed by id, with no migration. It is owner data in the
-   retention catalogue (kept until deleted), and it is added to the owner export and to full erasure. There is no model call or cost.
+   The size is measured on the real serialized UTF-8 result, including the wrapper, because non-ASCII text is escaped and can take six
+   bytes or more for each character. One title or step always fits, so every page makes progress. A routine without consent is neither
+   listed nor counted, and asking for it by id gives the same answer as an unknown id.
 
-## Rollback
+7. **Storage: its own small table, `HouseholdRoutines`, added by a migration.** One row per routine, holding the owner scope, the
+   revision, the request id for replay, and the routine with its ticks and last reminded date. It is read and written through the existing
+   `ICoreTransaction`, as job applications are, so a tick and the notice it expires commit together. It is owner data in the retention
+   catalogue (kept until deleted), and it is added to the owner export and to full erasure. There is no model call or cost.
 
-An older build ignores the new collection when it reads the runtime state, and **drops it the next time it writes that state**. Routines
-would then have to be restored from a backup or entered again. The deploy record must say so, and an export first keeps a copy.
+   | Option | What an older build does | Verdict |
+   |---|---|---|
+   | A new collection in the runtime document | Drops it at its next cold write, without an error | Rejected: it loses owner data |
+   | The same, plus a field that keeps unknown JSON | Only builds that already have the field keep it; today's builds still drop it | Rejected: it doesn't protect the first rollback |
+   | A new kind in the learning or training rows | Those readers accept a closed set of kinds | Rejected: older readers would refuse it |
+   | **Its own table and migration** | Refuses to start, and has no code that touches the table | **Chosen** |
+
+## Rollback and recovery
+
+- **The fence already exists.** Normal startup and the migrator both refuse a database holding a migration the build doesn't know
+  (`schema_unknown_migration`), before HTTP or workers start. So once this migration is applied, an earlier build with that guard can't
+  run against the database and can't change anything in it, including unrelated data.
+- **Builds from before that guard** (added on 21 November 2026) don't refuse. They also have no code that touches this table, so the
+  routines survive, but a full erasure run by one would miss them. They stop being a rollback target once this migration is applied, and
+  the deploy record must say so.
+- **Going back means going forward:** a fault in this feature is fixed, or switched off, in a newer build that knows the migration. An
+  earlier behaviour can be shipped the same way. Nothing needs deleting, re-entering or restoring.
+- **The migration's `Down`** refuses while the table has any row, so it can't remove owner data.
+- **The pre-deploy backup** is for a migration that fails, before the new build accepts work. It isn't the rollback plan, because
+  restoring it later would discard newer, unrelated work.
+- **The deploy rehearsal** must apply the migration to a restored copy, add a synthetic routine, show that the previous image refuses to
+  start against that copy, and then show that the new build still has the routine, its ticks and its last reminded date.
 
 ## Cooking and baking guidance
 
@@ -71,14 +104,23 @@ needs its own design, including how it warns about heat and food safety.
 - Reminders: exactly one for each routine and date with two hosts and after a restart; none on other weekdays, when disabled, when
   all steps are ticked, or more than 30 minutes late; held by quiet hours and the pause; and the spring and autumn clock changes.
 - An edit, disable or delete expires the unread notice, and a read or cleared notice is not created again the same day.
+- A reminder queued during quiet hours, and one queued during the agent pause: tick the last step, then end the quiet hours or the pause.
+  The notice isn't released and no push is claimed. Unticking a step afterwards creates no second reminder.
+- If ticking the last step fails or is rolled back, the notice is unchanged.
 - The push payload and the notice never contain the title or a step.
 - Voice lists only consented, enabled routines for today, and is refused without live unlocked audio.
+- Voice size, through the real tool: 20 routines with the longest titles and 12 of the longest steps, once in ASCII and once in
+  characters that escape to the most bytes. Every result is at most 6,000 bytes and is never the generic "context exceeds" reply;
+  following the pages returns every allowed routine and step exactly once, and the totals and left-out counts are right.
+- Old build, on PostgreSQL: with routines stored, a build that doesn't know the migration refuses at startup and changes nothing. After
+  unrelated writes by the new build and a restart, the routines, ticks and last reminded date are unchanged. `Down` refuses while a row
+  exists and works on an empty table.
 - Export contains routines, full erasure removes them, and the retention catalogue test covers the collection.
 - An architecture test: the routine code has no reference to the device-command, Home Assistant or workflow services.
 
 ## Slices
 
-1. The stored routine, owner routes (list, save, tick, delete), export, erasure and retention, with tests.
+1. The table and migration, owner routes (list, save, tick, delete), export, erasure and retention, with the rollback tests.
 2. The reminder notice.
 3. The browser panel.
 4. The read-only voice tool.
@@ -90,6 +132,7 @@ needs its own design, including how it warns about heat and food safety.
 
 ## Rejected
 
+- **Accepting the loss on rollback, with an export first:** an export is a copy, not a way back.
 - **Storing a routine as a goal or an agent schedule:** both start agent work, and neither has steps or weekdays.
 - **Linking a step to a device or timer:** it invites the unattended heating automation that §13 rules out.
 - **Streaks:** a missed household job should not become a score.
