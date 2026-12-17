@@ -18,13 +18,13 @@ export function initRoutines({ api, node, button, notice }) {
     return { input, wrapper };
   }
   const heading = node('h3', 'New routine'), title = field('Routine name'), steps = field('Steps, one on each line', 'textarea'),
-    time = field('Time', 'time'), zone = field('Time zone'), reminder = field('Remind me when it is due', 'checkbox'), enabled = field('Use this routine', 'checkbox');
+    time = field('Time', 'time'), zone = field('Time zone'), reminder = field('Remind me when it is due', 'checkbox'), voice = field('Allow voice to read this routine (its words go to the voice provider)', 'checkbox'), enabled = field('Use this routine', 'checkbox');
   title.input.maxLength = 80; title.input.required = true; steps.input.rows = 4; steps.input.required = true; time.input.required = true; zone.input.required = true;
   const days = WEEK.map(day => ({ day, ...field(day, 'checkbox') }));
   const dayBox = node('fieldset'); dayBox.append(node('legend', 'Days'), ...days.map(d => d.wrapper));
   const save = node('button', 'Save routine', 'primary'); save.type = 'submit';
   const cancel = button('Stop editing', () => { blank(); status.textContent = ''; });
-  form.append(heading, title.wrapper, steps.wrapper, dayBox, time.wrapper, zone.wrapper, reminder.wrapper, enabled.wrapper, save, cancel);
+  form.append(heading, title.wrapper, steps.wrapper, dayBox, time.wrapper, zone.wrapper, reminder.wrapper, voice.wrapper, enabled.wrapper, save, cancel);
 
   // While a save is on its way its draft is locked, so nothing typed can be lost. Opening another draft unlocks the form, and the save
   // then leaves that draft alone.
@@ -32,18 +32,17 @@ export function initRoutines({ api, node, button, notice }) {
   function open(routine) { editing = routine; pending = null; draft = {}; lock(false); }
   function blank() {
     open(null); heading.textContent = 'New routine'; cancel.hidden = true; title.input.value = steps.input.value = ''; time.input.value = '18:00';
-    zone.input.value = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/London'; reminder.input.checked = false; enabled.input.checked = true;
+    zone.input.value = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/London'; reminder.input.checked = voice.input.checked = false; enabled.input.checked = true;
     for (const d of days) d.input.checked = false;
   }
   function edit(routine) {
     open(routine); heading.textContent = `Edit ${routine.title}`; cancel.hidden = false; title.input.value = routine.title; steps.input.value = routine.steps.join('\n');
-    time.input.value = routine.time.slice(0, 5); zone.input.value = routine.timeZone; reminder.input.checked = routine.reminder; enabled.input.checked = routine.enabled;
+    time.input.value = routine.time.slice(0, 5); zone.input.value = routine.timeZone; reminder.input.checked = routine.reminder; voice.input.checked = routine.voiceAllowed; enabled.input.checked = routine.enabled;
     for (const d of days) d.input.checked = routine.days.includes(d.day);
     title.input.focus();
   }
-  // Voice consent has no control here until the voice slice; an edit keeps what is stored.
   const typed = () => ({ title: title.input.value.trim(), steps: steps.input.value.split('\n').map(s => s.trim()).filter(Boolean), days: days.filter(d => d.input.checked).map(d => d.day),
-    time: `${time.input.value}:00`, timeZone: zone.input.value.trim(), reminder: reminder.input.checked, enabled: enabled.input.checked, voiceAllowed: editing?.voiceAllowed ?? false });
+    time: `${time.input.value}:00`, timeZone: zone.input.value.trim(), reminder: reminder.input.checked, enabled: enabled.input.checked, voiceAllowed: voice.input.checked });
   const sameWords = (a, b) => WORDS.every(k => JSON.stringify(a[k]) === JSON.stringify(b[k]));
 
   const when = r => `${r.days.length === 7 ? 'Every day' : WEEK.filter(d => r.days.includes(d)).join(', ')} at ${r.time.slice(0, 5)}${r.timeZone === Intl.DateTimeFormat().resolvedOptions().timeZone ? '' : ` (${r.timeZone})`}`;
@@ -64,7 +63,7 @@ export function initRoutines({ api, node, button, notice }) {
       const step = field(text, 'checkbox'); step.input.checked = r.tickedToday.includes(i + 1); step.input.dataset.step = i + 1;
       step.input.addEventListener('change', () => tick(r.id, i + 1, step.input.checked, ticks)); ticks.append(step.wrapper);
     });
-    item.append(node('strong', r.title), node('p', `${state} · ${when(r)}${r.reminder ? ' · Reminder on' : ''}`), ticks,
+    item.append(node('strong', r.title), node('p', `${state} · ${when(r)}${r.reminder ? ' · Reminder on' : ''}${r.voiceAllowed ? ' · Voice can read it' : ''}`), ticks,
       button('Edit', () => edit(known.get(r.id) ?? r)), button('Delete', () => remove(r.id)));
     return item;
   }
