@@ -149,6 +149,32 @@ public sealed class ForgeBriefingTests
         Assert.True(Encoding.UTF8.GetByteCount(json) <= VoiceBriefingService.MaximumBytes);
     }
 
+    // ADR 0090 slice 3: calendar entries, a Forge block and a travel text that all grow when escaped. The interview numbers stay.
+    [Fact]
+    public async Task The_interview_numbers_stay_when_everything_else_is_reduced()
+    {
+        using var host = new JarvisApiFactory();
+        await Seed(host, Goal(new string('&', 200), "forge.tech"), Goal(new string('"', 200), "forge.career"));
+        var rig = new TravelRig(); rig.Clock.Now = Now;
+        await rig.Add(TravelRig.Route("07:00", "10:00", [FakeTravelSource.Jubilee, new("northern", "Northern", "tube"), new("line1", "Line 1", "tube")], [Now.DayOfWeek]));
+        await rig.Observe(new string('&', 100)); await rig.Observe(new string('&', 100));
+        var goal = Guid.NewGuid(); var store = host.Services.GetRequiredService<IRuntimeStore>();
+        await store.UpdateAsync(s => {
+            s.Goals[goal] = new(goal, 1, "Career", "Brief", Jarvis.Orchestrator.Career.JobApplicationService.CareerWorkflow, false, Now.AddDays(1), Now.AddDays(30), "Paused", Now, Now);
+            var story = new Story(Guid.NewGuid(), new("Story", "Acme", "Ledger"), 1, Now, Now); s.Stories[story.Id] = story; return true;
+        });
+        var jobs = new Jarvis.Orchestrator.Career.JobApplicationService(host.Services.GetRequiredService<ICoreTransaction>(), rig.Clock);
+        var application = await jobs.CreateAsync(new(Guid.NewGuid(), goal, "Acme", "Engineer", NextFollowUp: new(2026, 12, 1)), default);
+        await jobs.SetInterviewDateAsync(application.Id, new(1, new(2026, 12, 9)), default);
+        var entries = Enumerable.Range(0, 5).Select(i => new CalendarEntry(Guid.NewGuid().ToString(), new string('&', 60) + i,
+            Now.AddHours(i + 1).ToString("O"), Now.AddHours(i + 2).ToString("O"), false, "google")).ToArray();
+        var briefing = await new VoiceBriefingService(new Calendars(entries), new NoDue(), new NoCommands(), host.Services.GetRequiredService<IRuntimeReader>(), rig.Clock,
+            rig.Service, new ForgeTodayService(new Availability(true), new Programmes(Programme()), host.Services.GetRequiredService<IRuntimeReader>()), jobs).BuildAsync();
+        Assert.Equal(new InterviewBriefing(7, 1), briefing.InterviewPreparation); Assert.Equal(1, briefing.JobFollowUpsDue);
+        Assert.NotNull(briefing.Travel); Assert.Equal(5, briefing.Today.Count + briefing.MoreEvents); Assert.True(briefing.MoreEvents > 0);
+        Assert.True(JsonSerializer.SerializeToUtf8Bytes(briefing, Web).Length <= VoiceBriefingService.MaximumBytes);
+    }
+
     [Fact]
     public async Task Calendar_entries_are_trimmed_before_the_forge_block_to_stay_within_the_byte_bound()
     {

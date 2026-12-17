@@ -126,6 +126,15 @@ public sealed class JobApplicationService(ICoreTransaction transaction, TimeProv
     public Task<InterviewPreparationView> InterviewPreparationAsync(CancellationToken ct) => transaction.ExecuteAsync(async w =>
         InterviewPreparation.Build(await w.ListJobApplicationsAsync(Owner), w.Runtime, LocalDate(clock.GetUtcNow(), w.Runtime.AgentControls.TimeZone)), ct);
 
+    /// <summary>ADR 0090 §4: the spoken counts. Follow-ups and the interview come from one list, in the owner's time zone.</summary>
+    public Task<JobApplicationBriefing> SpokenBriefingAsync(CancellationToken ct) => transaction.ExecuteAsync(async w =>
+    {
+        var applications = await w.ListJobApplicationsAsync(Owner); var zone = w.Runtime.AgentControls.TimeZone;
+        var view = InterviewPreparation.Build(applications, w.Runtime, LocalDate(clock.GetUtcNow(), zone));
+        return new JobApplicationBriefing(Due(applications, zone).Length, view.Interview is null ? null :
+            new(view.Interview.DaysLeft, w.Runtime.Stories.Count == 0 ? null : view.Stories.Count + view.MoreStories));
+    }, ct);
+
     private JobApplicationFollowUp[] Due(IEnumerable<JobApplication> applications, string timeZone)
     {
         var today = LocalDate(clock.GetUtcNow(), timeZone);
