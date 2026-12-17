@@ -24,8 +24,8 @@ unattended cooking/heating automation". ADR 0086 left this to its own design. Ea
 3. **Cooking keeps one place.** Starting a recipe stores the current step and the time. The owner can move to any step, finish or stop.
    - Only one recipe is being cooked at a time. The check counts every recipe of the owner's, whether or not voice may read it. Starting
      another one is refused. The browser names the open one; voice never does (§7).
-   - Each start has its own cooking id. A start, a move, a finish and an edit each raise the recipe's revision and store the time of the
-     change.
+   - Each start has its own cooking id. A start, a move, a finish and an edit each raise the recipe's revision and the owner's recipe
+     change number (§7).
    - The place is kept for 12 hours after the last real move, then reads as not cooking. A repeat that changes nothing doesn't extend it.
    - A browser change carries the revision it was made from. An older one is refused with 409 and the page shows the current place, so a
      late or repeated browser request can't move a place that has moved since.
@@ -86,9 +86,11 @@ unattended cooking/heating automation". ADR 0086 left this to its own design. Ea
    2. **Still the latest?** Any other utterance must be at most 90 seconds old and the latest one captured in its session. Today only
       the voice connection checks "latest". Here the stored captured turns are checked as well, inside the transaction, so an older
       request is refused even though Core keeps only one used request.
-   3. **Has anything changed since it was said?** If the recipe, or which recipe is being cooked, changed at or after the time the
-      utterance was captured, the change is refused with 409 and nothing is written. The owner hears that the recipe changed, and says it
-      again if they still want it.
+   3. **Has anything changed since it was said?** Core keeps one recipe change number for the owner. Every saved recipe change adds one
+      to it in the same transaction: a create, an edit, a consent change, a delete, a start, a move or a finish, from the browser or by
+      voice. When Core captures an utterance, the same transaction stores the number as it is then on the captured turn. A voice change
+      is refused with 409, and nothing is written, unless the turn's number equals the current one. A turn without a number is refused
+      too. The owner hears that a recipe changed, and says it again if they still want it.
    4. **Does it fit?** `go` and `finish` need that recipe to be the one being cooked, so neither can bring back a finished or lapsed
       cooking. `start` on the recipe already being cooked changes nothing.
 
@@ -96,8 +98,14 @@ unattended cooking/heating automation". ADR 0086 left this to its own design. Ea
    recorded as used, but changes neither the revision nor the 12 hours.
 
    The used request is kept with the session's other voice state, not in a new table, and goes when the session does. It holds ids and
-   numbers only. The times in check 3 come from Core's own clock. If that clock is set back in between, check 3 could miss a change, but
-   checks 1 and 2 still limit the owner's latest request to one change.
+   numbers only.
+
+   **No clock decides the order.** Captures and recipe changes are both saved through Core's one serialized transaction, so the change
+   number puts them in order even if the clock jumps back or two hosts disagree. Time decides only the 90 seconds and the 12 hours. The
+   number never goes down or starts again while a captured turn exists; full erasure removes it together with the turns. Core attaches it
+   by itself: the model never sees or sends it, and the owner doesn't have to list anything first. Because there is one number for all
+   recipes, an edit to another recipe between speaking and the change also causes a refusal. That is rare, safe, and tells voice nothing
+   about which recipe changed. A lapse after 12 hours isn't a saved change; check 4 covers it.
 
 8. **Storage: its own small table, `Recipes`, added by a migration,** for the reasons in ADR 0086 §7. One row per recipe, through the
    existing `ICoreTransaction`. The same rules apply: revisions, request ids for replay, ids kept after deletion until full erasure so an
@@ -122,6 +130,10 @@ the cooking place unchanged afterwards.
 - Voice changes, through the real tool dispatch, on memory and PostgreSQL:
   - `go` to 2, the browser moves to 3, then the old `go` to 2 again: the place stays at 3.
   - A recipe edited after the owner spoke: the old `go` is refused.
+  - A first, delayed `go`: the owner asks for step 2, the browser moves to 3, and only then does the `go` run. It is refused when time runs
+    forward, when the clock was set back for the browser's move and then put right, when both times are equal, and when the move came from
+    a second host whose clock is behind. Asking again for step 2 then works.
+  - Every kind of saved recipe change raises the number, a refused or repeated one doesn't, and the number survives a restart.
   - `finish`, a new start of the same recipe, then the old `finish` again: the new cooking stays open.
   - One utterance with a changed step, recipe or action is refused. An identical repeat changes nothing and doesn't extend the 12 hours.
   - A new request moves backwards. `go` and `finish` after a finish or after 12 hours don't bring the cooking back.
