@@ -4,8 +4,8 @@ namespace Jarvis.Contracts;
 
 /// <summary>
 /// ADR 0086: a short checklist the owner writes, such as "Sunday reset". It only holds words, days and ticks: it has no link to a device,
-/// a timer or a workflow. Ticks are for one local date, in the routine's own time zone; there is no history. After deletion only the ids
-/// remain, so a late repeat of the request that created it can't bring it back.
+/// a timer or a workflow. Ticks are for one local date, in the routine's own time zone; there is no history. After deletion the ids and
+/// times remain until full erasure, so a late repeat of the request that created it can't bring it back, however many were deleted since.
 /// </summary>
 public sealed record HouseholdRoutine(string OwnerScope, Guid Id, Guid RequestId, string Title, IReadOnlyList<string> Steps,
     IReadOnlyList<DayOfWeek> Days, TimeOnly Time, string TimeZone, bool Reminder, bool Enabled, bool VoiceAllowed,
@@ -14,7 +14,7 @@ public sealed record HouseholdRoutine(string OwnerScope, Guid Id, Guid RequestId
 
 public static class HouseholdLimits
 {
-    public const int Routines = 20, Title = 80, Steps = 12, Step = 120, DeletedKept = 100;
+    public const int Routines = 20, Title = 80, Steps = 12, Step = 120;
 }
 
 /// <summary>What the owner writes. The reminder and voice reading are off unless they are turned on.</summary>

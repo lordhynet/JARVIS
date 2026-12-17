@@ -29,6 +29,16 @@ public sealed partial class PostgresSessionTests
     }
 
     [PostgresFact]
+    public async Task A_deleted_routine_stays_deleted_after_many_more_deletions_and_a_restart()
+    {
+        await using var database = await TestDatabase.CreateAsync(); CreateHouseholdRoutineRequest old;
+        using (var host = new PostgresApiFactory(database.ConnectionString, manualAgents: true)) old = await HouseholdRoutineTests.DeleteThenManyMore(host.Services);
+        using (var again = new PostgresApiFactory(database.ConnectionString, manualAgents: true)) await HouseholdRoutineTests.StaysDeleted(again.Services, old);
+        await using var db = SchemaContext(database.ConnectionString);
+        Assert.DoesNotContain("Private words", string.Concat(await db.HouseholdRoutines.Select(x => x.Json).ToListAsync()));
+    }
+
+    [PostgresFact]
     public async Task Household_routines_survive_other_writes_a_restart_and_an_older_build()
     {
         await using var database = await TestDatabase.CreateAsync(); var now = DateTimeOffset.UtcNow;
@@ -151,29 +161,60 @@ public sealed class HouseholdRoutineTests
         Assert.Equal(409, await Status(() => Save(New(request: first.RequestId))));                 // its request id stays taken
         await Save(New("Room again"));
 
-        // Only the newest hundred deleted ids are kept.
-        await Do(async w =>
-        {
-            var last = (await w.ListHouseholdRoutinesAsync(Owner)).Last(r => r.DeletedAt is null);
-            await w.SaveHouseholdRoutineAsync(HouseholdRoutines.Deleted(last, Now.AddMinutes(2)));
-            for (var i = 0; i < HouseholdLimits.DeletedKept; i++)
-            {
-                var r = New($"Brief {i}"); await w.SaveHouseholdRoutineAsync(r);
-                await w.SaveHouseholdRoutineAsync(HouseholdRoutines.Deleted(r, Now.AddMinutes(3 + i)));
-            }
-            return 0;
-        });
+        // A deleted routine stays deleted, however many are deleted after it (E383-1). Its row keeps no words or settings and isn't listed.
+        await Do(async w => { await w.SaveHouseholdRoutineAsync(HouseholdRoutines.Deleted((await w.ListHouseholdRoutinesAsync(Owner))[^1], Now.AddMinutes(2))); return 0; });
+        await DeleteMany(services, 101, Now.AddMinutes(2));
         var all = await Do(w => w.ListHouseholdRoutinesAsync(Owner));
-        Assert.Equal((HouseholdLimits.DeletedKept, HouseholdLimits.Routines - 1), (all.Count(r => r.DeletedAt is not null), all.Count(r => r.DeletedAt is null)));
-        Assert.DoesNotContain(all, r => r.Id == first.Id);
-        Assert.All(all.Where(r => r.DeletedAt is not null), r => Assert.True(r.Title == "" && r.Steps.Count == 0));
+        Assert.Equal(HouseholdLimits.Routines - 1, all.Count); Assert.All(all, r => Assert.Null(r.DeletedAt));
+        var kept = (await Do(w => w.ReadHouseholdRoutineByRequestAsync(Owner, first.RequestId)))!;
+        Assert.Equal(HouseholdRoutines.Deleted(read, Now.AddMinutes(1)) with { Steps = kept.Steps, Days = kept.Days, Ticks = kept.Ticks }, kept);
+        Assert.Equal(("", 0, 0, 0, false, false), (kept.Title, kept.Steps.Count, kept.Days.Count, kept.Ticks.Count, kept.Reminder, kept.VoiceAllowed));
+        Assert.Equal(409, await Status(() => Save(New(request: first.RequestId))));
 
         // The export has the live routines only, and erasure removes every row.
         var privacy = services.GetRequiredService<IPrivacyStore>();
-        Assert.Equal(all.Where(r => r.DeletedAt is null).Select(r => r.Id), (await privacy.ExportAsync(DateTimeOffset.UtcNow)).HouseholdRoutines!.Select(r => r.Id));
+        Assert.Equal(all.Select(r => r.Id), (await privacy.ExportAsync(DateTimeOffset.UtcNow)).HouseholdRoutines!.Select(r => r.Id));
         var status = await privacy.StatusAsync();
         await privacy.EraseAsync(new(Guid.NewGuid(), status.Revision, PrivacyData.ErasePhrase), new string('a', 64), DateTimeOffset.UtcNow);
         Assert.Null((await privacy.ExportAsync(DateTimeOffset.UtcNow)).HouseholdRoutines);
+    }
+
+    /// <summary>Creates and deletes this many routines, one at a time, each deleted after <paramref name="after"/>.</summary>
+    private static Task DeleteMany(IServiceProvider services, int count, DateTimeOffset after) => services.GetRequiredService<ICoreTransaction>().ExecuteAsync(async w =>
+    {
+        for (var i = 0; i < count; i++)
+        {
+            var r = New($"Brief {i}"); await w.SaveHouseholdRoutineAsync(r);
+            await w.SaveHouseholdRoutineAsync(HouseholdRoutines.Deleted(r, after.AddMinutes(1 + i)));
+        }
+        return 0;
+    });
+
+    // E383-1: the request that created a deleted routine is refused for good, so neither its words nor its reminder and voice consent return.
+    internal static async Task<CreateHouseholdRoutineRequest> DeleteThenManyMore(IServiceProvider services)
+    {
+        var routines = services.GetRequiredService<HouseholdRoutineService>();
+        var old = new CreateHouseholdRoutineRequest(Guid.NewGuid(), Input("Private words") with { Reminder = true, VoiceAllowed = true });
+        var made = await routines.CreateAsync(old, default); await routines.DeleteAsync(made.Id, made.Revision, default);
+        await DeleteMany(services, 101, DateTimeOffset.UtcNow);
+        await StaysDeleted(services, old);
+        return old;
+    }
+
+    internal static async Task StaysDeleted(IServiceProvider services, CreateHouseholdRoutineRequest old)
+    {
+        var routines = services.GetRequiredService<HouseholdRoutineService>();
+        Assert.Equal(409, (await Assert.ThrowsAsync<DomainException>(() => routines.CreateAsync(old, default))).StatusCode);
+        Assert.Empty(await routines.ListAsync(default));
+        var fresh = await routines.CreateAsync(old with { RequestId = Guid.NewGuid() }, default);   // the same words in a new request are a new routine
+        Assert.Equal(fresh.Id, Assert.Single(await routines.ListAsync(default)).Id);
+        await routines.DeleteAsync(fresh.Id, fresh.Revision, default);
+    }
+
+    [Fact]
+    public async Task A_deleted_routine_stays_deleted_after_many_more_deletions()
+    {
+        using var host = new JarvisApiFactory(); await DeleteThenManyMore(host.Services);
     }
 
     [Fact]

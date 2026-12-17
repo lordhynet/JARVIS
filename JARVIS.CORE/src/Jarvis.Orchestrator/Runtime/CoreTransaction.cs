@@ -114,8 +114,8 @@ public interface ICoreTransactionWrites
     Task<JobApplication?> ReadJobApplicationByRequestAsync(string ownerScope, Guid requestId) => throw new DomainException(503, "Application storage is unavailable in this transaction.");
     Task<IReadOnlyList<JobApplication>> ListJobApplicationsAsync(string ownerScope) => throw new DomainException(503, "Application storage is unavailable in this transaction.");
     Task SaveJobApplicationAsync(JobApplication application) => throw new DomainException(503, "Application storage is unavailable in this transaction.");
-    // ADR 0086 §7: household routines. Lists include the ids of deleted ones (callers filter); the cap counts live routines, and saving
-    // prunes the oldest deleted ids beyond HouseholdLimits.DeletedKept. A request id belongs to one routine only.
+    // ADR 0086 §7: household routines. Lists hold the live ones; the reads by id and by request id also find a deleted one, whose ids are
+    // kept until erasure so its create request can never be used again. The cap counts live routines. A request id belongs to one routine only.
     Task<HouseholdRoutine?> ReadHouseholdRoutineAsync(string ownerScope, Guid id) => throw new DomainException(503, "Household storage is unavailable in this transaction.");
     Task<HouseholdRoutine?> ReadHouseholdRoutineByRequestAsync(string ownerScope, Guid requestId) => throw new DomainException(503, "Household storage is unavailable in this transaction.");
     Task<IReadOnlyList<HouseholdRoutine>> ListHouseholdRoutinesAsync(string ownerScope) => throw new DomainException(503, "Household storage is unavailable in this transaction.");
@@ -346,7 +346,7 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
         private readonly Dictionary<(string Owner, Guid Id), InterviewRecord> stagedInterviews = [];
         private readonly Dictionary<(string Owner, Guid Id), InterviewQuestion> stagedInterviewQuestions = [];
         private readonly Dictionary<(string Owner, Guid Id), JobApplication> stagedApplications = [];
-        private readonly Dictionary<(string Owner, Guid Id), HouseholdRoutine?> stagedRoutines = [];   // null: pruned
+        private readonly Dictionary<(string Owner, Guid Id), HouseholdRoutine> stagedRoutines = [];
         private IEnumerable<LabOverlayRecord> Overlays() =>
             boundary.LabNotebookOverlays.Where(p => !stagedOverlays.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedOverlays.Values.OfType<LabOverlayRecord>());
         public Task<LabAskRequestRecord?> ReadLabAskRequestAsync(string ownerScope, Guid requestId) =>
@@ -457,18 +457,17 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             stagedApplications[(application.OwnerScope, application.Id)] = application; return Task.CompletedTask;
         }
         private HouseholdRoutine[] Routines(string ownerScope) =>
-            boundary.HouseholdRoutines.Where(p => !stagedRoutines.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedRoutines.Values.OfType<HouseholdRoutine>())
+            boundary.HouseholdRoutines.Where(p => !stagedRoutines.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedRoutines.Values)
                 .Where(x => x.OwnerScope == ownerScope).ToArray();
         public Task<HouseholdRoutine?> ReadHouseholdRoutineAsync(string ownerScope, Guid id) => Task.FromResult(Routines(ownerScope).SingleOrDefault(x => x.Id == id));
         public Task<HouseholdRoutine?> ReadHouseholdRoutineByRequestAsync(string ownerScope, Guid requestId) =>
             Task.FromResult(Routines(ownerScope).SingleOrDefault(x => x.RequestId == requestId));
         public Task<IReadOnlyList<HouseholdRoutine>> ListHouseholdRoutinesAsync(string ownerScope) =>
-            Task.FromResult<IReadOnlyList<HouseholdRoutine>>(Routines(ownerScope).OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToArray());
+            Task.FromResult<IReadOnlyList<HouseholdRoutine>>(Routines(ownerScope).Where(x => x.DeletedAt is null).OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToArray());
         public Task SaveHouseholdRoutineAsync(HouseholdRoutine routine)
         {
             HouseholdStorage.RequireSavable(routine, Routines(routine.OwnerScope));
             stagedRoutines[(routine.OwnerScope, routine.Id)] = routine;
-            foreach (var old in HouseholdStorage.Prunable(Routines(routine.OwnerScope))) stagedRoutines[(old.OwnerScope, old.Id)] = null;
             return Task.CompletedTask;
         }
         private IEnumerable<LabDiagnosticRecord> Diagnostics(string ownerScope) =>
@@ -668,7 +667,7 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             foreach (var (key, r) in stagedInterviews) boundary.InterviewRecords[key] = r;
             foreach (var (key, q) in stagedInterviewQuestions) boundary.InterviewQuestions[key] = q;
             foreach (var (key, a) in stagedApplications) boundary.JobApplications[key] = a;
-            foreach (var (key, r) in stagedRoutines) { if (r is null) boundary.HouseholdRoutines.Remove(key); else boundary.HouseholdRoutines[key] = r; }
+            foreach (var (key, r) in stagedRoutines) boundary.HouseholdRoutines[key] = r;
             foreach (var (owner, pin) in stagedPins) { if (pin is null) boundary.LabSourcePins.Remove(owner); else boundary.LabSourcePins[owner] = pin; }
             boundary.ForgeProtectedRecords.AddRange(stagedProtected);
             // Remove every encrypted revision and its retry material, including newly staged values.

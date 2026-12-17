@@ -85,6 +85,7 @@ public static class HouseholdRoutines
 /// <summary>ADR 0086 §7: the storage rules both stores share, so the memory store and PostgreSQL can't differ.</summary>
 public static class HouseholdStorage
 {
+    /// <summary><paramref name="existing"/> holds at least the live routines and any row, live or deleted, with this id or request id.</summary>
     public static void RequireSavable(HouseholdRoutine routine, IReadOnlyCollection<HouseholdRoutine> existing)
     {
         Guard.Require(!existing.Any(x => x.RequestId == routine.RequestId && x.Id != routine.Id), 409, "That request id already belongs to another routine.");
@@ -94,9 +95,6 @@ public static class HouseholdStorage
         Guard.Require(current is not null || existing.Count(x => x.DeletedAt is null) < HouseholdLimits.Routines, 409,
             $"You have {HouseholdLimits.Routines} routines. Delete one before adding another.");
     }
-
-    public static IEnumerable<HouseholdRoutine> Prunable(IEnumerable<HouseholdRoutine> routines) =>
-        routines.Where(x => x.DeletedAt is not null).OrderByDescending(x => x.DeletedAt).ThenByDescending(x => x.Id).Skip(HouseholdLimits.DeletedKept).ToArray();
 }
 
 /// <summary>
@@ -110,7 +108,7 @@ public sealed class HouseholdRoutineService(ICoreTransaction transaction, TimePr
     public Task<IReadOnlyList<HouseholdRoutineView>> ListAsync(CancellationToken ct) => transaction.ExecuteAsync<IReadOnlyList<HouseholdRoutineView>>(async w =>
     {
         var at = clock.GetUtcNow();
-        return (await w.ListHouseholdRoutinesAsync(Owner)).Where(r => r.DeletedAt is null)
+        return (await w.ListHouseholdRoutinesAsync(Owner))
             .OrderBy(r => r.Time).ThenBy(r => r.CreatedAt).ThenBy(r => r.Id).Select(r => HouseholdRoutines.View(r, at)).ToArray();
     }, ct);
 

@@ -453,27 +453,25 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
                 $"You have {JobApplicationLimits.Applications:N0} job applications. Delete one before adding another.");
             if (row is null) { row = new JobApplicationRow(); row.Apply(application); db.JobApplications.Add(row); } else row.Apply(application);
         }
-        // ADR 0086 §7: household routines as this transaction sees them, the same way (at most 20 live and 100 deleted ids).
-        private async Task<IReadOnlyList<HouseholdRoutineRow>> OwnerRoutinesAsync(string ownerScope)
+        // ADR 0086 §7: household routines as this transaction sees them, the same way. Deleted ids are kept until erasure, so only the live
+        // rows (at most 20) and the one row asked for by id or request id are loaded.
+        private async Task<IReadOnlyList<HouseholdRoutineRow>> RoutinesAsync(string ownerScope, Guid? id = null, Guid? requestId = null, bool live = false)
         {
-            await db.HouseholdRoutines.Where(x => x.OwnerScope == ownerScope).LoadAsync(ct);
-            return db.HouseholdRoutines.Local.Where(x => x.OwnerScope == ownerScope).ToArray();
+            await db.HouseholdRoutines.Where(x => x.OwnerScope == ownerScope && ((live && x.DeletedAt == null) || x.Id == id || x.RequestId == requestId)).LoadAsync(ct);
+            return db.HouseholdRoutines.Local.Where(x => x.OwnerScope == ownerScope && ((live && x.DeletedAt is null) || x.Id == id || x.RequestId == requestId)).ToArray();
         }
         public async Task<HouseholdRoutine?> ReadHouseholdRoutineAsync(string ownerScope, Guid id) =>
-            (await OwnerRoutinesAsync(ownerScope)).SingleOrDefault(x => x.Id == id)?.Contract();
+            (await RoutinesAsync(ownerScope, id: id)).SingleOrDefault()?.Contract();
         public async Task<HouseholdRoutine?> ReadHouseholdRoutineByRequestAsync(string ownerScope, Guid requestId) =>
-            (await OwnerRoutinesAsync(ownerScope)).SingleOrDefault(x => x.RequestId == requestId)?.Contract();
+            (await RoutinesAsync(ownerScope, requestId: requestId)).SingleOrDefault()?.Contract();
         public async Task<IReadOnlyList<HouseholdRoutine>> ListHouseholdRoutinesAsync(string ownerScope) =>
-            (await OwnerRoutinesAsync(ownerScope)).Select(x => x.Contract()).OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToArray();
+            (await RoutinesAsync(ownerScope, live: true)).Select(x => x.Contract()).OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToArray();
         public async Task SaveHouseholdRoutineAsync(HouseholdRoutine routine)
         {
-            var rows = await OwnerRoutinesAsync(routine.OwnerScope);
+            var rows = await RoutinesAsync(routine.OwnerScope, routine.Id, routine.RequestId, live: true);
             HouseholdStorage.RequireSavable(routine, rows.Select(x => x.Contract()).ToArray());
             var row = rows.SingleOrDefault(x => x.Id == routine.Id);
             if (row is null) { row = new HouseholdRoutineRow(); row.Apply(routine); db.HouseholdRoutines.Add(row); } else row.Apply(routine);
-            var current = db.HouseholdRoutines.Local.Where(x => x.OwnerScope == routine.OwnerScope).ToArray();
-            var prune = HouseholdStorage.Prunable(current.Select(x => x.Contract())).Select(x => x.Id).ToHashSet();
-            db.HouseholdRoutines.RemoveRange(current.Where(x => prune.Contains(x.Id)));
         }
         // Diagnostic receipts as this transaction sees them (committed rows merged with staged ones through the change tracker), so
         // reads, the duplicate check and pruning agree with the memory store inside one transaction. At most the 500 kept are loaded.
