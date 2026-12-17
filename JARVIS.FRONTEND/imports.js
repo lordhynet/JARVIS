@@ -6,13 +6,38 @@ export function initImports({ api, node, button, notice }) {
   function field(label, tag, props = {}) { const wrap = node('label', label); const value = document.createElement(tag); Object.assign(value, props); value.setAttribute('aria-label', label); wrap.append(value); form.append(wrap); return value; }
   const kind = field('Import type', 'select'); for (const value of ['cv', 'interview', 'job-advert']) { const option = node('option', value); option.value = value; kind.append(option); }
   const title = field('Document title', 'input', { required: true, maxLength: 200 });
-  const file = field('Load a plain text file', 'input', { type: 'file', accept: '.txt,.md,text/plain,text/markdown' });
+  const file = field('Load a text or Word (.docx) file', 'input', { type: 'file', accept: '.txt,.md,.docx,text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
   const text = field('Source text or interview transcript', 'textarea', { required: true, maxLength: 100000, rows: 10 });
-  file.addEventListener('change', async () => { try { if (file.files[0]) { if (file.files[0].size > 400000) throw Error('Text file exceeds 400 KB.'); text.value = await file.files[0].text(); } } catch (error) { notice(error.message, true); } });
+  // ADR 0083: a text file is read locally as before. A .docx goes to Core, which returns its text without storing the file; only the
+  // latest selection on the current connection may fill the box, and nothing is imported until the owner submits the form.
+  // E371-1: while a file is being read the box is read-only and the form cannot be submitted; a reset, a submit or a disconnect
+  // ends that selection, so a late reply can never overwrite newer owner text or refill a cleared draft.
+  let selection = 0, reading = 0;
+  function settle() { reading = 0; text.readOnly = false; text.removeAttribute('aria-busy'); }
+  function abandon() { ++selection; settle(); }
+  file.addEventListener('change', async () => {
+    const chosen = file.files[0], mine = ++selection, token = generation; settle(); if (!chosen) return;
+    const current = () => mine === selection && token === generation;
+    reading = mine; text.readOnly = true; text.setAttribute('aria-busy', 'true');
+    try {
+      if (/\.docx$/i.test(chosen.name) || chosen.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
+        if (chosen.size > 2 * 1024 * 1024) throw Error('Word file exceeds 2 MB.');
+        notice('Reading the Word file…');
+        const extracted = await api('/imports/extract', chosen); if (!current()) return;
+        text.value = extracted.text;
+        notice('Check the extracted text before importing. Formatting is not kept.' + (extracted.truncated ? ' Only the first 100,000 characters were kept.' : ''));
+        return;
+      }
+      if (chosen.size > 400000) throw Error('Text file exceeds 400 KB.');
+      const local = await chosen.text(); if (current()) text.value = local;
+    } catch (error) { if (current()) notice(error.message, true); }
+    finally { if (reading === mine) settle(); }
+  });
   const storage = field('I consent to storing this document in Core', 'input', { type: 'checkbox', required: true });
   const authorised = field('This interview capture and import were authorised', 'input', { type: 'checkbox' });
   form.append(node('button', 'Import into Core', 'primary')); let pending = null, generation = 0;
-  form.addEventListener('submit', async event => { event.preventDefault(); event.submitter.disabled = true; try {
+  form.addEventListener('reset', abandon);
+  form.addEventListener('submit', async event => { event.preventDefault(); if (reading) { notice('Wait for the file to finish loading before importing.', true); return; } event.submitter.disabled = true; try {
     const body = { kind: kind.value, title: title.value, text: text.value, confirmStorageConsent: storage.checked, confirmRecordingAuthorised: authorised.checked };
     const key = JSON.stringify(body); if (pending?.key !== key) pending = { key, id: crypto.randomUUID() };
     await api('/imports', { requestId: pending.id, ...body }); pending = null; form.reset(); await load(); notice('Source imported with its provenance hash.');

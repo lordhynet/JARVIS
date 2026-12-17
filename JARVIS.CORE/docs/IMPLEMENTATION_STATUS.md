@@ -14,7 +14,7 @@ panel. Planned capabilities are not represented as working implementations.
 | Communication | Eight exercises, versioned answers and explicit text observations | Acoustic pauses/restarts, calibrated speech feedback, hands-free progression |
 | Interview / CV | Sixteen structured exercises, real-story/claim prompts, follow-ups and debrief | Adaptive questioning, verified factual/technical evaluation, full interview sequencing |
 | Technical trainer | Sixteen questions/eight domains, nine guided modes, authored multi-stage scenarios and self/AI assessments | Full topic catalog, broader scenarios, calibrated adaptive evaluation and code execution |
-| Story Bank | All current fields and browser/Core CRUD, text CV import/source-quote provenance, linked coaching deletion | Binary document extraction and automatic coaching |
+| Story Bank | All current fields and browser/Core CRUD, text CV import/source-quote provenance, Word (.docx) CV text extraction for review before import (ADR 0083), linked coaching deletion | PDF extraction and automatic coaching |
 | Weakness / learning | Self-rated domains, shared due cards, persisted voice recall with explicit spoken ratings, correction-aware 1/3/7/14-day scheduling | Evaluated multidimensional scoring and scheduler calibration |
 | Twelve-week programme | Calendar-aware plans and explicit weekly self reflections | Reminders and adaptive replanning |
 | Post-session reviews | Current counts, questions, observations, self-rated domains and next drills | Evaluated automatic transcript scores and measured speech summaries |

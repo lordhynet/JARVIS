@@ -1,7 +1,7 @@
 # ADR 0083: extracting CV text from Word files (and later PDF), without storing the file
 
-Status: **proposed** (16 December 2026; revised after review findings E366-1 and E366-2, and again for E366-1 in R3). This design needs review before any
-code. Each implementation slice needs its own exact-source review.
+Status: **accepted; Word slices built** (16 December 2026; revised after review findings E366-1 and E366-2, and again for E366-1 in R3). Slice 1 (the Word reader and route) and slice 2 (the browser picker) are built. PDF (slice 4) is not built,
+and needs its own revision of this ADR. Each implementation slice needs its own exact-source review.
 
 ## Context
 
