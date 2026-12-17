@@ -49,8 +49,8 @@ review.
    - in the voice result of the `slower-repeat` answer, for the coach to say;
    - beside that turn in the existing speech delivery view.
 
-6. **Contracts.** `SpeechDeliveryTurn` gains one nullable field, `repeat`. `VoiceCoachingView` gains the same. The voice tool adds it
-   only when it is present. The version is `slower-repeat-v1`.
+6. **Contracts.** `SpeechDeliveryTurn` gains one nullable field, `repeat`. `VoiceCoachingView` gains the same. The voice tool
+   returns the sentence as `slowerRepeat`, null for every other exercise. The version is `slower-repeat-v1`.
 
 7. **Not a grade.** It doesn't change the Forge skill map, the daily plan, learning cards or any score. The exercise text and version
    stay as they are.
@@ -79,7 +79,7 @@ correcting either answer removes the comparison.
   when an older answer would qualify.
 - The 30-minute, 20-word, 5-second and half-to-double limits, at and just past each one.
 - A corrected repeat isn't compared, a private session has no comparison, and other exercises have none.
-- The voice tool returns it for `slower-repeat` and leaves it out for every other exercise; the delivery endpoint carries it; the
+- The voice tool returns the sentence for `slower-repeat` and null for every other exercise; the delivery endpoint carries it; the
   browser shows it on desktop and mobile widths.
 
 ## Slices
