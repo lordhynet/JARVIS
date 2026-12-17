@@ -43,3 +43,15 @@ public sealed record RecipeView(Guid Id, string Title, string Makes, IReadOnlyLi
 
 /// <summary>One fixed food-safety line, with the source it was checked against and the day that was read.</summary>
 public sealed record RecipeSafetyLine(string Text, string Source, string Url, DateOnly CheckedOn);
+
+// What voice hears, for recipes the owner lets it read. ContinueAfter and NextLine are what to ask for next, or null at the end.
+public sealed record VoiceRecipeList(IReadOnlyList<VoiceRecipeSummary> Recipes, int Total, int LeftOut, Guid? ContinueAfter);
+public sealed record VoiceRecipeSummary(Guid Id, string Title, string Makes, int Steps, int? CookingAtStep);
+public sealed record VoiceRecipeIngredients(Guid Id, string Title, string Makes, IReadOnlyList<VoiceRecipeLine> Ingredients, int Total, int? NextLine);
+public sealed record VoiceRecipeLine(int Number, string Text);
+public sealed record VoiceRecipeStep(Guid Id, string Title, int Number, string Text, int? WaitMinutes, int Total, bool CurrentStep);
+/// <summary>The result of a spoken change, with the place as it is now, or null when the recipe isn't being cooked.</summary>
+public sealed record VoiceRecipeChange(string Status, Guid Id, string Title, VoiceRecipeStep? Place);
+
+/// <summary>The last spoken request used for a recipe change in a session. Ids and numbers only; it goes when the session does.</summary>
+public sealed record RecipeVoiceRequest(Guid UtteranceId, string Action, Guid RecipeId, int? Step, Guid CookingId, int Revision);
