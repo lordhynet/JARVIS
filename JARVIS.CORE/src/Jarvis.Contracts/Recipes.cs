@@ -40,3 +40,6 @@ public sealed record RecipeCookingView(Guid Id, int Step, DateTimeOffset Started
 public sealed record RecipeSummary(Guid Id, string Title, string Makes, int Steps, bool VoiceAllowed, RecipeCookingView? Cooking, int Revision, DateTimeOffset UpdatedAt);
 public sealed record RecipeView(Guid Id, string Title, string Makes, IReadOnlyList<string> Ingredients, IReadOnlyList<RecipeStep> Steps, bool VoiceAllowed,
     RecipeCookingView? Cooking, int Revision, DateTimeOffset UpdatedAt);
+
+/// <summary>One fixed food-safety line, with the source it was checked against and the day that was read.</summary>
+public sealed record RecipeSafetyLine(string Text, string Source, string Url, DateOnly CheckedOn);
