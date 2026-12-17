@@ -194,19 +194,23 @@ export function initLabs({ api, node, button, notice, practise = () => {} }) {
   const exams = node('div', '', 'card'); panel.append(exams);
   exams.append(node('h2', 'Lab exercises'), node('p', 'Start an exercise as an exam: predict the answer, then see how Core grades it. Grades are diagnostic and never change your cards.'));
   const catalogue = node('div', '', 'stack'); catalogue.dataset.labCatalogue = '';
+  const mistakes = node('div', '', 'stack'); mistakes.dataset.labMistakes = '';                       // ADR 0087: criteria still to put right
   const examView = node('div', '', 'stack'); examView.dataset.labExam = '';
-  exams.append(button('Load exercises', () => loadExercises()), catalogue, examView);
+  exams.append(button('Load exercises', () => loadExercises()), mistakes, catalogue, examView);
   // LEXAM-1: every exam action records the connection (generation) and the exam it acts on, and after each answer from Core does nothing
   // more if either has changed; examSeq makes the newest Start exam win. LEXAM-2: an answer's or a reveal's request id is kept until the
   // drill has been read back and shown, so a retry after a lost read replays instead of sending a new request.
-  let examSession = null, exam = null, pendingSubmit = null, pendingReveal = null, examSeq = 0;
+  let examSession = null, exam = null, pendingSubmit = null, pendingReveal = null, examSeq = 0, listSeq = 0;
 
   async function loadExercises() {
-    const token = generation;
+    const token = generation, mine = ++listSeq;                                                     // the newest load wins
     try {
-      const list = await api('/lab/v1/labs/exercises');
-      if (token !== generation) return;
-      catalogue.replaceChildren();
+      // The exercises show whatever happens to the mistakes read. A Core without that route (404) has no list; any other failure is
+      // 'unavailable', so it never looks like an empty list.
+      const [list, open] = await Promise.all([api('/lab/v1/labs/exercises'),
+        api('/lab/v1/labs/mistakes').catch(error => error.status === 404 ? null : 'unavailable')]);
+      if (token !== generation || mine !== listSeq) return;
+      renderMistakes(open, list); catalogue.replaceChildren();
       for (const exercise of list) {
         const row = node('div', '', 'list-item'); row.dataset.exercise = exercise.key;
         row.append(node('strong', exercise.title), node('p', exercise.task));
@@ -214,7 +218,25 @@ export function initLabs({ api, node, button, notice, practise = () => {} }) {
         row.append(button('Start exam', () => startExam(exercise)));
         catalogue.append(row);
       }
-    } catch (error) { if (token === generation) notice(error.message, true); }
+    } catch (error) { if (token === generation && mine === listSeq) notice(error.message, true); }   // an older load's failure says nothing
+  }
+
+  function renderMistakes(open, exercises) {
+    mistakes.replaceChildren();
+    if (open === 'unavailable') {
+      mistakes.append(node('h3', 'To put right'), node('p', "This list couldn't be loaded, so there may be criteria it isn't showing. The exercises below still work."),
+        button('Load this list again', () => loadExercises()));
+      return;
+    }
+    if (!open?.length) return;
+    mistakes.append(node('h3', 'To put right'), node('p', 'Criteria you missed and have not yet met without help.'));
+    for (const entry of open) {
+      const row = node('div', '', 'list-item'); row.dataset.mistake = entry.key; row.append(node('strong', entry.title));
+      for (const m of entry.open) row.append(node('p', `${m.criterion}: missed ${m.timesMissed === 1 ? 'once' : `${m.timesMissed} times`}, last on ${new Date(m.lastMissedAt).toLocaleDateString('en-GB')}`));
+      const exercise = exercises.find(e => e.key === entry.key && e.version === entry.exerciseVersion);
+      if (exercise) row.append(button('Try again', () => startExam(exercise)));
+      mistakes.append(row);
+    }
   }
 
   async function startExam(exercise) {
@@ -327,7 +349,7 @@ export function initLabs({ api, node, button, notice, practise = () => {} }) {
     clear() {
       explanations.clear();
       generation++; clearTimeout(timer); result.replaceChildren(); findings.replaceChildren(); stop(); traced = null; steps = []; position = 0; player.replaceChildren();
-      examSession = null; exam = null; pendingSubmit = null; pendingReveal = null; examSeq++; catalogue.replaceChildren(); examView.replaceChildren();
+      examSession = null; exam = null; pendingSubmit = null; pendingReveal = null; examSeq++; mistakes.replaceChildren(); catalogue.replaceChildren(); examView.replaceChildren();
       restoreDefaults(); restoreAlgorithmDefaults(); source.value = SAMPLE_MODEL;
     },
   };
