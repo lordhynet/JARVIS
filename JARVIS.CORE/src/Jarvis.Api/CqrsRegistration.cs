@@ -88,6 +88,8 @@ public static class CqrsRegistration
         Query<Jarvis.Orchestrator.Cqrs.Forge.GetForgeEvening, ForgeEvening, Jarvis.Orchestrator.Cqrs.Forge.ForgeEveningQueries>(services);
         services.AddSingleton<Jarvis.Orchestrator.Forge.ForgeSkillService>(); services.AddSingleton<Jarvis.Orchestrator.Cqrs.Forge.ForgeSkillQueries>();
         Query<Jarvis.Orchestrator.Cqrs.Forge.GetForgeSkills, Jarvis.Orchestrator.Forge.ForgeSkillMap, Jarvis.Orchestrator.Cqrs.Forge.ForgeSkillQueries>(services);
+        services.AddSingleton<Jarvis.Orchestrator.Cqrs.Forge.ForgeConceptQueries>();
+        Query<Jarvis.Orchestrator.Cqrs.Forge.GetForgeConcepts, Jarvis.Orchestrator.Forge.ForgeConceptGraph, Jarvis.Orchestrator.Cqrs.Forge.ForgeConceptQueries>(services);
         services.AddSingleton<TravelQueries>(); services.AddSingleton<TravelCommands>();
         Query<ListTravelRoutes, IReadOnlyList<TravelRoute>, TravelQueries>(services);
         Query<GetTravelCatalogue, IReadOnlyList<TravelLine>, TravelQueries>(services);
