@@ -38,6 +38,7 @@ public sealed class MemoryPrivacyBoundary
     internal Dictionary<(string Owner, Guid Id), InterviewQuestion> InterviewQuestions { get; } = [];
     internal Dictionary<(string Owner, Guid Id), JobApplication> JobApplications { get; } = [];
     internal Dictionary<(string Owner, Guid Id), HouseholdRoutine> HouseholdRoutines { get; } = [];
+    internal Dictionary<(string Owner, Guid Id), Recipe> Recipes { get; } = [];
     internal Dictionary<string, LabSourcePinRecord> LabSourcePins { get; } = [];
     internal List<Jarvis.Orchestrator.Forge.ForgeProtectedRecord> ForgeProtectedRecords { get; } = [];
     public Jarvis.Orchestrator.Travel.TravelState Travel { get; internal set; } = new();
@@ -187,6 +188,8 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
                 JobApplications = boundary.JobApplications.Count == 0 ? null : boundary.JobApplications.Values.OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToArray(),
                 HouseholdRoutines = boundary.HouseholdRoutines.Values.All(x => x.DeletedAt is not null) ? null
                     : boundary.HouseholdRoutines.Values.Where(x => x.DeletedAt is null).OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToArray(),
+                Recipes = boundary.Recipes.Values.All(x => x.DeletedAt is not null) ? null
+                    : boundary.Recipes.Values.Where(x => x.DeletedAt is null).OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToArray(),
                 ForgeProtectedRecords = protectedExport,
                 ExportSensitivity = protectedExport is null ? null : ForgeProtectedRevisionExport.Sensitivity,
                 ExportStorageAdvice = protectedExport is null ? null : ForgeProtectedRevisionExport.StorageAdvice });
@@ -263,6 +266,7 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
             boundary.InterviewQuestions.Clear();
             boundary.JobApplications.Clear();   // ADR 0057: applications are owner data
             boundary.HouseholdRoutines.Clear(); // ADR 0086: routines are owner data
+            boundary.Recipes.Clear();           // ADR 0089: recipes are owner data
             boundary.LabSourcePins.Clear();   // ADR 0046: erasure removes the PIN; phone approvals stay off until it is set again
             pinChallenges?.ClearAll();        // and any challenge, with its issue history, held in memory
             boundary.ForgeProtectedRecords.Clear();

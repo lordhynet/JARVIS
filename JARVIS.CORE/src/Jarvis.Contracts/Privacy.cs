@@ -71,7 +71,9 @@ public sealed record CoreDataExport(int SchemaVersion, DateTimeOffset ExportedAt
     // ADR 0057 §2: job applications are owner data and go with export and erasure.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<JobApplication>? JobApplications = null,
     // ADR 0086 §7: household routines are owner data and go with export and erasure.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<HouseholdRoutine>? HouseholdRoutines = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<HouseholdRoutine>? HouseholdRoutines = null,
+    // ADR 0089 §8: recipes are owner data and go with export and erasure.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<Recipe>? Recipes = null);
 
 public sealed record LearningCreationExport(Guid RequestId, long Epoch, string Status,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? CreatedAt,

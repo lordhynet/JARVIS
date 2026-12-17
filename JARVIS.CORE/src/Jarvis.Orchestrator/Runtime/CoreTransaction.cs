@@ -120,6 +120,13 @@ public interface ICoreTransactionWrites
     Task<HouseholdRoutine?> ReadHouseholdRoutineByRequestAsync(string ownerScope, Guid requestId) => throw new DomainException(503, "Household storage is unavailable in this transaction.");
     Task<IReadOnlyList<HouseholdRoutine>> ListHouseholdRoutinesAsync(string ownerScope) => throw new DomainException(503, "Household storage is unavailable in this transaction.");
     Task SaveHouseholdRoutineAsync(HouseholdRoutine routine) => throw new DomainException(503, "Household storage is unavailable in this transaction.");
+    // ADR 0089 §8: recipes, with the same rules as routines. A save returns the recipe as stored, with the owner's next change number: every
+    // saved change raises that number by one, and it can't go down until erasure removes the rows.
+    Task<Recipe?> ReadRecipeAsync(string ownerScope, Guid id) => throw new DomainException(503, "Recipe storage is unavailable in this transaction.");
+    Task<Recipe?> ReadRecipeByRequestAsync(string ownerScope, Guid requestId) => throw new DomainException(503, "Recipe storage is unavailable in this transaction.");
+    Task<IReadOnlyList<Recipe>> ListRecipesAsync(string ownerScope) => throw new DomainException(503, "Recipe storage is unavailable in this transaction.");
+    Task<long> ReadRecipeChangeNumberAsync(string ownerScope) => throw new DomainException(503, "Recipe storage is unavailable in this transaction.");
+    Task<Recipe> SaveRecipeAsync(Recipe recipe) => throw new DomainException(503, "Recipe storage is unavailable in this transaction.");
     // ADR 0053 §3: diagnostic receipts, one per owner and request; adding prunes the oldest beyond LabDiagnosticLimits.Kept.
     Task<LabDiagnosticRecord?> ReadLabDiagnosticAsync(string ownerScope, Guid requestId) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task AddLabDiagnosticAsync(LabDiagnosticRecord diagnostic) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
@@ -347,6 +354,7 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
         private readonly Dictionary<(string Owner, Guid Id), InterviewQuestion> stagedInterviewQuestions = [];
         private readonly Dictionary<(string Owner, Guid Id), JobApplication> stagedApplications = [];
         private readonly Dictionary<(string Owner, Guid Id), HouseholdRoutine> stagedRoutines = [];
+        private readonly Dictionary<(string Owner, Guid Id), Recipe> stagedRecipes = [];
         private IEnumerable<LabOverlayRecord> Overlays() =>
             boundary.LabNotebookOverlays.Where(p => !stagedOverlays.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedOverlays.Values.OfType<LabOverlayRecord>());
         public Task<LabAskRequestRecord?> ReadLabAskRequestAsync(string ownerScope, Guid requestId) =>
@@ -469,6 +477,18 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             HouseholdStorage.RequireSavable(routine, Routines(routine.OwnerScope));
             stagedRoutines[(routine.OwnerScope, routine.Id)] = routine;
             return Task.CompletedTask;
+        }
+        private Recipe[] RecipesOf(string ownerScope) =>
+            boundary.Recipes.Where(p => !stagedRecipes.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedRecipes.Values).Where(x => x.OwnerScope == ownerScope).ToArray();
+        public Task<Recipe?> ReadRecipeAsync(string ownerScope, Guid id) => Task.FromResult(RecipesOf(ownerScope).SingleOrDefault(x => x.Id == id));
+        public Task<Recipe?> ReadRecipeByRequestAsync(string ownerScope, Guid requestId) => Task.FromResult(RecipesOf(ownerScope).SingleOrDefault(x => x.RequestId == requestId));
+        public Task<IReadOnlyList<Recipe>> ListRecipesAsync(string ownerScope) =>
+            Task.FromResult<IReadOnlyList<Recipe>>(RecipesOf(ownerScope).Where(x => x.DeletedAt is null).OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToArray());
+        public Task<long> ReadRecipeChangeNumberAsync(string ownerScope) => Task.FromResult(RecipesOf(ownerScope).Select(x => x.ChangeNumber).DefaultIfEmpty().Max());
+        public async Task<Recipe> SaveRecipeAsync(Recipe recipe)
+        {
+            var stored = RecipeStorage.Savable(recipe, RecipesOf(recipe.OwnerScope), await ReadRecipeChangeNumberAsync(recipe.OwnerScope));
+            return stagedRecipes[(recipe.OwnerScope, recipe.Id)] = stored;
         }
         private IEnumerable<LabDiagnosticRecord> Diagnostics(string ownerScope) =>
             boundary.LabDiagnostics.Where(p => !stagedDiagnostics.ContainsKey(p.Key)).Select(p => p.Value)
@@ -668,6 +688,7 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             foreach (var (key, q) in stagedInterviewQuestions) boundary.InterviewQuestions[key] = q;
             foreach (var (key, a) in stagedApplications) boundary.JobApplications[key] = a;
             foreach (var (key, r) in stagedRoutines) boundary.HouseholdRoutines[key] = r;
+            foreach (var (key, r) in stagedRecipes) boundary.Recipes[key] = r;
             foreach (var (owner, pin) in stagedPins) { if (pin is null) boundary.LabSourcePins.Remove(owner); else boundary.LabSourcePins[owner] = pin; }
             boundary.ForgeProtectedRecords.AddRange(stagedProtected);
             // Remove every encrypted revision and its retry material, including newly staged values.
