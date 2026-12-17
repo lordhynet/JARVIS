@@ -31,6 +31,13 @@ public static class CoachingScenarios
         new("Example", "Use one concrete example or plain comparison.", ["for example", "for instance", "like", "such as"]),
         new("Close", "End with a next step or ask.", ["next", "I'll", "can you", "let's", "by"])
     ];
+    // ADR 0084: for a two-way conversation, where a reason and an example would be the wrong habit.
+    private static readonly CoachingRubric[] ConversationRubric = [
+        new("Share", "Share one specific thing.", ["I enjoy", "I like", "I work", "recently"]),
+        new("Listen", "Pick up what the other person said.", ["you said", "you mentioned", "sounds", "that must"]),
+        new("Ask", "Ask one question back.", ["what was", "how did", "how do you", "do you"]),
+        new("Close", "End warmly and clearly.", ["good to meet", "nice talking", "keep in touch", "let's"])
+    ];
     public static IReadOnlyList<CoachingScenario> All { get; } = Array.AsReadOnly(new CoachingScenario[] {
         new("scenario-panel", "Panel interview", [new("chair", "Hiring manager", "Calm and concise"), new("engineer", "Senior engineer", "Sceptical about assumptions")], [
             new("chair", "Describe one real delivery, your contribution and its outcome. Use only facts you can defend.", "Opening"),
@@ -91,7 +98,24 @@ public static class CoachingScenarios
             new("colleague", "Something has slipped. Tell me the impact and what you need, briefly.", "Impact and ask"),
             new("colleague", "Explain what you do to someone outside tech in two sentences.", "Plain words"),
             new("colleague", "Disagree politely with a plan you think is too risky.", "Polite disagreement"),
-            new("colleague", "Close the conversation with a clear next step.", "Clear close")], CommunicationRubric, CoachingArea.Communication, 20)
+            new("colleague", "Close the conversation with a clear next step.", "Clear close")], CommunicationRubric, CoachingArea.Communication, 20),
+        // ADR 0084: the requirement §4.1 speaking contexts that had no conversation to practise.
+        new("scenario-technical-meeting", "Technical meeting", [new("lead", "Tech lead", "Brief and practical"), new("engineer", "Backend engineer", "Questions assumptions")], [
+            new("lead", "Give your update on one piece of work: where it stands, the main risk and what you need from this group.", "Point first"),
+            new("engineer", "I don't follow why you chose that approach. Explain it again in shorter sentences.", "Explain again calmly"),
+            new("lead", "We are running over. Sum up the decision, who owns it and the next step.", "Clear close")], CommunicationRubric, CoachingArea.Communication, 60),
+        new("scenario-phone-call", "Phone call", [new("contact", "Person on the phone", "Helpful but can only hear you")], [
+            new("contact", "Thanks for calling. Who am I speaking to, and what do you need today?", "Clear opening"),
+            new("contact", "Sorry, the line broke up. Say the key detail again, slowly. A made-up detail is fine.", "Repeat slowly"),
+            new("contact", "Before we finish, tell me what you understand will happen next.", "Confirm and close")], CommunicationRubric, CoachingArea.Communication, 45),
+        new("scenario-networking", "Networking event", [new("attendee", "Fellow attendee", "Curious and friendly")], [
+            new("attendee", "Hi, I don't think we have met. What do you do?", "Short introduction"),
+            new("attendee", "I have just moved from operations into product work, and it has been a big change. Respond to that, then ask me one question about it.", "Listen and ask"),
+            new("attendee", "I need to find a colleague before the next talk. Finish the conversation and suggest one way to stay in touch.", "Warm close")], ConversationRubric, CoachingArea.Communication, 45),
+        new("scenario-social", "Social conversation", [new("acquaintance", "New acquaintance", "Relaxed and wants a two-way conversation")], [
+            new("acquaintance", "What do you enjoy when you are not working?", "Share something specific"),
+            new("acquaintance", "I have been learning to cook, and last weekend it went badly wrong. Respond to that, then ask me one question about it.", "Listen and ask"),
+            new("acquaintance", "I have enjoyed talking to you. How would you like to leave things?", "Comfortable close")], ConversationRubric, CoachingArea.Communication, 45)
     }.Select(s => s with { Personas = Array.AsReadOnly(s.Personas.ToArray()), Turns = Array.AsReadOnly(s.Turns.ToArray()),
         Rubric = Array.AsReadOnly(s.Rubric.Select(r => r with { Markers = Array.AsReadOnly(r.Markers.ToArray()) }).ToArray()) }).ToArray());
     public static CoachingScenario Get(string key) => All.FirstOrDefault(s => s.Key == key) ?? throw new DomainException(404, "Coaching scenario is not installed.");

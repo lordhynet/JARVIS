@@ -44,6 +44,10 @@ public sealed class CoachingScenarioTests
     [InlineData("scenario-production-incident")]
     [InlineData("scenario-payments")]
     [InlineData("scenario-phone-screen")]
+    [InlineData("scenario-technical-meeting")]
+    [InlineData("scenario-phone-call")]
+    [InlineData("scenario-networking")]
+    [InlineData("scenario-social")]
     public async Task Authored_scenario_runs_one_question_per_captured_answer_then_returns_evidence_metrics_and_rubric(string key)
     {
         using var root = new ProviderFactory(_ => throw new InvalidOperationException("Authored coaching must not call a paid provider."));
@@ -60,6 +64,7 @@ public sealed class CoachingScenarioTests
             if (i < 2) Assert.Contains(definition.Turns[i + 1].Question, System.Text.RegularExpressions.Regex.Unescape(question.ToString()));   // JSON escapes apostrophes
         }
         var scenario = question.GetProperty("result").GetProperty("scenario"); Assert.Equal(3, scenario.GetProperty("answers").GetInt32());
+        Assert.Equal(definition.Rubric.Select(r => r.Dimension), scenario.GetProperty("scores").EnumerateArray().Select(s => s.GetProperty("dimension").GetString()));
         Assert.Equal(3, scenario.GetProperty("evidence").GetArrayLength()); Assert.Contains("not an independent competence grade", scenario.GetProperty("assessmentKind").GetString());
         Assert.Equal(3, scenario.GetProperty("delivery")[0].GetProperty("turns").GetInt32());
         // ADR 0071 (CPT-M2): the debrief's delivery carries the scenario's practice-guide context.

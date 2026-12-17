@@ -23,7 +23,7 @@ public sealed class RapidCommunicationDrillTests
     [Fact]
     public void Every_earlier_scenario_keeps_its_area_target_and_coach_role()
     {
-        foreach (var scenario in CoachingScenarios.All.Where(s => s.Key != Key))
+        foreach (var scenario in CoachingScenarios.All.Where(s => s.Key != Key && !SpeakingContextScenarioTests.Keys.Contains(s.Key)))
         {
             var communication = scenario.Key == "scenario-presentation";
             Assert.Equal(communication ? CoachingArea.Communication : CoachingArea.Interview, scenario.Area);
