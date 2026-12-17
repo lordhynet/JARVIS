@@ -9,7 +9,7 @@ namespace Jarvis.Orchestrator.Imports;
 
 /// <summary>ADR 0083 limits. The defaults are the approved ones; tests may lower them.</summary>
 public sealed record ExtractionLimits(int MaxFileBytes = 2 * 1024 * 1024, int MaxEntries = 200, long MaxInflatedBytes = 20L * 1024 * 1024,
-    int MaxRatio = 100, int MaxCharacters = 100_000, int MaxDepth = 256, int ChunkBytes = 16 * 1024)
+    int MaxRatio = 100, int MaxCharacters = 100_000, int MaxDepth = 256, int ChunkBytes = 16 * 1024, int MaxNodeBytes = 64 * 1024)
 {
     public static ExtractionLimits Default { get; } = new();
 }
@@ -24,6 +24,8 @@ public sealed class ExtractionBudget(TimeProvider clock, TimeSpan allowance, Can
     private readonly DateTimeOffset deadline = clock.GetUtcNow() + allowance;
     /// <summary>Bytes handed to the parsers so far (inflated bytes for compressed parts).</summary>
     public long Delivered { get; internal set; }
+    /// <summary>Where the current reader step started; one step may consume at most <see cref="ExtractionLimits.MaxNodeBytes"/>.</summary>
+    internal long StepStart { get; set; }
     public void Check()
     {
         ct.ThrowIfCancellationRequested();
@@ -156,6 +158,7 @@ public static class WordTextExtractor
     private static bool Read(XmlReader reader, ExtractionBudget budget, ExtractionLimits limits)
     {
         budget.Check();
+        budget.StepStart = budget.Delivered;
         if (!reader.Read()) return false;
         Guard.Require(reader.Depth <= limits.MaxDepth, 422, Unreadable);
         return true;
@@ -167,18 +170,27 @@ public static class WordTextExtractor
         var chunk = new char[4096];
         // Structural separators with no room left are dropped without marking truncation; only lost text marks it.
         void Separator(char c) { if (text.Length < limits.MaxCharacters) text.Append(c); }
-        // E370-1/E370-3: text, whitespace and CDATA are consumed in bounded chunks, never as one whole value. Each request asks for
-        // the remaining room plus one character of lookahead (two at least, so a surrogate pair can always be returned), so reading
-        // stops at the output cap instead of inflating the discarded suffix.
+        // E370-1/E370-3: text and whitespace stream in bounded chunks, never as one whole value. Each request asks for the remaining
+        // room plus one character of lookahead (two at least, so a surrogate pair can always be returned), so reading stops at the
+        // output cap instead of inflating the discarded suffix. CDATA is the exception: XmlReader caches a CDATA node whole while
+        // moving to it, so it is bounded instead by MaxNodeBytes per reader step (a larger CDATA node is refused while being read).
         void Value(XmlReader reader)
         {
             if (!reader.CanReadValueChunk) { Append(reader.Value.AsSpan()); return; }
             int n;
-            while (!truncated && (n = reader.ReadValueChunk(chunk, 0, Math.Clamp(limits.MaxCharacters - text.Length + 1, 2, chunk.Length))) > 0)
-            {
-                budget.Check();
+            while (!truncated && (n = Chunk(reader, Math.Clamp(limits.MaxCharacters - text.Length + 1, 2, chunk.Length))) > 0)
                 Append(chunk.AsSpan(0, n));
-            }
+        }
+        int Chunk(XmlReader reader, int count)
+        {
+            budget.Check();
+            budget.StepStart = budget.Delivered;
+            return reader.ReadValueChunk(chunk, 0, count);
+        }
+        // Text outside w:t (field codes, deleted text) is skipped in chunks too, so the next step never has to consume it whole.
+        void Skip(XmlReader reader)
+        {
+            if (reader.CanReadValueChunk) while (Chunk(reader, chunk.Length) > 0) { }
         }
         void Append(ReadOnlySpan<char> value)
         {
@@ -207,6 +219,8 @@ public static class WordTextExtractor
                     case XmlNodeType.EndElement when word && reader.LocalName == "p": Separator('\n'); break;
                     case XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.SignificantWhitespace or XmlNodeType.Whitespace when inText:
                         Value(reader); break;
+                    case XmlNodeType.Text or XmlNodeType.SignificantWhitespace or XmlNodeType.Whitespace:
+                        Skip(reader); break;
                 }
             }
         var clean = Clean(text.ToString());
@@ -247,6 +261,9 @@ public static class WordTextExtractor
             Guard.Require(read <= declared, 422, Unreadable);
             Guard.Require(inflated[0] <= limits.MaxInflatedBytes, 422, Unreadable);
             Guard.Require(read <= Math.Max(compressed, 1) * limits.MaxRatio, 422, Unreadable);
+            // E370-1 (R3): XmlReader materialises some nodes whole (CDATA, attribute values) before any caller can see them. No single
+            // reader step may consume more than MaxNodeBytes, so such a node is refused while it is being read, not after.
+            Guard.Require(budget.Delivered - budget.StepStart <= limits.MaxNodeBytes, 422, Unreadable);
             return n;
         }
         public override bool CanRead => true;

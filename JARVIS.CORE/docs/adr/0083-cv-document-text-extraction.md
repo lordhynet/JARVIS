@@ -69,6 +69,10 @@ checks the limits on every read, or runs behind a boundary that can be killed.
    - zip: at most 200 entries; ratio at most 100 per entry read (from the entry's declared sizes before inflating, and again
      from the counted bytes while inflating); at most 20 MB inflated in total;
    - output: at most **100,000 characters** (the existing text box limit), with `truncated` set when cut. Reading stops there;
+   - one reader step: at most **64 KB** of inflated input. Ordinary text streams in small pieces, so it stops near the output limit
+     however long one text node is. `XmlReader` loads some other nodes whole before the code can see them (a CDATA section, an
+     attribute value). A step that needs more than 64 KB is therefore refused while it is being read, with 422 "The file could
+     not be read". Smaller CDATA inside a Word text element is kept as text, in order;
    - time: the 10-second processing budget above, checked at every 16 KB read and every node. When it is exceeded, the route
      returns 422 "The file took too long to read". The overshoot past the deadline is the work of one 16 KB chunk;
    - concurrency: **one extraction at a time** in the process. A second request gets 429 straight away. The slot is released in

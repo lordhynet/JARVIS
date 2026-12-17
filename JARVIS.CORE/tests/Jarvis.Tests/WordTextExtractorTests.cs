@@ -311,6 +311,33 @@ public sealed class WordTextExtractorTests
         Assert.True(budget.Delivered < 200 * 1024, $"delivered {budget.Delivered}");
     }
 
+    // E370-1 (R3): XmlReader caches a CDATA node whole, so it cannot stream to the cap. No reader step may consume more than 64 KB,
+    // so a 500,000-character CDATA value is refused while it is being read, long before the expiry clock or the whole value.
+    [Fact]
+    public void A_huge_cdata_node_is_refused_after_one_bounded_step()
+    {
+        var file = Docx(Body("<![CDATA[" + RandomText(500_000) + "]]>"));
+        var clock = new DeliveredClock(200 * 1024);
+        var budget = new ExtractionBudget(clock, TimeSpan.FromSeconds(10), default); clock.Budget = budget;
+        var error = Assert.Throws<DomainException>(() => WordTextExtractor.Extract(file, budget));
+        Assert.Equal(422, error.StatusCode); Assert.Equal(WordTextExtractor.Unreadable, error.Message);
+        var bound = ExtractionLimits.Default.MaxNodeBytes + 2L * ExtractionLimits.Default.ChunkBytes;
+        Assert.True(budget.Delivered <= bound, $"delivered {budget.Delivered}");
+        Assert.Equal(WordTextExtractor.Unreadable, Refused(file).Message);
+    }
+
+    [Fact]
+    public void Cdata_within_the_step_bound_is_cut_at_the_cap_and_text_outside_w_t_is_skipped_in_chunks()
+    {
+        var budget = Budget();
+        var cut = WordTextExtractor.Extract(Docx(Body("<![CDATA[" + RandomText(50_000) + "]]>")), budget, ExtractionLimits.Default with { MaxCharacters = 10 });
+        Assert.True(cut.Truncated); Assert.True(cut.Characters <= 10);
+        Assert.True(budget.Delivered <= ExtractionLimits.Default.MaxNodeBytes + 2L * ExtractionLimits.Default.ChunkBytes, $"delivered {budget.Delivered}");
+
+        var field = $"<w:document xmlns:w=\"{W}\"><w:body><w:p><w:r><w:instrText>{RandomText(300_000)}</w:instrText></w:r><w:r><w:t>Visible</w:t></w:r></w:p></w:body></w:document>";
+        Assert.Equal("Visible", Extract(Docx(field)).Text);
+    }
+
     [Fact]
     public void Text_exactly_at_the_cap_is_whole_and_one_more_character_is_truncated()
     {
