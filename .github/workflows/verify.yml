@@ -47,7 +47,8 @@ jobs:
                 JARVIS.FRONTEND/*) browser=true parity=true ;;
               esac
               case "$file" in
-                JARVIS.CORE/src/Jarvis.Api/wwwroot/*) browser=true ;;
+                JARVIS.CORE/src/Jarvis.Api/wwwroot/*|JARVIS.CORE/tests/browser/*|JARVIS.CORE/playwright.config.js|\
+                JARVIS.CORE/package.json|JARVIS.CORE/package-lock.json) browser=true ;;
                 JARVIS.CORE/src/Jarvis.Contracts/*|JARVIS.CORE/tools/Jarvis.ContractGen/*|\
                 JARVIS.CORE/src/Jarvis.Api/CoreRoutes.cs|JARVIS.CORE/src/Jarvis.Api/CoreHeaders.cs|\
                 JARVIS.CORE/src/Jarvis.Api/Endpoints/CompanionEndpoints.cs) android=true ;;
