@@ -1916,6 +1916,42 @@ namespace Jarvis.Persistence.Migrations
                     b.ToTable("PrivacyJobs");
                 });
 
+            modelBuilder.Entity("Jarvis.Persistence.RecipeRow", b =>
+                {
+                    b.Property<string>("OwnerScope")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("ChangeNumber")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Json")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("integer");
+
+                    b.HasKey("OwnerScope", "Id");
+
+                    b.HasIndex("OwnerScope", "ChangeNumber")
+                        .IsUnique();
+
+                    b.HasIndex("OwnerScope", "RequestId")
+                        .IsUnique();
+
+                    b.ToTable("Recipes", (string)null);
+                });
+
             modelBuilder.Entity("Jarvis.Persistence.RecordingChunkRow", b =>
                 {
                     b.Property<Guid>("Id")

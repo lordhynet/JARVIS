@@ -49,3 +49,11 @@ public sealed record StoryToStrengthen(Guid StoryId, string Title, int Score, st
 /// <summary>ADR 0090 §2: what to prepare before the nearest interview. With no interview in the window it lists no stories.</summary>
 public sealed record InterviewPreparationView(int WindowDays, UpcomingInterview? Interview, int MoreInterviews,
     IReadOnlyList<StoryToStrengthen> Stories, int MoreStories, string Message, string ScoreMeaning);
+/// <summary>
+/// ADR 0090 §4: the spoken part, with no company, role or title. <c>StoriesToStrengthen</c> is left out when the Story Bank is empty, so an
+/// empty bank is never heard as "nothing to strengthen".
+/// </summary>
+public sealed record InterviewBriefing(int DaysLeft,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? StoriesToStrengthen);
+/// <summary>What the spoken briefing says about job applications, from one read of them.</summary>
+public sealed record JobApplicationBriefing(int FollowUpsDue, InterviewBriefing? Interview);
