@@ -139,13 +139,16 @@ public sealed class RecipeVoiceWindowTests
     }
 
     /// <summary>A provider the test drives: each response Core asks for is answered only when the test says what it holds.</summary>
-    private sealed class ScriptedProvider : WebSocket, IRealtimeConnectionFactory
+    internal sealed class ScriptedProvider : WebSocket, IRealtimeConnectionFactory
     {
         private readonly Channel<byte[]> incoming = Channel.CreateUnbounded<byte[]>();
         private readonly Channel<bool> creates = Channel.CreateUnbounded<bool>();
         private readonly List<string> sent = [];
         private WebSocketState state = WebSocketState.Open;
         private int responses;
+        /// <summary>When set, the provider no longer acknowledges a buffer clear, like a connection that has gone away.</summary>
+        public bool Silent { get; init; }
+        public readonly Channel<bool> Appended = Channel.CreateUnbounded<bool>();
         public Guid Captured;
         public readonly Channel<Guid> CapturedNext = Channel.CreateUnbounded<Guid>();
         public readonly Channel<JsonElement> ToolOutputs = Channel.CreateUnbounded<JsonElement>();
@@ -185,7 +188,8 @@ public sealed class RecipeVoiceWindowTests
             {
                 case "session.update": Queue(new { type = "session.updated" }); break;
                 case "response.create": creates.Writer.TryWrite(true); break;
-                case "input_audio_buffer.clear": Queue(new { type = "input_audio_buffer.cleared" }); break;
+                case "input_audio_buffer.clear": if (!Silent) Queue(new { type = "input_audio_buffer.cleared" }); break;
+                case "input_audio_buffer.append": Appended.Writer.TryWrite(true); break;
                 case "conversation.item.create":
                     var item = message.GetProperty("item");
                     if (item.GetProperty("type").GetString() == "function_call_output")
