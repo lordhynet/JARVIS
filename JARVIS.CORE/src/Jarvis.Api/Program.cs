@@ -371,24 +371,30 @@ app.Use(async (context, next) =>
     context.Response.Headers["Referrer-Policy"] = "no-referrer";
     context.Response.Headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'";
     if (context.Request.Path.StartsWithSegments("/api")) context.Response.Headers.CacheControl = "no-store";
-    try { await next(context); }
+    try
+    {
+        await next(context);
+        // A refusal written without an exception (the key check's 401, a limiter's 429, routing's 405) is logged here; thrown ones below.
+        if (Jarvis.Api.Hosting.RequestFailureLog.IsDirectRefusal(context))
+            Jarvis.Api.Hosting.RequestFailureLog.Write(requestFailures, context, context.Response.StatusCode, null, Jarvis.Api.Hosting.RequestFailureLog.StatusKind);
+    }
     catch (DomainException ex) when (!context.Response.HasStarted)
     {
         context.Response.StatusCode = ex.StatusCode;
-        Jarvis.Api.Hosting.RequestFailureLog.Write(requestFailures, context, ex.StatusCode, ex.Code, nameof(DomainException), ex.Message);
+        Jarvis.Api.Hosting.RequestFailureLog.Write(requestFailures, context, ex.StatusCode, ex.Code, nameof(DomainException));
         if (ex.RetryAfter is { } retry) context.Response.Headers.RetryAfter = Math.Clamp((int)Math.Ceiling(retry.TotalSeconds), 1, 86400).ToString(System.Globalization.CultureInfo.InvariantCulture);
         await context.Response.WriteAsJsonAsync(new { error = ex.Message });
     }
     catch (Exception ex) when (!context.Response.HasStarted && (ex is HttpRequestException || ex is OperationCanceledException && !context.RequestAborted.IsCancellationRequested))
     {
         context.Response.StatusCode = 502;
-        Jarvis.Api.Hosting.RequestFailureLog.Write(requestFailures, context, 502, null, ex.GetType().Name, "External service unavailable.");
+        Jarvis.Api.Hosting.RequestFailureLog.Write(requestFailures, context, 502, null, ex is HttpRequestException ? nameof(HttpRequestException) : nameof(OperationCanceledException));
         await context.Response.WriteAsJsonAsync(new { error = "External service unavailable. Please try again later." });
     }
     catch (System.Text.Json.JsonException) when (!context.Response.HasStarted)
     {
         context.Response.StatusCode = 502;
-        Jarvis.Api.Hosting.RequestFailureLog.Write(requestFailures, context, 502, null, "JsonException", "External service returned an invalid response.");
+        Jarvis.Api.Hosting.RequestFailureLog.Write(requestFailures, context, 502, null, "JsonException");
         await context.Response.WriteAsJsonAsync(new { error = "External service returned an invalid response." });
     }
 });
