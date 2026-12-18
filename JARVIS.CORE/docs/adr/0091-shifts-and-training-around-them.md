@@ -10,6 +10,7 @@ needs its own exact-source review.
   Training".
 - "I will be big on sport, twice in a day. So either I go after shift to the 24-hour gym, or when I wake up in the morning going once,
   then once in the afternoon before shift etc. I want something dynamic, then if I'm doing cardio, tennis etc."
+- "And also doing calisthenics at home when I'm idle, push-ups etc, should be fitted in."
 
 ## Context
 
@@ -58,6 +59,8 @@ needs its own exact-source review.
   - a buffer before a shift starts;
   - rest days a week.
 - The gym is open 24 hours. Other places can have opening hours.
+- **Home calisthenics** (push-ups, squats, plank and the like) is a separate kind of activity: short (5 to 20 minutes), done at home,
+  needing no travel or kit. It doesn't count towards the two main sessions. It fills idle gaps instead (see 3a).
 
 ### 3. The planner is deterministic and explains itself
 
@@ -81,6 +84,23 @@ needs its own exact-source review.
   - each morning.
 - It costs nothing to run: no AI call plans or replans.
 - AI is used only where the owner already allows it: voice conversation, and the optional screenshot reading below.
+
+### 3a. Calisthenics in idle time
+
+- After the main sessions are placed, the planner looks for **idle gaps at home**: at least 15 minutes free, not in the sleep
+  window, not within the buffer before a shift, and not within 30 minutes after a hard session.
+- It fills each with a short set from the owner's own list, for example "3 × 15 push-ups, 3 × 20 squats, 1 minute plank". It applies
+  these rules:
+  - at most the owner's daily number of sets (for example three);
+  - a gap of at least 2 hours between sets;
+  - none on a rest day, unless the owner asks for one;
+  - fewer when the main sessions that day are hard.
+- The owner's list holds exercises and set sizes only. JARVIS doesn't invent new exercises. Progression (for example adding 2
+  push-ups a week) happens only if the owner turns it on, and stops at a cap the owner sets.
+- "Idle" means free in the plan; JARVIS doesn't watch the owner or the laptop. The prompt is a gentle reminder, sent through the
+  notice outbox and inside quiet hours. On request it is also spoken by voice: "You've got 40 minutes free. Fancy a set of
+  push-ups?"
+- "Done" or "not now" is recorded the same way as main sessions. "Not now" moves the set to the next idle gap that day, or drops it.
 
 ### 4. Voice and screens
 
@@ -108,7 +128,7 @@ needs its own exact-source review.
 ## Slices
 
 1. Shift store, owner API and validation (overlap, limits, 14-day deletion, privacy erase). Shifts page.
-2. Training preferences, the deterministic planner and its explanations. Week view.
+2. Training preferences, the deterministic planner and its explanations, including idle-gap calisthenics. Week view.
 3. Voice tool `core_shift_plan`: read, done or skipped, move, and propose shift changes.
 4. Reminders, and the leave-for-shift notice with travel status.
 5. Forge day plans treat shifts and planned sessions as busy time.
@@ -135,3 +155,4 @@ needs its own exact-source review.
 4. Rest days a week, and the minimum gap between two sessions on the same day?
 5. Travel time from home to Camden Road and to the gym, or should JARVIS use live travel?
 6. Should Forge practice also be fitted around shifts and training (slice 5)?
+7. Your home calisthenics list (exercises and set sizes), how many short sets a day at most, and should the numbers go up over time?
