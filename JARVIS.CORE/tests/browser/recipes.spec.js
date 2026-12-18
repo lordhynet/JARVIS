@@ -9,6 +9,7 @@ const connect = async page => {
 };
 const press = (scope, name) => scope.getByRole('button', { name, exact: true }).click();
 const step = (card, n) => card.getByLabel(`Step ${n}`, { exact: true }), wait = (card, n) => card.getByLabel(`Step ${n} waiting time in minutes (optional)`);
+const consent = card => card.getByLabel('Allow voice to read this recipe (its words go to the voice provider)');
 const fill = async (card, name, ...steps) => {
   await card.getByLabel('Recipe name').fill(name); await card.getByLabel('How much it makes').fill('Serves 4'); await card.getByLabel('Ingredients, one on each line').fill('2 onions');
   await step(card, 1).fill(steps.length ? steps.join('\n') : 'Chop');
@@ -16,7 +17,7 @@ const fill = async (card, name, ...steps) => {
 
 test('the owner writes, cooks, edits and deletes a recipe', async ({ page }) => {
   const name = 'Soup ' + randomUUID(); page.on('dialog', dialog => dialog.accept()); const card = await connect(page);
-  await expect(card).toContainText('It never turns anything on or off'); await expect(card).toContainText('doesn’t detect allergens');
+  await expect(card).toContainText('It never turns anything on or off'); await expect(card).toContainText('doesn’t detect allergens'); await expect(consent(card)).not.toBeChecked();
   await fill(card, name, '<b>Chop</b> the onions', 'Simmer'); await card.getByLabel('Ingredients, one on each line').fill('1½ onions\n\n\t400 g tomatoes\n'); await wait(card, 2).fill('20');
   await press(card, 'Save recipe'); await expect(card).toContainText(`${name} saved.`); await expect(card.getByLabel('Recipe name')).toHaveValue('');
   const row = card.locator('[data-recipe]').filter({ has: page.getByText(name, { exact: true }) }), now = card.locator('[data-now]');
@@ -42,8 +43,9 @@ test('the owner writes, cooks, edits and deletes a recipe', async ({ page }) => 
   const { id, revision } = await stored(), { title, makes, ingredients, steps } = await (await page.request.get(`/api/household/recipes/${id}`, { headers })).json();
   expect((await page.request.put(`/api/household/recipes/${id}`, { headers, data: { expectedRevision: revision, recipe: { title, makes, ingredients, steps, voiceAllowed: true } } })).ok()).toBeTruthy();
   await press(page, 'Conversations'); const listed = page.waitForResponse(r => r.url().endsWith('/api/household/recipes')); await press(page, 'Daily briefing'); await listed;
-  const mine = card.locator(`[data-recipe="${id}"]`); await press(mine, 'Open'); await press(mine, 'Edit'); await card.getByLabel('Recipe name').fill(name + ' II'); await press(card, 'Save recipe');
+  const mine = card.locator(`[data-recipe="${id}"]`); await press(mine, 'Open'); await expect(mine).toContainText('Voice can read it'); await press(mine, 'Edit'); await expect(consent(card)).toBeChecked(); await card.getByLabel('Recipe name').fill(name + ' II'); await press(card, 'Save recipe');
   await expect(now).toContainText(`Cooking now: ${name} II`); await expect(now).toContainText('Step 2 of 2'); expect(await stored()).toMatchObject({ voiceAllowed: true });
+  await press(mine, 'Edit'); await consent(card).uncheck(); await press(card, 'Save recipe'); await expect(mine).not.toContainText('Voice can read it'); expect(await stored()).toMatchObject({ voiceAllowed: false }); await expect(now).toContainText('Step 2 of 2');
   await press(mine, 'Edit'); await step(card, 2).press('End'); await step(card, 2).press('Enter'); await expect(step(card, 3)).toBeFocused(); await page.keyboard.type('Serve'); await press(card, 'Save recipe');
   await expect(now).toHaveText(''); await expect(mine).toContainText('3 steps');
   await press(mine, 'Delete'); await expect(mine).toHaveCount(0); await expect(card).toContainText('Recipe deleted.');

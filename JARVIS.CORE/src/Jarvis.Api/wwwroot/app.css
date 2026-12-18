@@ -20,6 +20,7 @@ nav{max-height:calc(100vh - 180px);overflow-y:auto;scrollbar-width:thin}
 #routines input[type=checkbox]{display:inline-block;width:auto;margin:0}
 #routines .list-item fieldset label{font-size:14px;color:var(--text);margin-bottom:8px}
 #recipes fieldset{min-width:0;border:1px solid var(--line);border-radius:8px;margin:14px 0;padding:12px}#recipes form{max-width:850px}
+#recipes input[type=checkbox]{display:inline-block;width:auto;margin:0}
 #recipes .list-item,#recipes li,#recipes [data-now]{min-width:0;overflow-wrap:anywhere}#recipes .row{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
 #recipes [data-now]:not(:empty){border:1px solid var(--accent);border-radius:8px;padding:14px;margin:14px 0}#recipes [data-step-text]{font-size:20px}
 #recipes [data-safety] li,#recipes ol li{margin-bottom:10px}#recipes li[aria-current=step]{color:var(--accent)}#recipes [aria-disabled=true]{opacity:.6;cursor:default}

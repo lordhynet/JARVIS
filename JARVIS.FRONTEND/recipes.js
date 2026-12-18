@@ -13,16 +13,18 @@ export function initRecipes({ api, node, button, notice, timerSet = () => {} }) 
   const notes = node('section'), now = node('section'), list = node('div', '', 'list'), form = node('form', '', 'stack'); now.dataset.now = ''; notes.dataset.safety = '';
 
   function field(label, type = 'text') {
+    if (type === 'checkbox') { const input = node('input'), words = node('span', ` ${label}`), wrapper = node('label'); input.type = type; wrapper.append(input, words); return { input, words, wrapper }; }
     const input = node(type === 'textarea' ? 'textarea' : 'input'); if (type !== 'textarea') input.type = type;
     const words = node('span', label), wrapper = node('label'); wrapper.append(words, input); return { input, words, wrapper };
   }
-  const heading = node('h3', 'New recipe'), title = field('Recipe name'), makes = field('How much it makes'), ingredients = field('Ingredients, one on each line', 'textarea');
+  const heading = node('h3', 'New recipe'), title = field('Recipe name'), makes = field('How much it makes'), ingredients = field('Ingredients, one on each line', 'textarea'),
+    voice = field('Allow voice to read this recipe (its words go to the voice provider)', 'checkbox');
   title.input.maxLength = makes.input.maxLength = 80; ingredients.input.rows = 5; for (const f of [title, makes, ingredients]) f.input.required = true;
   let lines = []; const stepBox = node('fieldset'), stepList = node('div', '', 'stack'), add = button('Add a step', () => line().words.input.focus());
   stepBox.append(node('legend', 'Steps'), node('p', 'Press Enter for the next step. Pasting several lines makes several steps.', 'muted'), stepList, add);
   const save = node('button', 'Save recipe', 'primary'); save.type = 'submit';
   const cancel = button('Stop editing', () => { if (leave()) { blank(); status.textContent = ''; } });
-  form.append(heading, title.wrapper, makes.wrapper, ingredients.wrapper, stepBox, node('p', 'Changing the steps of a recipe you are cooking ends the cooking.', 'muted'), save, cancel);
+  form.append(heading, title.wrapper, makes.wrapper, ingredients.wrapper, stepBox, node('p', 'Changing the steps of a recipe you are cooking ends the cooking.', 'muted'), voice.wrapper, save, cancel);
 
   // One step: its words and an optional waiting time. A line break starts another step, so a whole method can be pasted at once.
   function line(text = '', wait = '', after = lines.at(-1)) {
@@ -47,20 +49,19 @@ export function initRecipes({ api, node, button, notice, timerSet = () => {} }) 
   // then leaves that draft alone.
   function lock(on) { for (const part of [...form.querySelectorAll('input, textarea'), add, ...lines.map(l => l.drop)]) part.disabled = on; }
   function open(recipe) {
-    editing = recipe; pending = null; draft = {}; title.input.value = recipe?.title ?? ''; makes.input.value = recipe?.makes ?? ''; ingredients.input.value = recipe?.ingredients.join('\n') ?? '';
+    editing = recipe; pending = null; draft = {}; title.input.value = recipe?.title ?? ''; makes.input.value = recipe?.makes ?? ''; ingredients.input.value = recipe?.ingredients.join('\n') ?? ''; voice.input.checked = recipe?.voiceAllowed ?? false;
     lines = []; stepList.replaceChildren(); for (const s of recipe?.steps ?? [{ text: '' }]) line(s.text, s.waitMinutes ?? '');
     heading.textContent = recipe ? `Edit ${recipe.title}` : 'New recipe'; cancel.hidden = !recipe; lock(false); clean = raw();
   }
   const blank = () => open(null);
-  const raw = () => JSON.stringify([title, makes, ingredients, ...lines.flatMap(l => [l.words, l.minutes])].map(f => f.input.value));
+  const raw = () => JSON.stringify([voice.input.checked, ...[title, makes, ingredients, ...lines.flatMap(l => [l.words, l.minutes])].map(f => f.input.value)]);
   // A recipe is a lot to type, so leaving an unsaved one is asked first. One that is being saved is already on its way.
   const leave = () => title.input.disabled || raw() === clean || confirm('Leave what you typed in the recipe form? It isn’t saved.');
   function edit(recipe) { if (!leave()) return; open(recipe); title.input.focus(); }
   const tidy = text => text.replace(/\t/g, ' ').trim();
-  // Voice can't read recipes yet, so there is no choice to show. An edit keeps what is stored; a new recipe starts without consent.
   const typed = () => ({ title: title.input.value.trim(), makes: makes.input.value.trim(), ingredients: ingredients.input.value.split('\n').map(tidy).filter(Boolean),
     steps: lines.map(l => ({ text: tidy(l.words.input.value), ...(l.minutes.input.value ? { waitMinutes: Number(l.minutes.input.value) } : {}) })).filter(s => s.text || s.waitMinutes),
-    voiceAllowed: editing?.voiceAllowed ?? false });
+    voiceAllowed: voice.input.checked });
 
   // A reply can arrive after a newer one, so the highest revision wins and a deleted recipe stays gone.
   function learn(summary) { const had = known.get(summary.id); if (!deleted.has(summary.id) && (!had || summary.revision >= had.revision)) known.set(summary.id, summary); }
@@ -111,7 +112,7 @@ export function initRecipes({ api, node, button, notice, timerSet = () => {} }) 
   }
   function row(r) {
     const item = node('div', '', 'list-item'), buttons = node('div', '', 'row'); item.dataset.recipe = r.id;
-    item.append(node('strong', r.title), node('p', `${r.makes} · ${r.steps === 1 ? '1 step' : `${r.steps} steps`}${r.cooking ? ' · Cooking now' : ''}`));
+    item.append(node('strong', r.title), node('p', `${r.makes} · ${r.steps === 1 ? '1 step' : `${r.steps} steps`}${r.cooking ? ' · Cooking now' : ''}${r.voiceAllowed ? ' · Voice can read it' : ''}`));
     const shut = act(`open:${r.id}`, opened === r.id ? 'Close' : 'Open', () => { opened = opened === r.id ? null : r.id; failed.delete(r.id); show(); }); shut.setAttribute('aria-expanded', String(opened === r.id)); buttons.append(shut);
     if (!r.cooking) buttons.append(act(`start:${r.id}`, 'Start cooking', () => cook(r, 'start', {}, () => `Cooking ${r.title}. You are at step 1.`), busy));
     if (opened === r.id) {
