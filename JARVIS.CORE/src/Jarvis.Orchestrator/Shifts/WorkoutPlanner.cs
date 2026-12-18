@@ -129,7 +129,10 @@ public static class WorkoutPlanner
             var limit = MustBeUp(d.AddDays(1)) - sleep;
             var items = new List<WorkoutItem>();
             var busy = live.Select(Prep).Where(s => s.End > wake && s.Start < limit).ToList();
-            var dayRecords = done.Where(r => r.StartsAt >= wake && r.StartsAt < Max(limit, wake)).ToList();
+            // A waking day owns what starts from the end of the night before it (the previous day's limit) to its own limit, so a session
+            // done before the usual wake is today's and one after a late shift stays with the shift's day.
+            var dayStart = Min(MustBeUp(d) - sleep, wake);
+            var dayRecords = done.Where(r => r.StartsAt >= dayStart && r.StartsAt < Max(limit, wake)).ToList();
             foreach (var r in dayRecords)
             {
                 var travel = r.Activity == Calisthenics ? TimeSpan.Zero : gymTravel;
@@ -147,7 +150,7 @@ public static class WorkoutPlanner
             var allowed = rest ? 0 : Math.Max(0, p.SessionsPerDay - dayRecords.Count(r => r.Activity != Calisthenics));
             if (quickReturn) allowed = Math.Min(allowed, 1);
             bool Allowed(WorkoutActivity a) => !((quickReturn && a.Intensity != "easy") || (isTired && a.Intensity == "hard"));
-            var todayMains = mains.Where(m => m.Start >= wake && m.Start < Max(limit, wake)).ToList();
+            var todayMains = mains.Where(m => m.Start >= dayStart && m.Start < Max(limit, wake)).ToList();
             var floor = Max(wake, now);
 
             // Owner-given free slots first: the planner fits the activity there, and the owner arranges it.
@@ -322,6 +325,7 @@ public static class WorkoutPlanner
     private static int Count(Dictionary<(DateOnly, string), int> counts, (DateOnly, string) key) => counts.GetValueOrDefault(key);
     private static void Bump(Dictionary<(DateOnly, string), int> counts, (DateOnly, string) key) => counts[key] = counts.GetValueOrDefault(key) + 1;
     private static DateTimeOffset Max(DateTimeOffset a, DateTimeOffset b) => a > b ? a : b;
+    private static DateTimeOffset Min(DateTimeOffset a, DateTimeOffset b) => a < b ? a : b;
     private static DateTime Local(DateTimeOffset at, TimeZoneInfo zone) => TimeZoneInfo.ConvertTime(at, zone).DateTime;
     private static DateTimeOffset Instant(DateOnly d, TimeOnly t, TimeZoneInfo zone) => Instant(d.ToDateTime(t), zone);
 
