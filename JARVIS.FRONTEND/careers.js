@@ -23,10 +23,10 @@ export function initCareers({ api, node, button, notice, openStory }) {
   let generation = 0, loadSeq = 0, pending = null;
   // E396-1: a date the owner has typed and not saved, by application and field. Redrawing the board keeps it, and an answer to an
   // earlier save removes it only if it is still the value that was sent. It is never sent without the owner pressing Save.
-  // A draft is dropped only by an answer to a save of that same value, or by a board read that began after the edit, with no change to
-  // that application still unanswered, and that shows the same date. Matching the date the row showed when it was typed proves nothing
-  // while a save may still change it.
-  const dateDrafts = new Map(); let unanswered = new Map(), drawing = 0;
+  // A draft is dropped only by the answer to the save of that very edit, or by a board read that began after the edit, with no change to
+  // that application still unanswered, and that shows the same date. An equal date proves nothing by itself: an older save's answer must
+  // not take a newer edit of the same date, and the date a row showed when it was typed may be about to change.
+  const dateDrafts = new Map(); let unanswered = new Map(), drawing = 0, edits = 0;
   function dateInput(application, name, label, saved) {
     const key = `${application.id}:${name}`, input = document.createElement('input'); input.type = 'date'; input.setAttribute('aria-label', label);
     const kept = dateDrafts.get(key);
@@ -34,13 +34,17 @@ export function initCareers({ api, node, button, notice, openStory }) {
     input.value = dateDrafts.get(key)?.value ?? saved ?? '';
     const mark = () => { if (dateDrafts.has(key)) input.dataset.unsaved = ''; else delete input.dataset.unsaved; }; mark();
     const edited = () => {
-      if (dateDrafts.has(key) || input.value !== (saved ?? '') || unanswered.get(application.id)) dateDrafts.set(key, { value: input.value, read: loadSeq });
+      if (dateDrafts.has(key) || input.value !== (saved ?? '') || unanswered.get(application.id)) dateDrafts.set(key, { value: input.value, read: loadSeq, edit: ++edits });
       mark();
     };
     input.addEventListener('input', edited); input.addEventListener('change', edited);
     return input;
   }
-  const settle = (application, name, sent) => () => { const key = `${application.id}:${name}`; if (dateDrafts.get(key)?.value === (sent ?? '')) dateDrafts.delete(key); };
+  // Called when Save is pressed: remembers which edit is being sent. With no draft there is nothing for the answer to drop.
+  const settle = (application, name) => {
+    const key = `${application.id}:${name}`, edit = dateDrafts.get(key)?.edit;
+    return () => { if (edit !== undefined && dateDrafts.get(key)?.edit === edit) dateDrafts.delete(key); };
+  };
 
   async function load() {
     const token = generation, mine = ++loadSeq;
@@ -120,7 +124,7 @@ export function initCareers({ api, node, button, notice, openStory }) {
       item.append(date, button('Save follow-up', () => change(application, `/career/applications/${application.id}`, {
         expectedRevision: application.revision, company: application.company, role: application.role, link: application.link ?? null, appliedOn: application.appliedOn ?? null,
         nextFollowUp: date.value || null, contact: application.contact ?? null, notes: application.notes ?? null, interviewRecordIds: application.interviewRecordIds ?? null,
-      }, 'PUT', settle(application, 'followUp', date.value))));
+      }, 'PUT', settle(application, 'followUp'))));
       const interview = dateInput(application, 'interview', `Interview date for ${application.company}`, application.interviewOn);
       item.append(interview, button('Save interview date', () => interview.value ? setInterview(application, interview.value) : notice('Choose an interview date first.', true)));
     }
@@ -130,7 +134,7 @@ export function initCareers({ api, node, button, notice, openStory }) {
   }
 
   const setInterview = (application, interviewOn) =>
-    change(application, `/career/applications/${application.id}/interview-date`, { expectedRevision: application.revision, interviewOn }, 'POST', settle(application, 'interview', interviewOn));
+    change(application, `/career/applications/${application.id}/interview-date`, { expectedRevision: application.revision, interviewOn }, 'POST', settle(application, 'interview'));
 
   // saved runs only for an answer on this connection, before the board is read again.
   async function change(application, path, body, method, saved) {

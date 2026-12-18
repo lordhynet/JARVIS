@@ -232,6 +232,41 @@ for (const field of ['interview', 'follow-up'])
       expect(sent.map(value)).toEqual([a, b, a]); expect(sent[2].expectedRevision).toBe(3);
     });
 
+// E396-1 R3: two saves overlap across a refresh. The first save's answer must not take a newer draft that happens to hold the same date.
+for (const field of ['interview', 'follow-up'])
+  test(`an older ${field} save's answer never takes a newer draft of the same date`, async ({ page }) => {
+    const { company, id } = await application(page);
+    const interview = field === 'interview', saveName = interview ? 'Save interview date' : 'Save follow-up', shown = interview ? 'Interview' : 'Next follow-up';
+    const isSave = r => interview ? r.method() === 'POST' && path(r).endsWith(`/applications/${id}/interview-date`) : r.method() === 'PUT' && path(r).endsWith(`/applications/${id}`);
+    const sent = [];
+    page.on('request', r => { if (isSave(r)) sent.push(r.postDataJSON()); });
+    const first = await holder(page, isSave, true), second = await holder(page, isSave, true);            // each held after Core has stored it
+    const { panel } = await open(page);
+    const tab = page.getByRole('button', { name: 'Job applications', exact: true });
+    const card = panel.locator(`[data-application="${id}"]`), input = card.getByLabel(`${interview ? 'Interview date' : 'Follow-up'} for ${company}`, { exact: true });
+    const save = card.getByRole('button', { name: saveName, exact: true });
+    const a = day(2), b = day(3), value = body => interview ? body.interviewOn : body.nextFollowUp;
+    await expect(card).toBeVisible();
+    await input.fill(a); await save.click(); await expect(card).toContainText(`${shown} ${a}`);           // saved A, revision 2
+
+    await input.fill(b); first.arm(); await save.click(); await expect.poll(first.held).toBe(true);        // Core has B at revision 3; no answer yet
+    await tab.click(); await expect(card).toContainText(`${shown} ${b}`);                                  // a refresh redraws the row and its Save button
+    await input.fill(a); second.arm(); await save.click(); await expect.poll(second.held).toBe(true);      // Core has A at revision 4; no answer yet
+    await input.fill(b);                                                                                   // the newest wish, not saved
+
+    first.release();
+    await expect(card).toContainText(`${shown} ${a}`);                                                     // the first answer arrived and the board was read again
+    await expect(input).toHaveValue(b); await expect(input).toHaveAttribute('data-unsaved', '');
+    second.release(); await page.waitForTimeout(400);
+    await expect(card).toContainText(`${shown} ${a}`);
+    await expect(input).toHaveValue(b); await expect(input).toHaveAttribute('data-unsaved', '');
+    expect(sent.map(s => [s.expectedRevision, value(s)])).toEqual([[1, a], [2, b], [3, a]]);               // nothing was sent by itself
+
+    await save.click();
+    await expect(card).toContainText(`${shown} ${b}`); await expect(input).not.toHaveAttribute('data-unsaved', '');
+    expect([sent[3].expectedRevision, value(sent[3])]).toEqual([4, b]);
+  });
+
 test('with nothing unanswered, a field typed back to the saved date is not a draft after the next read', async ({ page }) => {
   const { company, id } = await application(page);
   const { panel } = await open(page);
