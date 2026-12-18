@@ -173,6 +173,58 @@ public sealed class WorkoutPlannerTests
         Assert.DoesNotContain(Sessions(days[1]), s => s.Status == "done");
     }
 
+    // Review E408-1: a hard double done across midnight after a late shift. Both sessions belong to Monday's waking day, so the next
+    // hard one waits 12 hours after the second ends (1:40am → 1:40pm), and the night's real end sets Tuesday's wake however the plan
+    // is asked for: Monday and Tuesday together, or Tuesday alone the next morning.
+    [Fact]
+    public void A_hard_double_across_midnight_keeps_its_recovery_and_sets_the_next_wake()
+    {
+        var p = Prefs(p => p with { TravelToWorkMinutes = 0, TravelToGymMinutes = 0, ShiftBufferMinutes = 0 });
+        var shifts = new[] { Shift(new(2027, 1, 4, 22, 0, 0), new(2027, 1, 5, 0, 1, 0)), Shift(new(2027, 1, 5, 20, 0, 0), new(2027, 1, 5, 21, 0, 0)) };
+        WorkoutRecord[] done = [new("Gym", new DateTimeOffset(2027, 1, 4, 17, 0, 0, TimeSpan.Zero), 70, "hard", "done"),
+            new("Gym", new DateTimeOffset(2027, 1, 5, 0, 30, 0, TimeSpan.Zero), 70, "hard", "done")];
+        var now = new DateTimeOffset(2027, 1, 5, 7, 0, 0, TimeSpan.Zero);
+        var both = Plan(p, shifts, Monday, 2, records: done, now: now).Days;
+        var alone = Plan(p, shifts, Monday.AddDays(1), 1, records: done, now: now).Days.Single();
+
+        Assert.Equal(2, Sessions(both[0]).Count(s => s.Status == "done"));
+        Assert.DoesNotContain(alone.Items, i => i.Status == "done");
+        var recovered = new DateTime(2027, 1, 5, 13, 40, 0);
+        foreach (var tuesday in new[] { both[1], alone })
+        {
+            Assert.Equal(new DateTime(2027, 1, 5, 7, 40, 0), tuesday.Wake);      // 1:40am plus six hours' sleep
+            Assert.All(Sessions(tuesday).Where(s => s.Intensity == "hard"), s => Assert.True(s.LocalStart >= recovered, s.LocalStart.ToString("s")));
+        }
+        Assert.Equal(Sessions(both[1]).Select(s => s.LocalStart), Sessions(alone).Select(s => s.LocalStart));
+    }
+
+    // A session done late on Sunday night after a shift is Sunday's: it counts towards that week, not the next one.
+    [Fact]
+    public void A_late_session_counts_in_the_week_of_its_waking_day()
+    {
+        var p = Prefs(p => p with { TravelToWorkMinutes = 0, TravelToGymMinutes = 0, ShiftBufferMinutes = 0,
+            Activities = [new("Gym", 70, "hard", 1)] });
+        var sunday = Shift(new(2027, 1, 10, 16, 0, 0), new(2027, 1, 11, 0, 5, 0));    // runs past midnight, so the night stretches
+        var nextMonday = Shift(new(2027, 1, 11, 14, 0, 0), new(2027, 1, 11, 22, 0, 0));
+        var late = new WorkoutRecord("Gym", new DateTimeOffset(2027, 1, 11, 0, 20, 0, TimeSpan.Zero), 70, "hard", "done");
+        var week = Plan(p, [sunday, nextMonday], Monday.AddDays(7), 1, records: [late], now: new(2027, 1, 11, 8, 0, 0, TimeSpan.Zero)).Days.Single();
+        Assert.Single(Sessions(week), s => s.Status == "planned");   // the new week's one gym session is still to do
+    }
+
+    // Review E408-2: a free slot the owner gives is a fixed time. One the spring clock change skips is refused, never moved an hour on.
+    [Fact]
+    public void A_free_slot_in_the_spring_clock_gap_is_refused()
+    {
+        var p = WorkoutPlanner.Defaults(London, Monday);
+        Assert.Equal("A free slot at 1:30am on 28 March 2027 doesn't exist: the clocks go forward. Give another time.",
+            Assert.Throws<DomainException>(() => WorkoutPlanner.Normalise(p with { ArrangedSlots = [new("Tennis", new(2027, 3, 28, 1, 30, 0))] })).Message);
+        // Either side of the gap is fine, and the repeated autumn hour is the first of the two.
+        Assert.Equal(2, WorkoutPlanner.Normalise(p with { ArrangedSlots = [new("Tennis", new(2027, 3, 28, 0, 59, 0)), new("Tennis", new(2027, 3, 28, 2, 0, 0))] }).ArrangedSlots.Count);
+        var autumn = Plan(Prefs(x => x with { ArrangedSlots = [new("Tennis", new(2027, 10, 31, 1, 30, 0))], WakeAt = new(0, 0), MinSleepMinutes = 240,
+            TravelToGymMinutes = 0 }), [], new DateOnly(2027, 10, 31), now: new(2027, 10, 30, 0, 0, 0, TimeSpan.Zero)).Days.Single();
+        Assert.Equal(new DateTimeOffset(2027, 10, 31, 0, 30, 0, TimeSpan.Zero), Assert.Single(autumn.Items, i => i.Activity == "Tennis").StartsAt);
+    }
+
     [Fact]
     public void A_late_shift_tomorrow_does_not_stretch_tonight()
     {
