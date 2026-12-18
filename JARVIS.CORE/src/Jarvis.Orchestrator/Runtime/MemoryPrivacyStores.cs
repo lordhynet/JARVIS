@@ -39,6 +39,7 @@ public sealed class MemoryPrivacyBoundary
     internal Dictionary<(string Owner, Guid Id), JobApplication> JobApplications { get; } = [];
     internal Dictionary<(string Owner, Guid Id), HouseholdRoutine> HouseholdRoutines { get; } = [];
     internal Dictionary<(string Owner, Guid Id), Recipe> Recipes { get; } = [];
+    internal Dictionary<(string Owner, Guid Id), WorkShift> WorkShifts { get; } = [];
     internal Dictionary<string, LabSourcePinRecord> LabSourcePins { get; } = [];
     internal List<Jarvis.Orchestrator.Forge.ForgeProtectedRecord> ForgeProtectedRecords { get; } = [];
     public Jarvis.Orchestrator.Travel.TravelState Travel { get; internal set; } = new();
@@ -190,6 +191,8 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
                     : boundary.HouseholdRoutines.Values.Where(x => x.DeletedAt is null).OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToArray(),
                 Recipes = boundary.Recipes.Values.All(x => x.DeletedAt is not null) ? null
                     : boundary.Recipes.Values.Where(x => x.DeletedAt is null).OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToArray(),
+                WorkShifts = boundary.WorkShifts.Values.All(x => x.DeletedAt is not null) ? null
+                    : boundary.WorkShifts.Values.Where(x => x.DeletedAt is null).OrderBy(x => x.StartsAt).ThenBy(x => x.Id).ToArray(),
                 ForgeProtectedRecords = protectedExport,
                 ExportSensitivity = protectedExport is null ? null : ForgeProtectedRevisionExport.Sensitivity,
                 ExportStorageAdvice = protectedExport is null ? null : ForgeProtectedRevisionExport.StorageAdvice });
@@ -267,6 +270,7 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
             boundary.JobApplications.Clear();   // ADR 0057: applications are owner data
             boundary.HouseholdRoutines.Clear(); // ADR 0086: routines are owner data
             boundary.Recipes.Clear();           // ADR 0089: recipes are owner data
+            boundary.WorkShifts.Clear();        // ADR 0091: shifts are owner data
             boundary.LabSourcePins.Clear();   // ADR 0046: erasure removes the PIN; phone approvals stay off until it is set again
             pinChallenges?.ClearAll();        // and any challenge, with its issue history, held in memory
             boundary.ForgeProtectedRecords.Clear();
@@ -318,6 +322,12 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
             runtime.ReplacePrivacyData(state); runtime.TombstoneGeneratedQuestions(retiredGenerated, request.AsOf); sessions.ReplacePrivacyData(kept); workflows.ReplacePrivacyData(runs, events);
             boundary.Recordings = recordingState;
             var prunedGrants = deviceGrants.PruneCore(request.AsOf);
+            // ADR 0091 §1: 14 days after the shift ends. A shift an edit moved earlier is only hidden until its request can't be accepted (E406-1).
+            foreach (var (key, shift) in boundary.WorkShifts.ToArray())
+            {
+                var stays = Jarvis.Orchestrator.Shifts.WorkShifts.Pruned(shift, request.AsOf - Jarvis.Orchestrator.Shifts.WorkShifts.Kept);
+                if (stays is null) boundary.WorkShifts.Remove(key); else boundary.WorkShifts[key] = stays;
+            }
             var prunedCommands = PrunableCommands(policy, request.AsOf).ToArray();
             var prunedReceipts = 0;
             foreach (var id in prunedCommands)
