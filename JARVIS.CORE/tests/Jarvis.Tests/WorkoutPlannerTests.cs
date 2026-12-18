@@ -157,6 +157,23 @@ public sealed class WorkoutPlannerTests
     }
 
     [Fact]
+    public void A_session_done_before_the_usual_wake_still_counts_for_that_day()
+    {
+        // Up early: gym at 5:15am, before the 6am wake. It is that day's, and a late-night one after a shift stays with the shift's day.
+        var early = new WorkoutRecord("Gym", new DateTimeOffset(2027, 1, 4, 5, 15, 0, TimeSpan.Zero), 70, "hard", "done");
+        var day = Plan(Prefs(), [], Monday, records: [early], now: new(2027, 1, 4, 6, 30, 0, TimeSpan.Zero)).Days.Single();
+        var sessions = Sessions(day);
+        Assert.Equal([("done", new DateTime(2027, 1, 4, 5, 15, 0)), ("planned", new DateTime(2027, 1, 4, 10, 25, 0))], sessions.Select(s => (s.Status, s.LocalStart)));
+
+        var late = Shift(new(2027, 1, 4, 12, 0, 0), new(2027, 1, 4, 23, 59, 0));
+        var next = Shift(new(2027, 1, 5, 13, 0, 0), new(2027, 1, 5, 21, 0, 0));
+        var afterShift = new WorkoutRecord("Gym", new DateTimeOffset(2027, 1, 5, 0, 44, 0, TimeSpan.Zero), 70, "hard", "done");
+        var days = Plan(Prefs(), [late, next], Monday, 2, records: [afterShift]).Days;
+        Assert.Contains(Sessions(days[0]), s => s.Status == "done");
+        Assert.DoesNotContain(Sessions(days[1]), s => s.Status == "done");
+    }
+
+    [Fact]
     public void Nothing_is_placed_in_the_past()
     {
         var day = Plan(Prefs(), [], Monday, now: new(2027, 1, 4, 20, 0, 0, TimeSpan.Zero)).Days.Single();
