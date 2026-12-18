@@ -14,6 +14,12 @@ The unsigned MSIX is a **review artifact**. It has not been installed, signed or
 
 `Owner:DisplayName` is optional in Core's sanitized example configuration. A configured name arrives in the authenticated enrollment/refresh device response; otherwise the greeting is “Hi.”. Only the arbitration winner greets. Greeting and provider connection run in parallel, microphone upload waits until the local greeting finishes, and Core's first provider window waits for user speech. A post-greeting connection failure gets a short local failure message. Android's matching greeting and the home-phrase parser are separate 15c work.
 
+## The JARVIS window
+
+The companion opens a small window with one big button, so the owner can see whether the microphone is on without finding the tray icon. The button is **red whenever the microphone is on**: dark red while waiting locally for “Hey JARVIS”, bright red with a white ring while live with Core. It is dark grey when off, amber while connecting and grey with “Try again” when listening could not start. The words under it say the same thing, so colour is never the only signal. Pressing it starts local listening, or stops the microphone and audio; without a saved connection it opens setup. When listening cannot start, the window says why in the app's own words (for example that Windows blocked the microphone, or that no English speech language is installed).
+
+Closing the window hides it; the companion keeps running by the clock. Opening JARVIS again from the Start menu, or **Show JARVIS window** in the tray menu, brings it back. The window decides nothing: the controller still owns listening, consent, Core claims and the lock rules. It adds no network call and stores nothing. It has been rendered and unit-tested, not yet used on the installed package with a real microphone.
+
 ## Controls and uptime
 
 Right-click the tray icon for setup, local listening, Everyday voice, the current Serious price confirmation, and exit. Left-click turns microphone and audio **off** immediately. Global push-to-talk/interrupt is **Ctrl+Alt+J**; global stop/off is **Ctrl+Alt+Shift+J**. If another program has those shortcuts, use the tray controls. Serious mode needs an explicit current price confirmation and takes effect at the next Core window; it never overrides Core's budget limits.
@@ -34,7 +40,7 @@ dotnet test tests/Jarvis.Windows.Tests/Jarvis.Windows.Tests.csproj -c Release
 ./scripts/package.ps1
 ```
 
-The packaging script publishes a self-contained x64 app, generates simple PNG package assets, validates the manifest through Windows SDK MakeAppx and writes `artifacts/Jarvis.Windows_0.1.0.0_x64_unsigned.msix` plus a SHA-256 hash. It never signs, installs, launches or enables startup. Tests use fake audio/speech/socket/provider boundaries and real CurrentUser DPAPI. CI uses a Windows runner and path filters for this folder, shared contracts and its workflow. Application code adds no third-party recognition or audio package; tests reuse the repository's existing xUnit/test SDK versions.
+The packaging script publishes a self-contained x64 app, generates simple PNG package assets, validates the manifest through Windows SDK MakeAppx and writes `artifacts/Jarvis.Windows_0.4.0.0_x64_unsigned.msix` plus a SHA-256 hash. It never signs, installs, launches or enables startup. Tests use fake audio/speech/socket/provider boundaries and real CurrentUser DPAPI. CI uses a Windows runner and path filters for this folder, shared contracts and its workflow. Application code adds no third-party recognition or audio package; tests reuse the repository's existing xUnit/test SDK versions.
 
 ## Owner acceptance still pending
 

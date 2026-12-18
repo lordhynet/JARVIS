@@ -87,7 +87,7 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
         if (enableHandoffs && connection.AllowCloudProcessing) handoffLoop = Task.Run(WatchHandoffsAsync);
     }
     private void Detected(string text, bool high) { if (WakeMatcher.Accept(text, high)) Begin(false); }
-    private void WakeUnavailable(string _) { lock (gate) wanted = false; Changed?.Invoke(CompanionState.Unavailable, "Local speech is unavailable. Check the English speech resources and microphone privacy."); }
+    private void WakeUnavailable(string _) { lock (gate) wanted = false; Changed?.Invoke(CompanionState.Unavailable, WakeProblem.Generic); }
     private void Captured(byte[] pcm) => Volatile.Read(ref session)?.Capture(pcm);
     private void AudioFailed() { lock (gate) { Volatile.Write(ref audioFailed, 1); active?.Cancel(); } }
 
@@ -107,7 +107,7 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
             if (keep) Changed?.Invoke(CompanionState.ListeningLocally, "Listening locally for Hey JARVIS");
             else await wake.StopAsync();
         }
-        catch { lock (gate) wanted = false; Changed?.Invoke(CompanionState.Unavailable, "Local speech is unavailable. Check the English speech resources and microphone privacy."); }
+        catch (Exception error) { lock (gate) wanted = false; Changed?.Invoke(CompanionState.Unavailable, WakeProblem.Explain(error)); }
         finally { localLifecycle.Release(); }
     }
     public void PushToTalk() { if (Volatile.Read(ref session) is { } live) _ = live.InterruptAsync(); else Begin(true); }
