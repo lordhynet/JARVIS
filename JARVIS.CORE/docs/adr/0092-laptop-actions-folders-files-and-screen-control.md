@@ -1,6 +1,6 @@
 # ADR 0092: laptop actions — open folders and files, and press buttons on the screen
 
-Status: **proposed** (18 December 2026; revised the same day for review R1: confirmation and focus states, screen names kept out of receipts, file tokens bound at open time). It adds new actions on the owner's laptop, so this design needs review before any code, and
+Status: **proposed** (18 December 2026; revised the same day for review R1: confirmation and focus states, screen names kept out of receipts, file tokens bound at open time; R2: no keyboard yes in this slice). It adds new actions on the owner's laptop, so this design needs review before any code, and
 each slice needs its own exact-source review.
 
 ## Owner request (18 December 2026)
@@ -99,7 +99,7 @@ service.
 
 - New capability `windows.screen.press`. It takes an id from the latest snapshot and nothing else, so no coordinates, names or free text.
 - Before pressing, the companion asks **on the laptop itself**: the voice window shows "Press ‘Submit’ in Chrome?" and JARVIS says it aloud.
-  - The owner answers yes by voice, or with Enter or a click on the window.
+  - The owner answers yes by voice, or with a click on the window's Yes button (no keyboard yes in this slice, see 4a).
   - Anything else, or 20 seconds of silence, cancels.
 - The confirmation is local, so a command that arrives from anywhere else, or a page that tries to steer the model, still can't press anything without the owner at the laptop.
 - The press uses UI Automation's invoke, toggle or select pattern on that one element. It never sends a mouse click at a position.
@@ -121,19 +121,26 @@ service.
     listens only after the spoken prompt has finished playing, so the prompt's own audio can't answer it. It listens only while
     this companion holds the single voice ownership. A transcript or tool result from the provider or model is **never** a yes.
     This is not a claim of speaker identification.
-  - **Enter or a click:** in the companion's confirmation window only, on its Yes button.
-- **The one allowed focus change.** The confirmation window is shown without taking focus (`WS_EX_NOACTIVATE`, topmost), so a voice
-  yes leaves the target in front. If the owner clicks it or presses Enter, the foreground moves from the target to **that exact
-  confirmation window**, which belongs to the companion's own process and carries the same nonce. That is the only foreground
-  change allowed while asking. Any other foreground change cancels.
+  - **A click:** on the Yes button of the companion's confirmation window only.
+  - **No keyboard yes in this slice (R2 E407-1).**
+    - The confirmation window never takes keyboard focus, so Enter keeps going to the target app.
+    - An Enter pressed anywhere is never a yes, and JARVIS doesn't intercept keys to catch one. No global keyboard hook is used.
+    - A keyboard way to confirm would need its own reviewed design, with an explicit owner step that focuses the confirmation
+      window first.
+- **Focus while asking.**
+  - The confirmation window is shown without being activated (`WS_EX_NOACTIVATE`, topmost). It belongs to the companion's own
+    process and carries the nonce.
+  - A voice yes or a click on Yes leaves the foreground as it was. A non-activating window takes the click without becoming the
+    foreground window.
+  - **Any** foreground change while asking cancels, including to the confirmation window itself if something activates it.
 
 | State | Event | Next |
 |---|---|---|
 | Idle | Press command passes grant, lock and fence checks; snapshot current; target incarnation and element present | Asking |
 | Idle | Anything stale or missing | Refused (reason) |
-| Asking | Local voice yes after the prompt finished, or Enter or click on the confirmation window's Yes | Checking |
+| Asking | Local voice yes after the prompt finished, or a click on the confirmation window's Yes | Checking |
 | Asking | "No", Escape, the window closed, or 20 seconds | Cancelled |
-| Asking | Foreground moves to anything other than the target or this confirmation window | Cancelled |
+| Asking | Any foreground change (the target stays in front throughout) | Cancelled |
 | Asking | Target window closes, navigates or is replaced (incarnation or runtime id changes) | Cancelled |
 | Asking | Laptop locks, or the companion's laptop-actions switch is turned off | Cancelled |
 | Asking | Core revokes the grant, the dispatch fence moves, or a newer command arrives | Cancelled |
@@ -191,8 +198,9 @@ service.
 - Locked laptop: every new capability is refused.
 - Programs and scripts are never opened.
 - **Confirmation (E407-1)**, with a controlled UI fixture window and no real owner desktop:
-  - each of the three inputs (voice yes, Enter, click) presses exactly once;
-  - the confirmation window is the only allowed focus change, and any other focus change cancels;
+  - each of the two inputs (local voice yes, click on Yes) presses exactly once, and a click on Yes leaves the target in front;
+  - a native fixture starts with the target in front: Enter, wherever it is pressed, never causes a press by JARVIS;
+  - any foreground change while asking cancels;
   - timeout, "no", the target closing or navigating, lock, switch-off, revoked grant or moved fence while asking each cancel
     with no press;
   - an old yes can't approve a newer command;
@@ -201,6 +209,19 @@ service.
   Real UI Automation, focus and accessibility behaviour on the owner's laptop is a separate hardware acceptance, not shown by CI.
 - **Receipts (E407-2):** a synthetic sensitive label appears in the local prompt but in no durable receipt, journal, diagnostic
   log or memory.
+  - The whole result route counts, not just the final receipt. Today `WindowsCommandExecutor` journals each `WindowsActionResult`
+    before reporting it, and the Windows voice tool reads results from stored receipts.
+  - So the screen-controls answer travels on an explicitly transient projection, extending the existing authenticated, bounded
+    request and voice path, and keeps the device, session, epoch, fence, expiry, consent and replay checks. Only the fixed
+    metadata takes the durable path.
+  - The answer stays inside the existing serialized tool-output byte limit, paging by whole controls when 60 names don't fit.
+- **Local voice confirmation:** source-level proof of the microphone lifecycle.
+  - Today `CompanionController` stops `LocalWakeListener` before a live session and captures through `ICompanionAudio`.
+  - The yes/no recognizer keeps one audio owner, through a bounded, explicit capture hand-over or the same authorised stream.
+  - It never turns background wake back on, and never sends the local confirmation through a second, unintended capture.
+  - Tests cover lock, revoke, cancel, prompt-playback echo and clean-up.
+- **File open hand-off:** source review checks the real handle and parent-handle lifetimes across the asynchronous shell launch.
+  Target binding is never inferred from a path string or from `Process.Start` returning.
 - **File tokens (E407-3)**, with temporary-file fixtures, each refused without launching anything:
   - an expired token, a token from another device, or a used token;
   - a changed or replaced target;
