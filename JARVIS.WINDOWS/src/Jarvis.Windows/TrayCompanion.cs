@@ -25,6 +25,8 @@ internal sealed partial class TrayCompanion : ApplicationContext
     private CompanionState shown = CompanionState.Off; private string shownDetail = "Off";
     // Why the last call did not start. It stays on screen while listening resumes, until a call goes live or listening is turned off.
     private string? trouble;
+    // The local log, so a failure can be read afterwards (%LOCALAPPDATA%\Jarvis.Windows\logs\companion.log).
+    private readonly CompanionLog log = CompanionLog.ForThisUser();
 
     public TrayCompanion()
     {
@@ -87,6 +89,7 @@ internal sealed partial class TrayCompanion : ApplicationContext
         busy = true;
         try { await action(); }
         catch (Exception error) {
+            log.Write("Error", error.GetType().Name + (error is InvalidOperationException or CoreStoppedVoiceException ? ". " + error.Message : ""));
             // Only words this app wrote are shown; anything else gets the general advice.
             var text = error.GetType() == typeof(InvalidOperationException) && error.Message.Length is > 0 and <= 200 ? error.Message
                 : "JARVIS could not complete that action. Check the connection, MSIX identity, microphone privacy and English speech resources.";
@@ -162,6 +165,7 @@ internal sealed partial class TrayCompanion : ApplicationContext
     }
     private void SetState(CompanionState state, string text)
     {
+        if (state != shown || text != shownDetail) log.Write(state == CompanionState.Unavailable ? "Problem" : "State", state + ". " + text);
         shown = state; shownDetail = text;
         if (state == CompanionState.Unavailable) trouble = text; else if (state is CompanionState.Live or CompanionState.Off) trouble = null;
         if (recorder?.IsRecording == true) { SetRecordingIndicator("JARVIS is recording — microphone and system playback"); return; }
