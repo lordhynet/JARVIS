@@ -23,7 +23,8 @@ public sealed class RealtimeConnectionFactory(IConfiguration config) : IRealtime
 public sealed class RealtimeGateway(AudioOwnership ownership, IRealtimeConnectionFactory connections, ManagedAi ai,
     UsageBudget budget, IRuntimeStore runtime, ISessionStore sessions, IPrivacyReader privacy, TimeProvider clock, CoreVoiceTools tools,
     VoiceTranscriptService transcripts, AudioFenceChanges fenceChanges, OpenAiProvider transcription, CoreRequestLimits limits,
-    Jarvis.Orchestrator.Forge.VoiceWindowDispatch dispatch, Jarvis.Orchestrator.Forge.VoiceWindowReservation reservations)
+    Jarvis.Orchestrator.Forge.VoiceWindowDispatch dispatch, Jarvis.Orchestrator.Forge.VoiceWindowReservation reservations,
+    ILogger<RealtimeGateway> logger)
 {
     public async Task RunAsync(HttpContext context)
     {
@@ -114,6 +115,9 @@ public sealed class RealtimeGateway(AudioOwnership ownership, IRealtimeConnectio
                     code = "rate_limited";
                 }
                 CoreTelemetry.RecordVoiceEnded(code ?? "error");
+                // The one place a refused or failed voice call is written down. The detail is Core's own wording, never provider or owner text.
+                logger.LogWarning("Voice call ended with an error. Code: {Code}. Kind: {Kind}. Device: {Device}. Detail: {Detail}",
+                    code ?? "none", error.GetType().Name, lease?.DeviceId ?? "not authenticated", detail);
                 await client.SendAsync(new { type = "error", detail, code }, last.Token);
                 if (code is VoiceEndReasons.DeviceLocked or VoiceEndReasons.SeriousDailyCap or VoiceEndReasons.GbpBudgetCeiling)
                     await client.SendAsync(new { type = "ended", reason = code }, last.Token);

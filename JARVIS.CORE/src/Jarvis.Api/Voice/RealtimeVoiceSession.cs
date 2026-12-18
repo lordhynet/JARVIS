@@ -740,7 +740,24 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
             }
         }
         Volatile.Write(ref providerFailed, 1);
-        throw new DomainException(502, "Realtime provider rejected the session or an audio event.");
+        throw new DomainException(502, "Realtime provider rejected the session or an audio event." + ProviderErrorNote(message));
+    }
+
+    /// <summary>
+    /// The provider's own labels for a rejection (type, code and the parameter it names), so a refused voice start can be diagnosed.
+    /// Its free-text message is left out because it can quote the prompt. Each label is cut to plain identifier characters.
+    /// </summary>
+    internal static string ProviderErrorNote(JsonElement message)
+    {
+        if (!message.TryGetProperty("error", out var error) || error.ValueKind != JsonValueKind.Object) return "";
+        var parts = new List<string>(3);
+        foreach (var name in (string[])["type", "code", "param"])
+        {
+            if (!error.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.String) continue;
+            var label = new string(value.GetString()!.Where(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or '-' or '[' or ']').Take(80).ToArray());
+            if (label.Length > 0) parts.Add(name + " " + label);
+        }
+        return parts.Count == 0 ? "" : " Provider said: " + string.Join(", ", parts) + ".";
     }
 
     private bool RejectsTurnDetection(JsonElement error)
