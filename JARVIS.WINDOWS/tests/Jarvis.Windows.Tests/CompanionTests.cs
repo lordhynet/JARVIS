@@ -202,6 +202,39 @@ public sealed class CompanionTests
         await fixture.StateAsync(CompanionState.Unavailable); Assert.True(fixture.Socket.Disposed); Assert.False(fixture.Audio.Active);
     }
 
+    // Each way a call ends leaves one line saying why (18 Dec 2026: calls ended two seconds in and nothing said why).
+    [Fact]
+    public async Task Core_ending_the_call_says_so_with_its_reason()
+    {
+        await using var fixture = new Fixture(); var why = fixture.Ending(); await fixture.StartReadyAsync();
+        fixture.Socket.Incoming(new { type = "ended", reason = "window_complete" });
+        Assert.Equal("Core ended the call (window_complete).", await why.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task An_audio_failure_names_the_device_and_its_error()
+    {
+        await using var fixture = new Fixture(); var why = fixture.Ending(); await fixture.StartReadyAsync();
+        fixture.Audio.LastFailure = "Microphone capture: COMException (0x88890004)"; fixture.Audio.Fail();
+        Assert.Equal("Audio failed. Microphone capture: COMException (0x88890004)", await why.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task A_protocol_failure_names_the_error()
+    {
+        await using var fixture = new Fixture(); var why = fixture.Ending(); await fixture.StartReadyAsync();
+        fixture.Socket.Incoming(new { type = "lease", sequence = 1, fence = 41, leaseSeconds = 15 });
+        Assert.StartsWith("Call failed. IOException: Invalid lease duration or fence.", await why.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public void A_reason_from_Core_is_kept_to_a_short_code()
+    {
+        Assert.Equal("unknown", CompanionController.ReasonCode("sk-proj-secret value\nnext"));
+        Assert.Equal("device_locked", CompanionController.ReasonCode("device_locked"));
+        Assert.Equal("unknown", CompanionController.ReasonCode(new string('a', 61)));
+    }
+
     [Fact]
     public async Task Wrong_heartbeat_fence_ends_the_session()
     {
@@ -344,6 +377,7 @@ public sealed class CompanionTests
         public FakeHttp Http { get; } = new(); public FakeWake Wake { get; } = new(); public FakeAudio Audio { get; } = new();
         public FakeLock Locks { get; } = new(); public FakeSocket Socket { get; } = new(); public CompanionController Controller { get; }
         private readonly Channel<(CompanionState State, string Detail)> states = Channel.CreateUnbounded<(CompanionState, string)>();
+        public TaskCompletionSource<string> Ending() { var why = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously); Controller.CallEnded += text => why.TrySetResult(text); return why; }
         public Fixture(Connection? connection = null, bool handoffs = false) {
             var value = connection ?? Connection(); Controller = new(value, new CoreClient(value, Http), Wake, Audio, Locks, () => Socket, enableHandoffs: handoffs);
             Controller.Changed += (state, detail) => states.Writer.TryWrite((state, detail)); Controller.Attach();
@@ -396,7 +430,7 @@ public sealed class CompanionTests
     }
     internal sealed class FakeLock : ILockState { public bool IsLocked { get; set; } }
     internal sealed class FakeAudio : ICompanionAudio {
-        public event Action<byte[]>? Captured; public event Action? Failed;
+        public event Action<byte[]>? Captured; public event Action? Failed; public string? LastFailure { get; set; }
         public int Starts { get; private set; } public bool Active { get; private set; } public int Spoken { get; private set; }
         public TaskCompletionSource? SpeechGate { get; set; }
         public TaskCompletionSource? StartGate { get; set; }

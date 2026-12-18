@@ -26,6 +26,7 @@ public sealed class MeteredAudio : ICompanionAudio
 
     public event Action<byte[]>? Captured;
     public event Action? Failed;
+    public string? LastFailure => inner.LastFailure;
 
     /// <summary>How loud the microphone is right now, 0 to 1. It falls to 0 a quarter of a second after the last captured sound.</summary>
     public float Heard { get { lock (gate) return hearing && clock() - heardAt <= HeardFor ? heard : 0f; } }
