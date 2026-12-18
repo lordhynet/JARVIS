@@ -512,9 +512,14 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
         }
         public Task<int> PruneShiftsAsync(string ownerScope, DateTimeOffset endedBy)
         {
-            var gone = ShiftsOf(ownerScope).Where(x => x.EndsAt <= endedBy).ToArray();
-            foreach (var shift in gone) stagedShifts[(shift.OwnerScope, shift.Id)] = null;
-            return Task.FromResult(gone.Length);
+            var changed = 0;
+            foreach (var shift in ShiftsOf(ownerScope).Where(x => x.EndsAt <= endedBy).ToArray())
+            {
+                var kept = Jarvis.Orchestrator.Shifts.WorkShifts.Pruned(shift, endedBy);
+                if (ReferenceEquals(kept, shift)) continue;
+                stagedShifts[(shift.OwnerScope, shift.Id)] = kept; changed++;
+            }
+            return Task.FromResult(changed);
         }
         private IEnumerable<LabDiagnosticRecord> Diagnostics(string ownerScope) =>
             boundary.LabDiagnostics.Where(p => !stagedDiagnostics.ContainsKey(p.Key)).Select(p => p.Value)

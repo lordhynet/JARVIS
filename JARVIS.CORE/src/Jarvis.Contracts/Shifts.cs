@@ -7,11 +7,14 @@ namespace Jarvis.Contracts;
 /// wall-clock start in <c>TimeZone</c>; <c>Minutes</c> is the real time worked, so a shift across midnight or a clock change keeps its true
 /// length. <c>StartsAt</c> and <c>EndsAt</c> are the instants storage checks overlaps and deletion against. <c>Source</c> says how it came
 /// in: typed, spoken or screenshot. The row, deleted or not, is removed 14 days after the shift ends; after an owner deletion only the ids
-/// and times remain until then, so a late repeat of the request that created it can't bring it back.
+/// and times remain until then, so a late repeat of the request that created it can't bring it back. <c>LatestEndsAt</c> is the latest end the
+/// shift has had, when an edit moved it earlier: the row then stays, deleted and without its place, until 14 days after that end, because
+/// the request that created it could be accepted until then.
 /// </summary>
 public sealed record WorkShift(string OwnerScope, Guid Id, Guid RequestId, DateTime LocalStart, int Minutes, string Place, string TimeZone, string Source,
     DateTimeOffset StartsAt, DateTimeOffset EndsAt, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, int Revision,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? DeletedAt = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? DeletedAt = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? LatestEndsAt = null);
 
 public static class ShiftLimits
 {
