@@ -108,6 +108,14 @@ public static class WorkoutPlanner
         Span Prep(WorkShift s) => new(s.StartsAt - workTravel - buffer, s.EndsAt + workTravel);
         List<WorkShift> ShiftsOn(DateOnly d) => live.Where(s => DateOf(s.StartsAt) == d).ToList();
         DateTimeOffset MustBeUp(DateOnly d) => ShiftsOn(d) is { Count: > 0 } first ? Prep(first[0]).Start : Instant(d, p.WakeAt, zone);
+        // The latest a day's sessions may end, travel home included: asleep in time for the usual wake, and for tomorrow's leave for work.
+        // Owner answer 2: only a shift that itself runs past that bedtime stretches the night, as far as tomorrow's leave allows.
+        DateTimeOffset Limit(DateOnly d)
+        {
+            var bedtime = Instant(d.AddDays(1), p.WakeAt, zone) - sleep;
+            var byShift = MustBeUp(d.AddDays(1)) - sleep;
+            return ShiftsOn(d).Any(s => Prep(s).End > bedtime) ? byShift : Min(bedtime, byShift);
+        }
 
         var done = records.Where(r => r.State == "done").OrderBy(r => r.StartsAt).ThenBy(r => r.Activity, StringComparer.Ordinal).ToList();
         var mains = done.Where(r => r.Activity != Calisthenics)
@@ -126,12 +134,12 @@ public static class WorkoutPlanner
             var mustBeUp = MustBeUp(d);
             var wake = previousEnd == DateTimeOffset.MinValue ? defaultWake : Max(defaultWake, previousEnd + sleep);
             if (today.Count > 0 && wake > mustBeUp) wake = mustBeUp; // without a shift, a late night just means a later wake
-            var limit = MustBeUp(d.AddDays(1)) - sleep;
+            var limit = Limit(d);
             var items = new List<WorkoutItem>();
             var busy = live.Select(Prep).Where(s => s.End > wake && s.Start < limit).ToList();
             // A waking day owns what starts from the end of the night before it (the previous day's limit) to its own limit, so a session
             // done before the usual wake is today's and one after a late shift stays with the shift's day.
-            var dayStart = Min(MustBeUp(d) - sleep, wake);
+            var dayStart = Min(Limit(d.AddDays(-1)), wake);
             var dayRecords = done.Where(r => r.StartsAt >= dayStart && r.StartsAt < Max(limit, wake)).ToList();
             foreach (var r in dayRecords)
             {
