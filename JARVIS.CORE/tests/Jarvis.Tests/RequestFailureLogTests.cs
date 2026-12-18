@@ -18,7 +18,7 @@ public sealed class RequestFailureLogTests
         var lines = new Lines();
         using var root = new JarvisApiFactory();
         using var host = root.WithWebHostBuilder(b => b.ConfigureServices(s => s.AddSingleton<ILoggerProvider>(lines)));
-        using var owner = host.CreateAuthorisedClient();
+        using var owner = host.CreateClient(); owner.DefaultRequestHeaders.Add("X-Jarvis-Key", JarvisApiFactory.TestKey);
         var secret = "private-title-" + Guid.NewGuid().ToString("N");
         using var refused = await owner.PostAsJsonAsync("/api/household/routines?note=" + secret,
             new CreateHouseholdRoutineRequest(Guid.Empty, HouseholdRoutineTests.Input(secret)), LifeScenarioTests.Json);
