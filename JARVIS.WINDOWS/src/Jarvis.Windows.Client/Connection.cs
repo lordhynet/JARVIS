@@ -37,8 +37,13 @@ public sealed record Connection(Uri Origin, string Credential, string? Certifica
 public static class WakeMatcher
 {
     public const string Phrase = "Hey JARVIS";
+    /// <summary>A second greeting the owner asked for on this laptop (18 December 2026). The same rule applies: the whole phrase, high confidence.</summary>
+    public const string Alternative = "Hi JARVIS";
+    /// <summary>Every phrase the local grammar holds. Nothing outside this list can be recognised, and nothing else is accepted.</summary>
+    public static readonly IReadOnlyList<string> Phrases = [Phrase, Alternative];
+    public const string Spoken = "“" + Phrase + "” or “" + Alternative + "”";
     public static bool Accept(string text, bool highConfidence) => highConfidence &&
-        string.Equals(text.Trim(), Phrase, StringComparison.OrdinalIgnoreCase);
+        Phrases.Any(phrase => string.Equals(text.Trim(), phrase, StringComparison.OrdinalIgnoreCase));
 }
 
 public readonly record struct PlaybackPosition(string ItemId, long Milliseconds);

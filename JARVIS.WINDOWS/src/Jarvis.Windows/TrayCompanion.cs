@@ -17,15 +17,25 @@ internal sealed partial class TrayCompanion : ApplicationContext
     private CompanionController? controller;
     private Connection? connection;
     private WindowsCommandPump? commands;
-    private bool busy, exiting;
+    private bool busy, exiting, saidStillRunning;
+    // The visible window. It mirrors the state below and passes presses on; it decides nothing.
+    private readonly VoiceWindow window = new();
+    private readonly EventWaitHandle showSignal = new(false, EventResetMode.AutoReset, Program.ShowSignalName);
+    private RegisteredWaitHandle? showWait;
+    private CompanionState shown = CompanionState.Off; private string shownDetail = "Off";
+    // Why the last call did not start. It stays on screen while listening resumes, until a call goes live or listening is turned off.
+    private string? trouble;
+    // The local log, so a failure can be read afterwards (%LOCALAPPDATA%\Jarvis.Windows\logs\companion.log).
+    private readonly CompanionLog log = CompanionLog.ForThisUser();
 
     public TrayCompanion()
     {
         _ = dispatcher.Handle;
         var menu = new ContextMenuStrip();
         menu.Items.Add(status); menu.Items.Add(detail); menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Show JARVIS window", null, (_, _) => window.Reveal());
         menu.Items.Add("Off — stop microphone and audio (Ctrl+Alt+Shift+J)", null, (_, _) => Halt());
-        Add(menu, "Listen locally for Hey JARVIS", async () => { if (recorder?.IsRecording == true) throw new InvalidOperationException("Stop interview recording before listening for JARVIS."); if (controller is null) await SetupAsync(); else await controller.ListenAsync(); });
+        Add(menu, "Listen locally for Hey JARVIS", ListenAsync);
         Add(menu, "Push to talk / interrupt (Ctrl+Alt+J)", () => { PushToTalkUnlessRecording(); return Task.CompletedTask; });
         Add(menu, "Everyday voice next window", () => controller?.RequestModeAsync(VoiceMode.Everyday) ?? Task.CompletedTask);
         Add(menu, "Request Serious voice price…", () => controller?.RequestModeAsync(VoiceMode.Serious) ?? Task.CompletedTask);
@@ -57,8 +67,19 @@ internal sealed partial class TrayCompanion : ApplicationContext
         hotkeys = new Hotkeys(() => Post(PushToTalkUnlessRecording), () => Post(Halt));
         SystemEvents.SessionSwitch += SessionSwitch;
         Application.ApplicationExit += ApplicationExit;
-        Post(() => Run(InitializeAsync));
+        window.Pressed += press => { if (press == VoicePress.Stop) Halt(); else Run(press == VoicePress.Setup ? SetupAsync : ListenAsync); };
+        window.Talk += PushToTalkUnlessRecording; window.Setup += () => Run(SetupAsync);
+        window.Hidden += () => { if (saidStillRunning) return; saidStillRunning = true; tray.ShowBalloonTip(4000, "JARVIS is still running", "Find it by the clock, or open JARVIS again from the Start menu.", ToolTipIcon.Info); };
+        // Opening JARVIS again from the Start menu signals the running companion to show its window.
+        showWait = ThreadPool.RegisterWaitForSingleObject(showSignal, (_, _) => Post(window.Reveal), null, Timeout.Infinite, false);
+        Post(() => { Render(); window.Reveal(); Run(InitializeAsync); });
     }
+    private async Task ListenAsync()
+    {
+        if (recorder?.IsRecording == true) throw new InvalidOperationException("Stop interview recording before listening for JARVIS.");
+        if (controller is null) await SetupAsync(); else await controller.ListenAsync();
+    }
+    private void Render() => window.Render(VoiceFace.For(controller is null && connection is null ? null : shown, recorder?.IsRecording == true, shownDetail, trouble));
     private void Add(ContextMenuStrip menu, string text, Func<Task> action) => menu.Items.Add(text, null, (_, _) => Run(action));
     private async void Halt() { try { if (controller is not null) await controller.StopAsync(); } catch { SetState(CompanionState.Unavailable, "Voice stopped. Check the microphone before listening again."); } }
     private void Post(Action action) { if (!exiting && !dispatcher.IsDisposed) try { dispatcher.BeginInvoke(action); } catch (InvalidOperationException) { } }
@@ -67,8 +88,14 @@ internal sealed partial class TrayCompanion : ApplicationContext
         if (busy || exiting) return;
         busy = true;
         try { await action(); }
-        catch { if (!exiting) MessageBox.Show("JARVIS could not complete that action. Check the connection, MSIX identity, microphone privacy and English speech resources.", "JARVIS", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
-        finally { busy = false; }
+        catch (Exception error) {
+            log.Write("Error", error.GetType().Name + (error is InvalidOperationException or CoreStoppedVoiceException ? ". " + error.Message : ""));
+            // Only words this app wrote are shown; anything else gets the general advice.
+            var text = error.GetType() == typeof(InvalidOperationException) && error.Message.Length is > 0 and <= 200 ? error.Message
+                : "JARVIS could not complete that action. Check the connection, MSIX identity, microphone privacy and English speech resources.";
+            if (!exiting) MessageBox.Show(text, "JARVIS", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally { busy = false; if (!exiting) Render(); }
     }
     private async Task InitializeAsync()
     {
@@ -82,7 +109,9 @@ internal sealed partial class TrayCompanion : ApplicationContext
     }
     private void Connect(Connection value)
     {
-        controller = new(value, new CoreClient(value), new LocalWakeListener(), new WindowsAudio(), new WindowsLockState(), enableHandoffs: true);
+        // The meter only measures loudness for the window's circle; the audio itself passes through unchanged.
+        var audio = new MeteredAudio(new WindowsAudio()); window.Follow(() => (audio.Heard, audio.Spoke));
+        controller = new(value, new CoreClient(value), new LocalWakeListener(), audio, new WindowsLockState(), enableHandoffs: true);
         controller.Changed += (state, text) => Post(() => SetState(state, text));
         controller.Quote += offer => Post(() => Run(async () => {
             if (new WindowsLockState().IsLocked) return;
@@ -136,6 +165,9 @@ internal sealed partial class TrayCompanion : ApplicationContext
     }
     private void SetState(CompanionState state, string text)
     {
+        if (state != shown || text != shownDetail) log.Write(state == CompanionState.Unavailable ? "Problem" : "State", state + ". " + text);
+        shown = state; shownDetail = text;
+        if (state == CompanionState.Unavailable) trouble = text; else if (state is CompanionState.Live or CompanionState.Off) trouble = null;
         if (recorder?.IsRecording == true) { SetRecordingIndicator("JARVIS is recording — microphone and system playback"); return; }
         status.Text = state switch { CompanionState.ListeningLocally => "Listening locally", CompanionState.Live => "Live with Core", _ => state.ToString() };
         detail.Text = text;
@@ -143,6 +175,7 @@ internal sealed partial class TrayCompanion : ApplicationContext
         tray.Text = tooltip[..Math.Min(tooltip.Length, 63)];
         tray.Icon = state switch { CompanionState.ListeningLocally => SystemIcons.Information, CompanionState.Live => SystemIcons.Shield,
             CompanionState.Connecting => SystemIcons.Information, CompanionState.Unavailable => SystemIcons.Warning, _ => SystemIcons.Application };
+        Render();
     }
     private void SessionSwitch(object sender, SessionSwitchEventArgs args) => Post(async () => {
         try { if (controller is not null) await controller.LockChangedAsync(); } catch { Halt(); }
@@ -151,6 +184,7 @@ internal sealed partial class TrayCompanion : ApplicationContext
     {
         await DisconnectAsync(); exiting = true;
         SystemEvents.SessionSwitch -= SessionSwitch; Application.ApplicationExit -= ApplicationExit;
+        showWait?.Unregister(null); showSignal.Dispose(); window.Leaving = true; window.Close(); window.Dispose();
         tray.Visible = false; hotkeys.Dispose(); tray.Dispose(); dispatcher.Dispose(); ExitThread();
     }
     private void ApplicationExit(object? sender, EventArgs args) { tray.Visible = false; hotkeys.Dispose(); }

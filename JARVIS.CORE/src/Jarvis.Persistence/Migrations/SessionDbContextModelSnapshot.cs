@@ -2165,6 +2165,9 @@ namespace Jarvis.Persistence.Migrations
                     b.Property<Guid?>("InterviewQuestionId")
                         .HasColumnType("uuid");
 
+                    b.Property<long?>("RecipeChangeNumber")
+                        .HasColumnType("bigint");
+
                     b.Property<bool>("Restricted")
                         .HasColumnType("boolean");
 

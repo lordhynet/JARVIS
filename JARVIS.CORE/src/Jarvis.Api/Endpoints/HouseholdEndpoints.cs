@@ -24,6 +24,7 @@ public static class HouseholdEndpoints
         // ADR 0089: recipes and the place in the one being cooked, for the owner only. Every change names the revision it was made from.
         var recipes = app.MapGroup("/api/household/recipes").WithTags("Household").RequireAuthorization(Jarvis.Api.Security.CorePolicies.Owner);
         recipes.MapGet("", (RecipeService service, CancellationToken ct) => service.ListAsync(ct));
+        recipes.MapGet("/safety", () => RecipeSafety.Lines);
         recipes.MapGet("/{id:guid}", (Guid id, RecipeService service, CancellationToken ct) => service.GetAsync(id, ct));
         recipes.MapPost("", (CreateRecipeRequest request, RecipeService service, CancellationToken ct) => service.CreateAsync(request, ct));
         recipes.MapPut("/{id:guid}", (Guid id, UpdateRecipeRequest request, RecipeService service, CancellationToken ct) => service.UpdateAsync(id, request, ct));
