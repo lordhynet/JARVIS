@@ -104,7 +104,9 @@ internal sealed partial class TrayCompanion : ApplicationContext
     }
     private void Connect(Connection value)
     {
-        controller = new(value, new CoreClient(value), new LocalWakeListener(), new WindowsAudio(), new WindowsLockState(), enableHandoffs: true);
+        // The meter only measures loudness for the window's circle; the audio itself passes through unchanged.
+        var audio = new MeteredAudio(new WindowsAudio()); window.Follow(() => (audio.Heard, audio.Spoke));
+        controller = new(value, new CoreClient(value), new LocalWakeListener(), audio, new WindowsLockState(), enableHandoffs: true);
         controller.Changed += (state, text) => Post(() => SetState(state, text));
         controller.Quote += offer => Post(() => Run(async () => {
             if (new WindowsLockState().IsLocked) return;
