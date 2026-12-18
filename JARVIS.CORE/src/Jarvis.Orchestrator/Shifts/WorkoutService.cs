@@ -77,6 +77,25 @@ public sealed class WorkoutService(ICoreTransaction transaction, TimeProvider cl
         return asked;
     }
 
+    /// <summary>
+    /// ADR 0091 §4: adds the reminders that are due. Nothing is sent until the owner has saved preferences with reminders on. The plan
+    /// covers yesterday's waking day too, so a session after a late shift is still seen after midnight. Returns how many were added.
+    /// </summary>
+    public Task<int> RemindAsync(CancellationToken ct) => transaction.ExecuteAsync(async w =>
+    {
+        var at = clock.GetUtcNow();
+        if (await w.ReadWorkoutPreferencesAsync(Owner) is not { Preferences.Reminders: true } stored) return 0;
+        var preferences = stored.Preferences;
+        var zone = TrainingProjection.Zone(preferences.TimeZone);
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(at, zone).DateTime);
+        await w.PruneShiftsAsync(Owner, at - WorkShifts.Kept);
+        await w.PruneWorkoutEntriesAsync(Owner, WorkoutLog.Cutoff(at));
+        var entries = await w.ListWorkoutEntriesAsync(Owner);
+        var shifts = await w.ListShiftsAsync(Owner);
+        var plan = WorkoutPlanner.Plan(preferences, shifts, WorkoutLog.Records(entries), WorkoutLog.Tired(entries), today.AddDays(-1), 3, at);
+        return WorkoutReminders.Raise(w.Runtime, WorkoutReminders.DueAt(preferences, plan, shifts, at), at);
+    }, ct);
+
     public const string VoiceToolName = "core_shift_plan";
     public static readonly TimeSpan TurnLifetime = TimeSpan.FromSeconds(90);
 

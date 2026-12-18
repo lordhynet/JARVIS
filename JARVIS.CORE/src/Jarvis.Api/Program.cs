@@ -190,6 +190,7 @@ builder.Services.AddSingleton<TravelMonitor>();
 if (!testing) builder.Services.AddHostedService<TravelMonitorWorker>();
 if (!testing) builder.Services.AddHostedService<Jarvis.Api.Notifications.CareerFollowUpWorker>();
 if (!testing) builder.Services.AddHostedService<Jarvis.Api.Notifications.HouseholdReminderWorker>();
+if (!testing) builder.Services.AddHostedService<Jarvis.Api.Notifications.WorkoutReminderWorker>();
 builder.Services.AddHttpClient(TflTravelSource.ClientName, client => { client.Timeout = TimeSpan.FromSeconds(8); client.MaxResponseContentBufferSize = 2_000_000; })
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false }).RemoveAllLoggers();
 if (testing) builder.Services.AddHttpClient(TflTravelSource.ClientName).ConfigurePrimaryHttpMessageHandler(() => new UnconfiguredTflTestHandler());
