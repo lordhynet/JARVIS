@@ -740,7 +740,64 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
             }
         }
         Volatile.Write(ref providerFailed, 1);
-        throw new DomainException(502, "Realtime provider rejected the session or an audio event.");
+        throw new DomainException(502, "Realtime provider rejected the session or an audio event." + ProviderErrorNote(message));
+    }
+
+    /// <summary>
+    /// The provider's own labels for a rejection (type, code and the parameter it names), so a refused voice start can be diagnosed. Only
+    /// labels on Core's fixed lists are repeated, exactly as listed: any other value reads "unrecognised", so no provider string reaches the
+    /// log or the client unless Core already knows it. The free-text message is always left out, because it can quote the prompt.
+    /// </summary>
+    internal static string ProviderErrorNote(JsonElement message)
+    {
+        if (!message.TryGetProperty("error", out var error) || error.ValueKind != JsonValueKind.Object) return "";
+        var parts = new List<string>(3);
+        Add("type", value => KnownErrorTypes.Contains(value));
+        Add("code", value => KnownErrorCodes.Contains(value));
+        Add("param", KnownParameterPath);
+        return parts.Count == 0 ? "" : " Provider said: " + string.Join(", ", parts) + ".";
+
+        void Add(string name, Func<string, bool> known)
+        {
+            if (!error.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.String) return;
+            var text = value.GetString()!;
+            if (text.Length > 0) parts.Add(name + " " + (known(text) ? text : "unrecognised"));
+        }
+    }
+
+    // The published Realtime error types and codes Core repeats. Compared exactly, so a near miss is "unrecognised", not corrected.
+    private static readonly HashSet<string> KnownErrorTypes = new(StringComparer.Ordinal)
+    {
+        "invalid_request_error", "server_error", "rate_limit_error", "authentication_error", "permission_error", "not_found_error",
+        "insufficient_quota", "conflict_error",
+    };
+    private static readonly HashSet<string> KnownErrorCodes = new(StringComparer.Ordinal)
+    {
+        "invalid_value", "invalid_type", "invalid_event", "invalid_json", "unknown_parameter", "missing_required_parameter", "unsupported_value",
+        "decimal_below_min_value", "decimal_above_max_value", "integer_below_min_value", "integer_above_max_value", "string_above_max_length",
+        "string_below_min_length", "array_above_max_length", "array_below_min_length", "invalid_api_key", "insufficient_quota",
+        "rate_limit_exceeded", "model_not_found", "session_expired", "session_not_found", "item_not_found", "invalid_item_id",
+        "conversation_already_has_active_response", "response_cancel_not_active", "input_audio_buffer_commit_empty", "server_error",
+    };
+    // The session and event field names a parameter path may use, each optionally followed by up to two [index] parts.
+    private static readonly HashSet<string> KnownParameterNames = new(StringComparer.Ordinal)
+    {
+        "session", "audio", "input", "output", "format", "rate", "type", "voice", "speed", "turn_detection", "eagerness", "create_response",
+        "interrupt_response", "silence_duration_ms", "threshold", "prefix_padding_ms", "idle_timeout_ms", "transcription", "model", "language",
+        "prompt", "noise_reduction", "instructions", "tools", "name", "description", "parameters", "tool_choice", "max_output_tokens",
+        "max_response_output_tokens", "output_modalities", "modalities", "temperature", "tracing", "truncation", "include", "item", "content",
+        "text", "transcript", "call_id", "arguments", "role", "event_id", "response", "conversation", "metadata", "previous_item_id",
+        "item_id", "audio_end_ms", "delta", "input_audio_format", "output_audio_format", "input_audio_transcription", "input_audio_noise_reduction",
+    };
+    private static readonly System.Text.RegularExpressions.Regex ParameterSegment =
+        new(@"^(?<name>[a-z_]{1,40})(\[[0-9]{1,4}\]){0,2}\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    private static bool KnownParameterPath(string path)
+    {
+        if (path.Length > 120) return false;
+        var segments = path.Split('.');
+        return segments.Length <= 8 && segments.All(segment => ParameterSegment.Match(segment) is { Success: true } match &&
+            KnownParameterNames.Contains(match.Groups["name"].Value));
     }
 
     private bool RejectsTurnDetection(JsonElement error)
