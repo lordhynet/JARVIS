@@ -473,6 +473,28 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
             var row = rows.SingleOrDefault(x => x.Id == routine.Id);
             if (row is null) { row = new HouseholdRoutineRow(); row.Apply(routine); db.HouseholdRoutines.Add(row); } else row.Apply(routine);
         }
+        // ADR 0089 §8: recipes, the same way. The owner's change number is the highest on any row, deleted ones included, so it only goes up.
+        private async Task<IReadOnlyList<RecipeRow>> RecipesAsync(string ownerScope, Guid? id = null, Guid? requestId = null, bool live = false)
+        {
+            await db.Recipes.Where(x => x.OwnerScope == ownerScope && ((live && x.DeletedAt == null) || x.Id == id || x.RequestId == requestId)).LoadAsync(ct);
+            return db.Recipes.Local.Where(x => x.OwnerScope == ownerScope && ((live && x.DeletedAt is null) || x.Id == id || x.RequestId == requestId)).ToArray();
+        }
+        public async Task<long> ReadRecipeChangeNumberAsync(string ownerScope) => Math.Max(
+            await db.Recipes.Where(x => x.OwnerScope == ownerScope).MaxAsync(x => (long?)x.ChangeNumber, ct) ?? 0,
+            db.Recipes.Local.Where(x => x.OwnerScope == ownerScope).Select(x => x.ChangeNumber).DefaultIfEmpty().Max());
+        public async Task<Recipe?> ReadRecipeAsync(string ownerScope, Guid id) => (await RecipesAsync(ownerScope, id: id)).SingleOrDefault()?.Contract();
+        public async Task<Recipe?> ReadRecipeByRequestAsync(string ownerScope, Guid requestId) =>
+            (await RecipesAsync(ownerScope, requestId: requestId)).SingleOrDefault()?.Contract();
+        public async Task<IReadOnlyList<Recipe>> ListRecipesAsync(string ownerScope) =>
+            (await RecipesAsync(ownerScope, live: true)).Select(x => x.Contract()).OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToArray();
+        public async Task<Recipe> SaveRecipeAsync(Recipe recipe)
+        {
+            var rows = await RecipesAsync(recipe.OwnerScope, recipe.Id, recipe.RequestId, live: true);
+            var stored = RecipeStorage.Savable(recipe, rows.Select(x => x.Contract()).ToArray(), await ReadRecipeChangeNumberAsync(recipe.OwnerScope));
+            var row = rows.SingleOrDefault(x => x.Id == recipe.Id);
+            if (row is null) { row = new RecipeRow(); row.Apply(stored); db.Recipes.Add(row); } else row.Apply(stored);
+            return stored;
+        }
         // Diagnostic receipts as this transaction sees them (committed rows merged with staged ones through the change tracker), so
         // reads, the duplicate check and pruning agree with the memory store inside one transaction. At most the 500 kept are loaded.
         private async Task<IReadOnlyList<LabDiagnosticRow>> OwnerDiagnosticsAsync(string ownerScope)

@@ -57,6 +57,7 @@ public static class RetentionCatalog
         ["GeneratedPracticeQuestions"] = Cascade("their retired conversation (text purged)"),
         ["InterviewRecords"] = Owner(), ["InterviewQuestions"] = Owner(), ["JobApplications"] = Owner(),
         ["HouseholdRoutines"] = Owner("kept until deleted; then only the ids and times, until erasure"),
+        ["Recipes"] = Owner("kept until deleted; then only the ids, times and change number, until erasure"),
         ["InterviewRecordings"] = Aged("RecordingRetention: audio after 30 days"),
         ["RecordingChunks"] = Aged("RecordingRetention: audio after 30 days"),
         ["LabNotebooks"] = Owner(), ["LabNotebookOverlays"] = Owner(), ["LabPlanRevisions"] = Owner(), ["LabDerivedItems"] = Owner(),

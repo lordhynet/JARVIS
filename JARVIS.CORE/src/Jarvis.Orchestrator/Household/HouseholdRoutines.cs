@@ -24,7 +24,7 @@ public static class HouseholdRoutines
     }
 
     // Plain text on one line: no control characters and no line or paragraph separators.
-    private static string Text(string? value, int limit, string what)
+    internal static string Text(string? value, int limit, string what)
     {
         var text = value?.Trim() ?? "";
         Guard.Require(text.Length >= 1 && text.Length <= limit, 400, $"{what} is 1 to {limit} characters.");
