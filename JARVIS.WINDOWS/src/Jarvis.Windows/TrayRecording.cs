@@ -43,6 +43,7 @@ internal sealed partial class TrayCompanion
         status.Text = recorder?.IsRecording == true ? "JARVIS is recording" : "Recording upload"; detail.Text = text;
         tray.Text = recorder?.IsRecording == true ? "JARVIS is recording" : "JARVIS — recording upload";
         tray.Icon = recorder?.IsRecording == true ? SystemIcons.Error : SystemIcons.Information;
+        Render();
     }
     private void ShowRecordingBanner()
     {

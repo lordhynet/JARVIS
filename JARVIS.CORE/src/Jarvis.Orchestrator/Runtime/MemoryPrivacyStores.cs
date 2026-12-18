@@ -322,8 +322,12 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
             runtime.ReplacePrivacyData(state); runtime.TombstoneGeneratedQuestions(retiredGenerated, request.AsOf); sessions.ReplacePrivacyData(kept); workflows.ReplacePrivacyData(runs, events);
             boundary.Recordings = recordingState;
             var prunedGrants = deviceGrants.PruneCore(request.AsOf);
-            foreach (var key in boundary.WorkShifts.Where(p => Jarvis.Orchestrator.Shifts.WorkShifts.Expired(p.Value, request.AsOf)).Select(p => p.Key).ToArray())
-                boundary.WorkShifts.Remove(key);   // ADR 0091 §1: 14 days after the shift ends
+            // ADR 0091 §1: 14 days after the shift ends. A shift an edit moved earlier is only hidden until its request can't be accepted (E406-1).
+            foreach (var (key, shift) in boundary.WorkShifts.ToArray())
+            {
+                var stays = Jarvis.Orchestrator.Shifts.WorkShifts.Pruned(shift, request.AsOf - Jarvis.Orchestrator.Shifts.WorkShifts.Kept);
+                if (stays is null) boundary.WorkShifts.Remove(key); else boundary.WorkShifts[key] = stays;
+            }
             var prunedCommands = PrunableCommands(policy, request.AsOf).ToArray();
             var prunedReceipts = 0;
             foreach (var id in prunedCommands)

@@ -65,14 +65,27 @@ public static class WorkShifts
         {
             LocalStart = input.LocalStart, Minutes = input.Minutes, Place = input.Place, TimeZone = input.TimeZone, Source = input.Source,
             StartsAt = input.StartsAt, EndsAt = input.EndsAt, UpdatedAt = at, Revision = current.Revision + 1,
+            // Review E406-1: an edit never shortens how long the request that created the shift stays used.
+            LatestEndsAt = RequestEnds(current) > input.EndsAt ? RequestEnds(current) : null,
         };
+    }
+
+    /// <summary>The latest end this shift has had. Its creating request could be accepted until 14 days after it.</summary>
+    public static DateTimeOffset RequestEnds(WorkShift shift) => shift.LatestEndsAt is { } latest && latest > shift.EndsAt ? latest : shift.EndsAt;
+
+    /// <summary>
+    /// The row once shifts that ended by <paramref name="endedBy"/> are due to go: null when it goes. A shift an edit moved earlier is
+    /// only hidden until its request can no longer be accepted: deleted, without its place.
+    /// </summary>
+    public static WorkShift? Pruned(WorkShift shift, DateTimeOffset endedBy)
+    {
+        if (RequestEnds(shift) <= endedBy) return null;
+        if (shift.EndsAt > endedBy || shift.DeletedAt is not null) return shift;
+        return Deleted(shift, endedBy >= DateTimeOffset.MaxValue - Kept ? DateTimeOffset.MaxValue : endedBy + Kept);
     }
 
     /// <summary>What is kept after deletion until the row goes: the ids and times, not the place.</summary>
     public static WorkShift Deleted(WorkShift current, DateTimeOffset at) => current with { Place = "", UpdatedAt = at, Revision = current.Revision + 1, DeletedAt = at };
-
-    /// <summary>A row is removed, deleted or not, once the shift ended 14 days ago or more.</summary>
-    public static bool Expired(WorkShift shift, DateTimeOffset at) => shift.EndsAt <= at - Kept;
 
     public static bool Overlap(WorkShift a, WorkShift b) => a.StartsAt < b.EndsAt && b.StartsAt < a.EndsAt;
 

@@ -261,7 +261,7 @@ public sealed class HouseholdRoutineService(ICoreTransaction transaction, TimePr
         VoiceRoutineList Page(int count) => new(today.Skip(start).Take(count)
             .Select(r => new VoiceRoutineSummary(r.Id, r.Title, r.Time.ToString("HH:mm", CultureInfo.InvariantCulture), r.TickedToday.Count, r.Steps.Count)).ToArray(),
             today.Length, today.Length - start - count, start + count < today.Length ? today[start + count - 1].Id : null);
-        return Largest(today.Length - start, Page, fits);
+        return VoicePages.Largest(today.Length - start, Page, fits);
     }
 
     private static VoiceRoutineSteps VoiceSteps(HouseholdRoutineView[] allowed, Guid id, int from, Func<object, bool> fits)
@@ -272,15 +272,7 @@ public sealed class HouseholdRoutineService(ICoreTransaction transaction, TimePr
         VoiceRoutineSteps Page(int count) => new(routine.Id, routine.Title, Enumerable.Range(from, count)
             .Select(n => new VoiceRoutineStep(n, routine.Steps[n - 1], routine.TickedToday.Contains(n))).ToArray(),
             routine.Steps.Count, from + count <= routine.Steps.Count ? from + count : null);
-        return Largest(routine.Steps.Count - from + 1, Page, fits);
-    }
-
-    // The most whole entries that fit. One always does, within the length limits, so every page moves on.
-    private static T Largest<T>(int available, Func<int, T> page, Func<object, bool> fits) where T : class
-    {
-        if (available == 0) return page(0);
-        var count = 1; while (count < available && fits(page(count + 1))) count++;
-        return page(count);
+        return VoicePages.Largest(routine.Steps.Count - from + 1, Page, fits);
     }
 
     private Task<HouseholdRoutineView> ChangeAsync(Guid id, int expectedRevision, Func<HouseholdRoutine, DateTimeOffset, HouseholdRoutine> change, CancellationToken ct) =>
