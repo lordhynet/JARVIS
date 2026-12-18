@@ -137,6 +137,13 @@ public interface ICoreTransactionWrites
     // ADR 0091 slice 2: the owner's training preferences, one record per owner. The service checks the revision.
     Task<StoredWorkoutPreferences?> ReadWorkoutPreferencesAsync(string ownerScope) => throw new DomainException(503, "Training preference storage is unavailable in this transaction.");
     Task SaveWorkoutPreferencesAsync(StoredWorkoutPreferences preferences) => throw new DomainException(503, "Training preference storage is unavailable in this transaction.");
+    // ADR 0091 §3: what the owner said about training. A save checks WorkoutLog.RequireSavable; a prune removes every row, removed or not,
+    // dated on or before the cutoff, and returns how many went.
+    Task<WorkoutEntry?> ReadWorkoutEntryAsync(string ownerScope, Guid id) => throw new DomainException(503, "Training log storage is unavailable in this transaction.");
+    Task<WorkoutEntry?> ReadWorkoutEntryByRequestAsync(string ownerScope, Guid requestId) => throw new DomainException(503, "Training log storage is unavailable in this transaction.");
+    Task<IReadOnlyList<WorkoutEntry>> ListWorkoutEntriesAsync(string ownerScope) => throw new DomainException(503, "Training log storage is unavailable in this transaction.");
+    Task SaveWorkoutEntryAsync(WorkoutEntry entry) => throw new DomainException(503, "Training log storage is unavailable in this transaction.");
+    Task<int> PruneWorkoutEntriesAsync(string ownerScope, DateOnly datedBy) => throw new DomainException(503, "Training log storage is unavailable in this transaction.");
     // ADR 0053 §3: diagnostic receipts, one per owner and request; adding prunes the oldest beyond LabDiagnosticLimits.Kept.
     Task<LabDiagnosticRecord?> ReadLabDiagnosticAsync(string ownerScope, Guid requestId) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task AddLabDiagnosticAsync(LabDiagnosticRecord diagnostic) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
@@ -367,6 +374,7 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
         private readonly Dictionary<(string Owner, Guid Id), Recipe> stagedRecipes = [];
         private readonly Dictionary<(string Owner, Guid Id), WorkShift?> stagedShifts = [];   // null: pruned
         private readonly Dictionary<string, StoredWorkoutPreferences> stagedWorkoutPreferences = [];
+        private readonly Dictionary<(string Owner, Guid Id), WorkoutEntry?> stagedWorkoutEntries = [];   // null: pruned
         private IEnumerable<LabOverlayRecord> Overlays() =>
             boundary.LabNotebookOverlays.Where(p => !stagedOverlays.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedOverlays.Values.OfType<LabOverlayRecord>());
         public Task<LabAskRequestRecord?> ReadLabAskRequestAsync(string ownerScope, Guid requestId) =>
@@ -526,6 +534,24 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
         {
             stagedWorkoutPreferences[preferences.OwnerScope] = preferences;
             return Task.CompletedTask;
+        }
+        private WorkoutEntry[] EntriesOf(string ownerScope) =>
+            boundary.WorkoutEntries.Where(p => !stagedWorkoutEntries.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedWorkoutEntries.Values.OfType<WorkoutEntry>()).Where(x => x.OwnerScope == ownerScope).ToArray();
+        public Task<WorkoutEntry?> ReadWorkoutEntryAsync(string ownerScope, Guid id) => Task.FromResult(EntriesOf(ownerScope).SingleOrDefault(x => x.Id == id));
+        public Task<WorkoutEntry?> ReadWorkoutEntryByRequestAsync(string ownerScope, Guid requestId) => Task.FromResult(EntriesOf(ownerScope).SingleOrDefault(x => x.RequestId == requestId));
+        public Task<IReadOnlyList<WorkoutEntry>> ListWorkoutEntriesAsync(string ownerScope) =>
+            Task.FromResult<IReadOnlyList<WorkoutEntry>>(EntriesOf(ownerScope).Where(x => x.DeletedAt is null).OrderBy(x => x.Date).ThenBy(x => x.Id).ToArray());
+        public Task SaveWorkoutEntryAsync(WorkoutEntry entry)
+        {
+            Jarvis.Orchestrator.Shifts.WorkoutLog.RequireSavable(entry, EntriesOf(entry.OwnerScope));
+            stagedWorkoutEntries[(entry.OwnerScope, entry.Id)] = entry;
+            return Task.CompletedTask;
+        }
+        public Task<int> PruneWorkoutEntriesAsync(string ownerScope, DateOnly datedBy)
+        {
+            var gone = EntriesOf(ownerScope).Where(x => x.Date <= datedBy).ToArray();
+            foreach (var entry in gone) stagedWorkoutEntries[(entry.OwnerScope, entry.Id)] = null;
+            return Task.FromResult(gone.Length);
         }
         private IEnumerable<LabDiagnosticRecord> Diagnostics(string ownerScope) =>
             boundary.LabDiagnostics.Where(p => !stagedDiagnostics.ContainsKey(p.Key)).Select(p => p.Value)
@@ -728,6 +754,7 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             foreach (var (key, r) in stagedRecipes) boundary.Recipes[key] = r;
             foreach (var (key, shift) in stagedShifts) { if (shift is null) boundary.WorkShifts.Remove(key); else boundary.WorkShifts[key] = shift; }
             foreach (var (key, preferences) in stagedWorkoutPreferences) boundary.WorkoutPreferences[key] = preferences;
+            foreach (var (key, entry) in stagedWorkoutEntries) { if (entry is null) boundary.WorkoutEntries.Remove(key); else boundary.WorkoutEntries[key] = entry; }
             foreach (var (owner, pin) in stagedPins) { if (pin is null) boundary.LabSourcePins.Remove(owner); else boundary.LabSourcePins[owner] = pin; }
             boundary.ForgeProtectedRecords.AddRange(stagedProtected);
             // Remove every encrypted revision and its retry material, including newly staged values.

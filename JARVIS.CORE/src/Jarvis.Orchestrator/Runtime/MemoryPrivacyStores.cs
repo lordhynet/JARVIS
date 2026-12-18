@@ -41,6 +41,7 @@ public sealed class MemoryPrivacyBoundary
     internal Dictionary<(string Owner, Guid Id), Recipe> Recipes { get; } = [];
     internal Dictionary<(string Owner, Guid Id), WorkShift> WorkShifts { get; } = [];
     internal Dictionary<string, StoredWorkoutPreferences> WorkoutPreferences { get; } = [];
+    internal Dictionary<(string Owner, Guid Id), WorkoutEntry> WorkoutEntries { get; } = [];
     internal Dictionary<string, LabSourcePinRecord> LabSourcePins { get; } = [];
     internal List<Jarvis.Orchestrator.Forge.ForgeProtectedRecord> ForgeProtectedRecords { get; } = [];
     public Jarvis.Orchestrator.Travel.TravelState Travel { get; internal set; } = new();
@@ -195,6 +196,8 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
                 WorkShifts = boundary.WorkShifts.Values.All(x => x.DeletedAt is not null) ? null
                     : boundary.WorkShifts.Values.Where(x => x.DeletedAt is null).OrderBy(x => x.StartsAt).ThenBy(x => x.Id).ToArray(),
                 WorkoutPreferences = boundary.WorkoutPreferences.Count == 0 ? null : boundary.WorkoutPreferences.Values.OrderBy(x => x.OwnerScope, StringComparer.Ordinal).ToArray(),
+                WorkoutEntries = boundary.WorkoutEntries.Values.All(x => x.DeletedAt is not null) ? null
+                    : boundary.WorkoutEntries.Values.Where(x => x.DeletedAt is null).OrderBy(x => x.Date).ThenBy(x => x.Id).ToArray(),
                 ForgeProtectedRecords = protectedExport,
                 ExportSensitivity = protectedExport is null ? null : ForgeProtectedRevisionExport.Sensitivity,
                 ExportStorageAdvice = protectedExport is null ? null : ForgeProtectedRevisionExport.StorageAdvice });
@@ -274,6 +277,7 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
             boundary.Recipes.Clear();           // ADR 0089: recipes are owner data
             boundary.WorkShifts.Clear();        // ADR 0091: shifts are owner data
             boundary.WorkoutPreferences.Clear(); // ADR 0091: so are training preferences
+            boundary.WorkoutEntries.Clear();     // and what the owner said about training
             boundary.LabSourcePins.Clear();   // ADR 0046: erasure removes the PIN; phone approvals stay off until it is set again
             pinChallenges?.ClearAll();        // and any challenge, with its issue history, held in memory
             boundary.ForgeProtectedRecords.Clear();
@@ -327,6 +331,8 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
             var prunedGrants = deviceGrants.PruneCore(request.AsOf);
             foreach (var key in boundary.WorkShifts.Where(p => Jarvis.Orchestrator.Shifts.WorkShifts.Expired(p.Value, request.AsOf)).Select(p => p.Key).ToArray())
                 boundary.WorkShifts.Remove(key);   // ADR 0091 §1: 14 days after the shift ends
+            foreach (var key in boundary.WorkoutEntries.Where(p => p.Value.Date <= Jarvis.Orchestrator.Shifts.WorkoutLog.Cutoff(request.AsOf)).Select(p => p.Key).ToArray())
+                boundary.WorkoutEntries.Remove(key);   // ADR 0091 §3: 14 days after the entry's date
             var prunedCommands = PrunableCommands(policy, request.AsOf).ToArray();
             var prunedReceipts = 0;
             foreach (var id in prunedCommands)

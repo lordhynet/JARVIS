@@ -71,3 +71,24 @@ public sealed record StoredWorkoutPreferences(string OwnerScope, WorkoutPreferen
 public sealed record WorkoutPreferencesView(WorkoutPreferences Preferences, int Revision, DateTimeOffset? UpdatedAt);
 
 public sealed record SaveWorkoutPreferencesRequest(int ExpectedRevision, WorkoutPreferences Preferences);
+
+/// <summary>
+/// ADR 0091 §3: what the owner said about training. <c>Kind</c> is "done" or "skipped" (a session, with its activity and local start) or
+/// "tired" (a whole day, which drops that day's hard sessions). Entries are owner facts the planner reads; the row goes 14 days after its
+/// date. After the owner removes one, only the ids and date stay until then, so a late repeat of the request can't bring it back.
+/// </summary>
+public sealed record WorkoutEntry(string OwnerScope, Guid Id, Guid RequestId, string Kind, DateOnly Date, string Activity,
+    DateTimeOffset? StartsAt, int Minutes, string Intensity, DateTimeOffset CreatedAt,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? DeletedAt = null);
+
+public static class WorkoutEntryLimits
+{
+    public const int Entries = 200, KeptDays = 14;
+    public static readonly IReadOnlyList<string> Kinds = ["done", "skipped", "tired"];
+}
+
+/// <summary>
+/// "I'm going to the gym now", "I skipped tennis", "I'm tired today". A session names its activity (or "calisthenics") and its local start
+/// (now when omitted); a tired day names its date (today when omitted). Idempotent by request id.
+/// </summary>
+public sealed record RecordWorkoutRequest(Guid RequestId, string Kind, string? Activity = null, DateTime? LocalStart = null, DateOnly? Date = null);

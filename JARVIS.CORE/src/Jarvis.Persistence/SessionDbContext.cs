@@ -32,6 +32,7 @@ public sealed class SessionDbContext(DbContextOptions<SessionDbContext> options)
     public DbSet<RecipeRow> Recipes => Set<RecipeRow>();
     public DbSet<WorkShiftRow> WorkShifts => Set<WorkShiftRow>();
     public DbSet<WorkoutPreferenceRow> WorkoutPreferences => Set<WorkoutPreferenceRow>();
+    public DbSet<WorkoutEntryRow> WorkoutEntries => Set<WorkoutEntryRow>();
     public DbSet<ForgeProtectedRow> ForgeCheckIns => Set<ForgeProtectedRow>(nameof(ForgeCheckIns));
     public DbSet<ForgeProtectedRow> ForgeCapacity => Set<ForgeProtectedRow>(nameof(ForgeCapacity));
     // ADR 0073: the D1 synthetic marker. Same envelope shape, its own table, no programme foreign key, never exported.
@@ -88,6 +89,7 @@ public sealed class SessionDbContext(DbContextOptions<SessionDbContext> options)
         RecipeRow.Configure(model);
         WorkShiftRow.Configure(model);
         WorkoutPreferenceRow.Configure(model);
+        WorkoutEntryRow.Configure(model);
         LabDerivationRequestRow.Configure(model);
         LabValidationRecordRow.Configure(model);
         LabDerivedItemRow.Configure(model);

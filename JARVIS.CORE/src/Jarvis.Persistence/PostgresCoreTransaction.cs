@@ -528,6 +528,32 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
             var row = await db.WorkoutPreferences.FindAsync([preferences.OwnerScope], ct);
             if (row is null) { row = new WorkoutPreferenceRow(); row.Apply(preferences); db.WorkoutPreferences.Add(row); } else row.Apply(preferences);
         }
+        // ADR 0091 §3: training entries as this transaction sees them. Every live entry is loaded with the asked-for rows; there are at most 200.
+        private async Task<IReadOnlyList<WorkoutEntryRow>> EntriesAsync(string ownerScope, Guid? id = null, Guid? requestId = null, bool live = false)
+        {
+            await db.WorkoutEntries.Where(x => x.OwnerScope == ownerScope && ((live && x.DeletedAt == null) || x.Id == id || x.RequestId == requestId)).LoadAsync(ct);
+            return db.WorkoutEntries.Local.Where(x => x.OwnerScope == ownerScope && db.Entry(x).State != EntityState.Deleted &&
+                ((live && x.DeletedAt is null) || x.Id == id || x.RequestId == requestId)).ToArray();
+        }
+        public async Task<WorkoutEntry?> ReadWorkoutEntryAsync(string ownerScope, Guid id) => (await EntriesAsync(ownerScope, id: id)).SingleOrDefault()?.Contract();
+        public async Task<WorkoutEntry?> ReadWorkoutEntryByRequestAsync(string ownerScope, Guid requestId) =>
+            (await EntriesAsync(ownerScope, requestId: requestId)).SingleOrDefault()?.Contract();
+        public async Task<IReadOnlyList<WorkoutEntry>> ListWorkoutEntriesAsync(string ownerScope) =>
+            (await EntriesAsync(ownerScope, live: true)).Select(x => x.Contract()).OrderBy(x => x.Date).ThenBy(x => x.Id).ToArray();
+        public async Task SaveWorkoutEntryAsync(WorkoutEntry entry)
+        {
+            var rows = await EntriesAsync(entry.OwnerScope, entry.Id, entry.RequestId, live: true);
+            Jarvis.Orchestrator.Shifts.WorkoutLog.RequireSavable(entry, rows.Select(x => x.Contract()).ToArray());
+            var row = rows.SingleOrDefault(x => x.Id == entry.Id);
+            if (row is null) { row = new WorkoutEntryRow(); row.Apply(entry); db.WorkoutEntries.Add(row); } else row.Apply(entry);
+        }
+        public async Task<int> PruneWorkoutEntriesAsync(string ownerScope, DateOnly datedBy)
+        {
+            await db.WorkoutEntries.Where(x => x.OwnerScope == ownerScope && x.Date <= datedBy).LoadAsync(ct);
+            var gone = db.WorkoutEntries.Local.Where(x => x.OwnerScope == ownerScope && x.Date <= datedBy && db.Entry(x).State != EntityState.Deleted).ToArray();
+            db.WorkoutEntries.RemoveRange(gone);
+            return gone.Length;
+        }
         // Diagnostic receipts as this transaction sees them (committed rows merged with staged ones through the change tracker), so
         // reads, the duplicate check and pruning agree with the memory store inside one transaction. At most the 500 kept are loaded.
         private async Task<IReadOnlyList<LabDiagnosticRow>> OwnerDiagnosticsAsync(string ownerScope)
