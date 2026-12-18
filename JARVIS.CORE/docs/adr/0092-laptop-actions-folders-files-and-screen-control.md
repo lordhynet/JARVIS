@@ -1,6 +1,6 @@
 # ADR 0092: laptop actions — open folders and files, and press buttons on the screen
 
-Status: **proposed** (18 December 2026). It adds new actions on the owner's laptop, so this design needs review before any code, and
+Status: **proposed** (18 December 2026; revised the same day for review R1: confirmation and focus states, screen names kept out of receipts, file tokens bound at open time). It adds new actions on the owner's laptop, so this design needs review before any code, and
 each slice needs its own exact-source review.
 
 ## Owner request (18 December 2026)
@@ -46,6 +46,31 @@ Nothing can open a folder or a file, or press anything on the screen.
   - Programs, scripts, shortcuts and installers are refused, for example exe, msi, bat, cmd, ps1, vbs, js, lnk and url.
   - A file whose type the companion can't confirm is refused.
 
+**What a token is bound to (R1 E407-3).** This extends the existing `SafeWindowsPaths` validation; it is not a second file-access
+service.
+
+- The token is a random 128-bit value. It is never derived from the path. In the companion's memory it maps to the **verified
+  object**, not just a path:
+  - the device id and the `files.find` command id that produced it;
+  - the allow-list root id and the allow-list generation (a hash of the folder entries in `actions.json` when the search ran);
+  - the file's identity from the handle the search held: volume serial and file id (`GetFileInformationByHandleEx` with
+    `FileIdInfo`), plus size, last-write time and extension.
+- A token is used once. It expires 2 minutes after the search, and the map is lost if the companion restarts.
+- **At open time**, nothing from the search is trusted. The companion runs the checks below in order and refuses at the first
+  that fails, launching nothing:
+  1. The token exists, is unused, is unexpired, and belongs to this device.
+  2. The command passed the existing grant, lock, dispatch-fence and cancellation checks, run again at this moment.
+  3. The root id is still in the **current** allow-list, and the generation still matches. A removed or changed root fails.
+  4. The file is reopened through the extended `SafeWindowsPaths`. This uses the same root, parent and final-handle validation as
+     the search: no reparse point or redirected parent is followed, and the final path from the handle
+     (`GetFinalPathNameByHandle`) must still be inside the current root.
+  5. The reopened handle's volume serial, file id, size, last-write time and extension equal the bound ones. A replaced, renamed,
+     moved or rewritten target fails.
+  6. The type is in the allowed list.
+- The handle stays open, without delete or write sharing, while the shell launches the validated final path. The file can't be
+  swapped between the check and the launch.
+- The design doesn't claim to control what a document's own handler does after it opens a permitted file type.
+
 ### 3. See what can be pressed on the screen
 
 - New capability `windows.screen.controls`. The companion reads the **foreground window** through Windows UI Automation. It never takes a screenshot.
@@ -55,8 +80,20 @@ Nothing can open a folder or a file, or press anything on the screen.
   - the visible name, cut to 80 characters;
   - whether it is enabled.
 - Document text, field contents and password fields are never read.
-- The ids belong to that one snapshot. They expire after 60 seconds, or as soon as the foreground window changes.
-- Only apps on the owner's control list can be read, by process name, for example `chrome.exe`, `msedge.exe`, `explorer.exe` and `winword.exe`. Anything else answers "that app isn't on your list".
+- The ids belong to that one snapshot. A snapshot is pinned to the **target window incarnation**, not to "whatever is in front":
+  - the window handle;
+  - the process id and process start time;
+  - the verified executable;
+  - for each control, its UI Automation runtime id.
+
+  The ids expire after 60 seconds, when that window closes or navigates (its incarnation or the control's runtime id changes), or
+  when a newer snapshot is taken.
+- Only apps on the owner's control list can be read. A list entry is a **verified executable identity**, not a process-name string:
+  - its full image path, checked with the existing executable allow-list facilities;
+  - its signer where the file is signed;
+  - for example Chrome, Edge, File Explorer and Word.
+
+  A process that only has a matching name doesn't qualify. Anything else answers "that app isn't on your list".
 
 ### 4. Press a control, after confirming on the laptop
 
@@ -66,17 +103,52 @@ Nothing can open a folder or a file, or press anything on the screen.
   - Anything else, or 20 seconds of silence, cancels.
 - The confirmation is local, so a command that arrives from anywhere else, or a page that tries to steer the model, still can't press anything without the owner at the laptop.
 - The press uses UI Automation's invoke, toggle or select pattern on that one element. It never sends a mouse click at a position.
-- Refused when:
-  - the window or element changed since the snapshot;
-  - the element is disabled or off screen;
-  - the app is not on the control list;
-  - the laptop is locked.
-- The receipt says only which role and name was pressed, or why not, and lands in device receipts.
+  These patterns don't need the target window to be in front, so the companion never moves focus back to the target to press.
+
+#### 4a. Confirmation and focus (R1 E407-1)
+
+- **What a pending press is pinned to:**
+  - the command id, device id and dispatch fence;
+  - the snapshot id;
+  - the target window incarnation (handle, process id and start time, verified executable);
+  - the element's runtime id, role and name as shown.
+
+  A confirmation nonce is drawn when the prompt is shown and bound to all of these.
+- **One pending press at a time.** A newer press command cancels the older one before its prompt appears. A yes answers only the
+  nonce on screen when the input happened, so an old yes can never approve a newer command.
+- **What counts as a yes.** It must be local input given while the prompt is shown:
+  - **Voice:** the companion's own on-device recognizer, the one that already hears "Hi JARVIS", with a fixed yes/no grammar. It
+    listens only after the spoken prompt has finished playing, so the prompt's own audio can't answer it. It listens only while
+    this companion holds the single voice ownership. A transcript or tool result from the provider or model is **never** a yes.
+    This is not a claim of speaker identification.
+  - **Enter or a click:** in the companion's confirmation window only, on its Yes button.
+- **The one allowed focus change.** The confirmation window is shown without taking focus (`WS_EX_NOACTIVATE`, topmost), so a voice
+  yes leaves the target in front. If the owner clicks it or presses Enter, the foreground moves from the target to **that exact
+  confirmation window**, which belongs to the companion's own process and carries the same nonce. That is the only foreground
+  change allowed while asking. Any other foreground change cancels.
+
+| State | Event | Next |
+|---|---|---|
+| Idle | Press command passes grant, lock and fence checks; snapshot current; target incarnation and element present | Asking |
+| Idle | Anything stale or missing | Refused (reason) |
+| Asking | Local voice yes after the prompt finished, or Enter or click on the confirmation window's Yes | Checking |
+| Asking | "No", Escape, the window closed, or 20 seconds | Cancelled |
+| Asking | Foreground moves to anything other than the target or this confirmation window | Cancelled |
+| Asking | Target window closes, navigates or is replaced (incarnation or runtime id changes) | Cancelled |
+| Asking | Laptop locks, or the companion's laptop-actions switch is turned off | Cancelled |
+| Asking | Core revokes the grant, the dispatch fence moves, or a newer command arrives | Cancelled |
+| Checking | Recheck at this moment: grant, lock, fence and cancellation (the same checks as at dispatch); target incarnation; element runtime id, role, name, enabled and on screen | Pressing, or Refused (reason) |
+| Pressing | Pattern call returns | Done, or Failed (reason) |
+
+- Every end state writes one receipt (see 7). Cancelled and refused presses change nothing on the screen.
 
 ### 5. Type into a field (later slice)
 
 - `windows.screen.type`: text of at most 500 characters into one editable field from the snapshot, with the same local confirmation, which shows the text.
 - Password fields, as reported by UI Automation's IsPassword, are always refused.
+- The snapshot in 3 lists pressable controls only. Typing needs its own reviewed design, which must define:
+  - how editable fields are found and classified, without silently widening the snapshot;
+  - a sensitive-field policy that goes beyond password fields.
 
 ### 6. Voice
 
@@ -86,9 +158,22 @@ Nothing can open a folder or a file, or press anything on the screen.
 
 ### 7. Cost and privacy
 
-- No new AI call: control names go to the voice session that is already running.
-- Screen reads happen only when the owner asks. Nothing is kept: no screen history, and receipts hold the role and name only.
-- The control list and the laptop-actions checkbox are off by default.
+- No new kind of AI call: control names go to the voice session that is already running. That session still counts against the
+  global AI budget, still refuses when offline, and still follows the provider consent that applies to it.
+- Screen reads happen only when the owner asks. The control list and the laptop-actions checkbox are off by default.
+- **Screen names are content (R1 E407-2).** A tab or list item can carry a document title, a file name or a subject. There are
+  three outputs, with different rules:
+
+| Output | May hold screen names? | Kept? |
+|---|---|---|
+| The local confirmation prompt (window and spoken) | Yes: the one element's role and name | No: shown only while asking |
+| The tool answer to the owner's running voice session ("what's on screen") | Yes, at most 60 names of 80 characters, marked as untrusted data | Not by Core. The provider conversation is governed by that session's existing consent and budget. Refused while locked |
+| Durable device receipts, the command journal, diagnostic logs and memory | **No.** Only the command id, capability, status, fixed reason code, role, and the allow-list app id (never a window title) | Under the existing receipt retention, privacy export and erase |
+
+- Typed text (the later typing slice) never goes into receipts or logs either.
+- Nothing else about the screen is stored: no screenshots and no screen history.
+- If the owner later wants names kept, that needs its own decision under the existing privacy protection, export, erase and
+  retention rules, stated as such. It must not be described as "no history".
 
 ## Slices
 
@@ -105,6 +190,25 @@ Nothing can open a folder or a file, or press anything on the screen.
 - Password fields and apps outside the list are never read or touched.
 - Locked laptop: every new capability is refused.
 - Programs and scripts are never opened.
+- **Confirmation (E407-1)**, with a controlled UI fixture window and no real owner desktop:
+  - each of the three inputs (voice yes, Enter, click) presses exactly once;
+  - the confirmation window is the only allowed focus change, and any other focus change cancels;
+  - timeout, "no", the target closing or navigating, lock, switch-off, revoked grant or moved fence while asking each cancel
+    with no press;
+  - an old yes can't approve a newer command;
+  - the prompt's own audio doesn't answer it.
+
+  Real UI Automation, focus and accessibility behaviour on the owner's laptop is a separate hardware acceptance, not shown by CI.
+- **Receipts (E407-2):** a synthetic sensitive label appears in the local prompt but in no durable receipt, journal, diagnostic
+  log or memory.
+- **File tokens (E407-3)**, with temporary-file fixtures, each refused without launching anything:
+  - an expired token, a token from another device, or a used token;
+  - a changed or replaced target;
+  - a redirected parent or root;
+  - a root removed from the allow-list;
+  - lock or revocation during the wait.
+
+  A normal open still works.
 
 ## Owner questions
 
