@@ -56,7 +56,8 @@ public sealed class VoiceUnansweredSettlementTests
                 WebSocketMessageType.Text, true, timeout.Token);
         if (sendAudio) await provider.Appended.Reader.ReadAsync(timeout.Token); else await Task.Delay(200, timeout.Token);
         if (abort) socket.Abort();
-        else await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", timeout.Token);
+        // A clean close from the device: Core may already be closing its side, so the reply is not waited for.
+        else try { await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "done", timeout.Token); } catch (Exception error) when (error is IOException or ObjectDisposedException or WebSocketException) { }
         var store = host.Services.GetRequiredService<IRuntimeStore>();
         while (true)
         {
