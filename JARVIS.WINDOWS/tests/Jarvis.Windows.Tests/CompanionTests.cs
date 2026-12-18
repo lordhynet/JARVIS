@@ -256,7 +256,18 @@ public sealed class CompanionTests
     {
         await using var fixture = new Fixture(); await fixture.StartSocketAsync();
         fixture.Socket.Incoming(new { type = "error", code = "provider_unavailable" }); await fixture.StateAsync(CompanionState.Unavailable);
-        Assert.Contains("Sorry, I can't reach Core right now.", fixture.Audio.SpokenTexts); Assert.False(fixture.Audio.Active);
+        // Core answered and ended the call, so the companion must not claim Core is unreachable.
+        Assert.Contains("Sorry, Core stopped the voice call.", fixture.Audio.SpokenTexts); Assert.DoesNotContain("Sorry, I can't reach Core right now.", fixture.Audio.SpokenTexts);
+        Assert.False(fixture.Audio.Active);
+    }
+
+    [Fact]
+    public async Task Cores_reason_for_ending_a_call_reaches_the_owner()
+    {
+        await using var fixture = new Fixture(); await fixture.StartSocketAsync();
+        var shown = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously); fixture.Controller.Changed += (state, text) => { if (state == CompanionState.Unavailable) shown.TrySetResult(text); };
+        fixture.Socket.Incoming(new { type = "error", detail = "GBP AI budget exhausted.", code = "gbp_budget_ceiling" }); await fixture.StateAsync(CompanionState.Unavailable);
+        Assert.Equal("Core stopped the voice call: GBP AI budget exhausted. (gbp_budget_ceiling)", await shown.Task.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     [Fact]

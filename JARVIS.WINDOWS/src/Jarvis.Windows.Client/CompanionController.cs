@@ -128,7 +128,7 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
     {
         WakeCandidateResponse? claimed = null;
         Task? greeting = null;
-        var failed = false;
+        var failed = false; string? stopped = null;
         try {
             await localLifecycle.WaitAsync(lifetime.Token);
             try { await wake.StopAsync(); } finally { localLifecycle.Release(); }
@@ -146,10 +146,12 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
         catch (CoreRejectedException error) when (error.Status == HttpStatusCode.Conflict) {
             Changed?.Invoke(CompanionState.Connecting, "Another device owns audio. This companion stays silent.");
         }
-        catch {
+        catch (Exception error) {
             failed = true;
+            // Core answered and then ended the call. That is not a connection fault, so say so and keep Core's own reason for the window.
+            var refused = error as CoreStoppedVoiceException; stopped = refused?.Shown;
             if (greeting is not null && !lifetime.IsCancellationRequested) {
-                try { await greeting; await audio.SpeakAsync("Sorry, I can't reach Core right now.", lifetime.Token); } catch { }
+                try { await greeting; await audio.SpeakAsync(refused is null ? "Sorry, I can't reach Core right now." : "Sorry, Core stopped the voice call.", lifetime.Token); } catch { }
             }
         }
         finally {
@@ -163,10 +165,10 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
             bool resume;
             lock (gate) { active = null; lifetime.Dispose(); resume = wanted; }
             if (resume) {
-                if (failed) Changed?.Invoke(CompanionState.Unavailable, "Voice start failed. Check Core connectivity, device confirmation and budgets.");
+                if (failed) Changed?.Invoke(CompanionState.Unavailable, stopped ?? "Voice start failed. Check Core connectivity, device confirmation and budgets.");
                 await StartLocalAsync();
             }
-            else if (failed || Volatile.Read(ref audioFailed) != 0) Changed?.Invoke(CompanionState.Unavailable, "Voice stopped. Check Core connectivity, device confirmation, microphone and budgets.");
+            else if (failed || Volatile.Read(ref audioFailed) != 0) Changed?.Invoke(CompanionState.Unavailable, stopped ?? "Voice stopped. Check Core connectivity, device confirmation, microphone and budgets.");
             else Changed?.Invoke(CompanionState.Off, "Off");
         }
     }
@@ -185,6 +187,9 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
         await StopAsync(); wake.Detected -= Detected; wake.Unavailable -= WakeUnavailable; audio.Captured -= Captured; audio.Failed -= AudioFailed;
         await wake.DisposeAsync(); await audio.DisposeAsync(); core.Dispose(); localLifecycle.Dispose();
     }
+
+    private static string? Text(JsonElement message, string name) =>
+        message.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     private sealed class Session(Connection connection, WakeCandidateResponse claim, CoreClient core, ICompanionAudio audio,
         ILockState locks, IVoiceSocket socket, Task greeting, CancellationToken cancelled)
@@ -363,7 +368,7 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
                     Volatile.Write(ref ready, 0); audio.Stop(); fallbackCapture = offeredFallback = null; break;
                 case "window_limit":
                     Volatile.Write(ref ready, 0); await socket.SendAsync(new { type = "stop" }, lifetime.Token); break;
-                case "error": throw new IOException("Core stopped voice. Check the device, privacy and budget status.");
+                case "error": throw new CoreStoppedVoiceException(Text(message, "detail"), Text(message, "code"));
                 case "ended": Cancel(); break;
                 case "transcript": break; // Audio-only companion; Core owns the transcript.
                 default: throw new IOException("Unsupported voice event.");

@@ -4,6 +4,26 @@ namespace Jarvis.Windows.Tests;
 
 public sealed class VoiceFaceTests
 {
+    [Fact]
+    public void The_reason_the_last_call_failed_stays_on_screen_while_listening_resumes()
+    {
+        var face = VoiceFace.For(CompanionState.ListeningLocally, false, "Listening locally for Hey JARVIS", "Core stopped the voice call: Paid AI is globally paused.");
+        Assert.Equal(VoiceTone.Waiting, face.Tone); Assert.True(face.MicrophoneOn);
+        Assert.Equal("The last call did not start. Core stopped the voice call: Paid AI is globally paused. The microphone is still on.", face.Hint);
+        Assert.Equal(VoiceFace.LocalHint, VoiceFace.For(CompanionState.ListeningLocally, false, "x", " ").Hint);
+        Assert.Equal(VoiceFace.LocalHint, VoiceFace.For(CompanionState.ListeningLocally, false, "x").Hint);
+    }
+
+    [Fact]
+    public void Cores_reason_is_cleaned_and_shortened_before_it_is_shown()
+    {
+        Assert.Equal("Core stopped the voice call.", new CoreStoppedVoiceException(null, null).Shown);
+        Assert.Equal("Core stopped the voice call. (rate_limited)", new CoreStoppedVoiceException("  ", "rate_limited").Shown);
+        Assert.Equal("Core stopped the voice call: Line one line two", new CoreStoppedVoiceException("Line one\r\n\tline two", null).Shown);
+        var big = new CoreStoppedVoiceException(new string('a', 1000), new string('c', 200));
+        Assert.Equal(CoreStoppedVoiceException.MaxDetail, big.Detail!.Length); Assert.EndsWith("…", big.Detail); Assert.Equal(60, big.Code!.Length);
+    }
+
     [Theory]
     [InlineData(CompanionState.Off, VoiceTone.Idle, VoicePress.Start, false)]
     [InlineData(CompanionState.ListeningLocally, VoiceTone.Waiting, VoicePress.Stop, true)]

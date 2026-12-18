@@ -23,6 +23,8 @@ internal sealed partial class TrayCompanion : ApplicationContext
     private readonly EventWaitHandle showSignal = new(false, EventResetMode.AutoReset, Program.ShowSignalName);
     private RegisteredWaitHandle? showWait;
     private CompanionState shown = CompanionState.Off; private string shownDetail = "Off";
+    // Why the last call did not start. It stays on screen while listening resumes, until a call goes live or listening is turned off.
+    private string? trouble;
 
     public TrayCompanion()
     {
@@ -75,7 +77,7 @@ internal sealed partial class TrayCompanion : ApplicationContext
         if (recorder?.IsRecording == true) throw new InvalidOperationException("Stop interview recording before listening for JARVIS.");
         if (controller is null) await SetupAsync(); else await controller.ListenAsync();
     }
-    private void Render() => window.Render(VoiceFace.For(controller is null && connection is null ? null : shown, recorder?.IsRecording == true, shownDetail));
+    private void Render() => window.Render(VoiceFace.For(controller is null && connection is null ? null : shown, recorder?.IsRecording == true, shownDetail, trouble));
     private void Add(ContextMenuStrip menu, string text, Func<Task> action) => menu.Items.Add(text, null, (_, _) => Run(action));
     private async void Halt() { try { if (controller is not null) await controller.StopAsync(); } catch { SetState(CompanionState.Unavailable, "Voice stopped. Check the microphone before listening again."); } }
     private void Post(Action action) { if (!exiting && !dispatcher.IsDisposed) try { dispatcher.BeginInvoke(action); } catch (InvalidOperationException) { } }
@@ -161,6 +163,7 @@ internal sealed partial class TrayCompanion : ApplicationContext
     private void SetState(CompanionState state, string text)
     {
         shown = state; shownDetail = text;
+        if (state == CompanionState.Unavailable) trouble = text; else if (state is CompanionState.Live or CompanionState.Off) trouble = null;
         if (recorder?.IsRecording == true) { SetRecordingIndicator("JARVIS is recording — microphone and system playback"); return; }
         status.Text = state switch { CompanionState.ListeningLocally => "Listening locally", CompanionState.Live => "Live with Core", _ => state.ToString() };
         detail.Text = text;
