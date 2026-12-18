@@ -31,6 +31,8 @@ internal sealed class WindowsAudio : ICompanionAudio
     private long playedSamples;
     public event Action<byte[]>? Captured;
     public event Action? Failed;
+    public string? LastFailure { get; private set; }
+    private void Fault(string where, string detail) { LastFailure = where + ": " + detail; started = false; faulted = true; Failed?.Invoke(); }
 
     public async Task StartAsync(CancellationToken ct)
     {
@@ -66,11 +68,11 @@ internal sealed class WindowsAudio : ICompanionAudio
     private unsafe void CaptureQuantum(AudioGraph sender, object args)
     {
         try { CaptureFrame(); }
-        catch { started = false; faulted = true; Failed?.Invoke(); }
+        catch (Exception error) { Fault("Microphone capture", CompanionController.Describe(error)); }
     }
     private void GraphFailed(AudioGraph sender, AudioGraphUnrecoverableErrorOccurredEventArgs args)
     {
-        started = false; faulted = true; Failed?.Invoke();
+        Fault("Windows audio", "the audio graph stopped (" + args.Error + ")");
     }
     private unsafe void CaptureFrame()
     {
@@ -100,7 +102,7 @@ internal sealed class WindowsAudio : ICompanionAudio
     private unsafe void RenderQuantum(AudioFrameInputNode sender, FrameInputNodeQuantumStartedEventArgs args)
     {
         try { RenderFrame(sender, args); }
-        catch { started = false; faulted = true; Failed?.Invoke(); }
+        catch (Exception error) { Fault("Speaker playback", CompanionController.Describe(error)); }
     }
     private unsafe void RenderFrame(AudioFrameInputNode sender, FrameInputNodeQuantumStartedEventArgs args)
     {

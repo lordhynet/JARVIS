@@ -40,7 +40,7 @@ dotnet test tests/Jarvis.Windows.Tests/Jarvis.Windows.Tests.csproj -c Release
 ./scripts/package.ps1
 ```
 
-The packaging script publishes a self-contained x64 app, generates simple PNG package assets, validates the manifest through Windows SDK MakeAppx and writes `artifacts/Jarvis.Windows_0.7.0.0_x64_unsigned.msix` plus a SHA-256 hash. It never signs, installs, launches or enables startup. Tests use fake audio/speech/socket/provider boundaries and real CurrentUser DPAPI. CI uses a Windows runner and path filters for this folder, shared contracts and its workflow. Application code adds no third-party recognition or audio package; tests reuse the repository's existing xUnit/test SDK versions.
+The packaging script publishes a self-contained x64 app, generates simple PNG package assets, validates the manifest through Windows SDK MakeAppx and writes `artifacts/Jarvis.Windows_0.7.1.0_x64_unsigned.msix` plus a SHA-256 hash. It never signs, installs, launches or enables startup. Tests use fake audio/speech/socket/provider boundaries and real CurrentUser DPAPI. CI uses a Windows runner and path filters for this folder, shared contracts and its workflow. Application code adds no third-party recognition or audio package; tests reuse the repository's existing xUnit/test SDK versions.
 
 ## Owner acceptance still pending
 

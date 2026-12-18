@@ -52,6 +52,8 @@ public interface ICompanionAudio : IAsyncDisposable
 {
     event Action<byte[]>? Captured;
     event Action? Failed;
+    /// <summary>Which device failed and its error type and code, for the local log; never audio.</summary>
+    string? LastFailure => null;
     Task StartAsync(CancellationToken ct);
     void Play(string itemId, ReadOnlySpan<byte> pcm);
     PlaybackPosition? Interrupt();
