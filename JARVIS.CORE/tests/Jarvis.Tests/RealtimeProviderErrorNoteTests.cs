@@ -27,6 +27,13 @@ public sealed class RealtimeProviderErrorNoteTests
         Assert.Equal(" Provider said: param session.audio.input.turn_detection.eagerness.", Note(new { error = new { param = "session.audio.input.turn_detection.eagerness" } }));
     }
 
+    // An expired key is what a refused start looked like on 18 Dec 2026: the label must say so, or the owner sees no reason at all.
+    [Fact]
+    public void An_expired_key_is_named()
+    {
+        Assert.Equal(" Provider said: type invalid_request_error, code expired_secret_key.", Note(new { error = new { type = "invalid_request_error", code = "expired_secret_key", message = Marker } }));
+    }
+
     // Anything not on Core's lists reads "unrecognised": a marker, a credential-shaped string, words with spaces, a near miss in case or
     // spelling, a line break, an unknown field name inside a path, or a path past the bounds. Nothing of the value survives.
     [Theory]
