@@ -41,3 +41,11 @@ public sealed record MoveJobApplicationRequest(int ExpectedRevision, string Stat
 public sealed record SetInterviewDateRequest(int ExpectedRevision, DateOnly? InterviewOn);
 /// <summary>A due follow-up: the application, and how many days the follow-up date has passed (0 is today).</summary>
 public sealed record JobApplicationFollowUp(JobApplication Application, int DaysOverdue);
+
+/// <summary>ADR 0090: the nearest interview in the window. <c>DaysLeft</c> is 0 today, in the owner's time zone.</summary>
+public sealed record UpcomingInterview(Guid ApplicationId, string Company, string Role, DateOnly InterviewOn, int DaysLeft);
+/// <summary>ADR 0090: a story whose readiness checklist isn't complete, with the checklist's first follow-up question.</summary>
+public sealed record StoryToStrengthen(Guid StoryId, string Title, int Score, string Level, string? FollowUp);
+/// <summary>ADR 0090 §2: what to prepare before the nearest interview. With no interview in the window it lists no stories.</summary>
+public sealed record InterviewPreparationView(int WindowDays, UpcomingInterview? Interview, int MoreInterviews,
+    IReadOnlyList<StoryToStrengthen> Stories, int MoreStories, string Message, string ScoreMeaning);

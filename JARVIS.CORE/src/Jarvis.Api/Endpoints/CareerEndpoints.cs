@@ -25,6 +25,8 @@ public static class CareerEndpoints
             return Results.NoContent();
         });
         group.MapGet("/follow-ups", (string? timeZone, JobApplicationService service, CancellationToken ct) => service.FollowUpsAsync(timeZone ?? "Europe/London", ct));
+        // ADR 0090 §2: computed when read; no model call, notice or job.
+        group.MapGet("/interview-preparation", (JobApplicationService service, CancellationToken ct) => service.InterviewPreparationAsync(ct));
         // ADR 0077 slice 3: application material drafts (read-only; never fetches the link; nothing is submitted).
         group.MapPost("/applications/{id:guid}/material", async (Guid id, CareerMaterialRequest request, JobApplicationService service,
             Jarvis.Orchestrator.Cqrs.ICommandHandler<Jarvis.Orchestrator.Cqrs.Agents.StartAgentRun, AgentRunView> runs, CancellationToken ct) =>

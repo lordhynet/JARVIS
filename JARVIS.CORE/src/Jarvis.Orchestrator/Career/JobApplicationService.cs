@@ -122,6 +122,10 @@ public sealed class JobApplicationService(ICoreTransaction transaction, TimeProv
     public Task<IReadOnlyList<JobApplicationFollowUp>> OwnerFollowUpsAsync(CancellationToken ct) =>
         transaction.ExecuteAsync<IReadOnlyList<JobApplicationFollowUp>>(async w => Due(await w.ListJobApplicationsAsync(Owner), w.Runtime.AgentControls.TimeZone), ct);
 
+    /// <summary>ADR 0090 §2: the nearest interview and the stories to strengthen, from one read of the applications and the Story Bank.</summary>
+    public Task<InterviewPreparationView> InterviewPreparationAsync(CancellationToken ct) => transaction.ExecuteAsync(async w =>
+        InterviewPreparation.Build(await w.ListJobApplicationsAsync(Owner), w.Runtime, LocalDate(clock.GetUtcNow(), w.Runtime.AgentControls.TimeZone)), ct);
+
     private JobApplicationFollowUp[] Due(IEnumerable<JobApplication> applications, string timeZone)
     {
         var today = LocalDate(clock.GetUtcNow(), timeZone);
