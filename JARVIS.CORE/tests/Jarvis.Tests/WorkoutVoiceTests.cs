@@ -146,4 +146,14 @@ public sealed class WorkoutVoiceTests
         Assert.Contains("Nothing is booked or sent", tool.Description);
         Assert.Equal(Jarvis.Orchestrator.Domains.CapabilityRisk.CoreWrite, tool.Risk);
     }
+
+    /// <summary>ADR 0091 R1 E405-3: saying they're going is intent, not a finished session, so the model is told to record nothing.</summary>
+    [Fact]
+    public void Going_now_is_not_offered_as_done()
+    {
+        var description = Jarvis.Api.Voice.CoreVoiceTools.Capabilities.Single(c => c.Key == WorkoutService.VoiceToolName).Description;
+        Assert.DoesNotContain("\"I'm going to the gym now\", \"I skipped", description);
+        Assert.Contains("\"I'm going to the gym now\") is not done: record nothing", description);
+        Assert.Contains("only when the owner says they finished", description);
+    }
 }
