@@ -364,6 +364,7 @@ if (string.IsNullOrWhiteSpace(app.Configuration[ConfigKeys.CoreApiKey]))
 app.UseMiddleware<Jarvis.Api.Hosting.IsolatedHostingMiddleware>();
 app.UseWebSockets();
 app.UseMiddleware<OperationsMiddleware>();
+var requestFailures = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger(Jarvis.Api.Hosting.RequestFailureLog.Category);
 app.Use(async (context, next) =>
 {
     context.Response.Headers["X-Content-Type-Options"] = "nosniff";
@@ -374,17 +375,20 @@ app.Use(async (context, next) =>
     catch (DomainException ex) when (!context.Response.HasStarted)
     {
         context.Response.StatusCode = ex.StatusCode;
+        Jarvis.Api.Hosting.RequestFailureLog.Write(requestFailures, context, ex.StatusCode, ex.Code, nameof(DomainException), ex.Message);
         if (ex.RetryAfter is { } retry) context.Response.Headers.RetryAfter = Math.Clamp((int)Math.Ceiling(retry.TotalSeconds), 1, 86400).ToString(System.Globalization.CultureInfo.InvariantCulture);
         await context.Response.WriteAsJsonAsync(new { error = ex.Message });
     }
     catch (Exception ex) when (!context.Response.HasStarted && (ex is HttpRequestException || ex is OperationCanceledException && !context.RequestAborted.IsCancellationRequested))
     {
         context.Response.StatusCode = 502;
+        Jarvis.Api.Hosting.RequestFailureLog.Write(requestFailures, context, 502, null, ex.GetType().Name, "External service unavailable.");
         await context.Response.WriteAsJsonAsync(new { error = "External service unavailable. Please try again later." });
     }
     catch (System.Text.Json.JsonException) when (!context.Response.HasStarted)
     {
         context.Response.StatusCode = 502;
+        Jarvis.Api.Hosting.RequestFailureLog.Write(requestFailures, context, 502, null, "JsonException", "External service returned an invalid response.");
         await context.Response.WriteAsJsonAsync(new { error = "External service returned an invalid response." });
     }
 });
