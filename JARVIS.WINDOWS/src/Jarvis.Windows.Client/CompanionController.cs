@@ -373,7 +373,8 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
                     Volatile.Write(ref ready, 0); audio.Stop(); fallbackCapture = offeredFallback = null;
                     Report("Checking your answer"); break;
                 case "window_limit":
-                    Volatile.Write(ref ready, 0); Report("Ending this voice window");
+                    // The microphone stops before the window says it is paused (E402-1 R2), the same order as the other pause paths.
+                    Volatile.Write(ref ready, 0); audio.Stop(); fallbackCapture = offeredFallback = null; Report("Ending this voice window");
                     await socket.SendAsync(new { type = "stop" }, lifetime.Token); break;
                 case "error": throw new CoreStoppedVoiceException(Text(message, "detail"), Text(message, "code"));
                 case "ended": Cancel(); break;

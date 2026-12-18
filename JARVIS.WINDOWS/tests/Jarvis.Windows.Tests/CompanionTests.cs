@@ -421,7 +421,13 @@ public sealed class CompanionTests
         public bool ConnectCancelled { get; set; }
         public Task ConnectAsync(Connection connection, CancellationToken ct) { Connections++; if (ConnectCancelled) throw new OperationCanceledException("Connection deadline elapsed."); return Task.CompletedTask; }
         public void Incoming(object frame) => incoming.Writer.TryWrite(JsonSerializer.SerializeToElement(frame));
-        public Task SendAsync(object frame, CancellationToken ct) { ct.ThrowIfCancellationRequested(); var json = JsonSerializer.SerializeToElement(frame); Frames.Enqueue(json); sent.Writer.TryWrite(json); return Task.CompletedTask; }
+        // When set, sending a frame of this type waits for the gate, like a slow or blocked connection.
+        public (string Type, TaskCompletionSource Gate)? Hold { get; set; }
+        public async Task SendAsync(object frame, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested(); var json = JsonSerializer.SerializeToElement(frame); Frames.Enqueue(json); sent.Writer.TryWrite(json);
+            if (Hold is { } hold && json.TryGetProperty("type", out var type) && type.ValueEquals(hold.Type)) await hold.Gate.Task.WaitAsync(ct);
+        }
         public async Task<JsonElement> SentAsync(string type) { JsonElement frame; do { frame = await sent.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)); } while (frame.GetProperty("type").GetString() != type); return frame; }
         public async Task<JsonElement> ReceiveAsync(CancellationToken ct) => await incoming.Reader.ReadAsync(ct);
         public ValueTask DisposeAsync() { Disposed = true; return ValueTask.CompletedTask; }

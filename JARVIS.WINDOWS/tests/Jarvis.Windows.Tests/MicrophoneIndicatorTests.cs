@@ -62,6 +62,22 @@ public sealed class MicrophoneIndicatorTests
         Assert.False(verifying.Capturing); Assert.False(verifying.Face.MicrophoneOn);
     }
 
+    // E402-1 R2: the window limit stops the microphone before the window says it is paused, while the stop to Core is still being sent.
+    [Fact]
+    public async Task The_window_limit_stops_the_microphone_before_showing_it_paused()
+    {
+        await using var fixture = new CompanionTests.Fixture(); var watch = new Watch(fixture); await fixture.StartSocketAsync();
+        fixture.Socket.Incoming(new { type = "ready", fence = 42, sampleRate = 24000, window = 1, locked = false, mode = "Everyday" });
+        Assert.True((await watch.NextAsync("Everyday voice connected")).Capturing);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); fixture.Socket.Hold = ("stop", gate);
+
+        fixture.Socket.Incoming(new { type = "window_limit" });
+        var ending = await watch.NextAsync("Ending this voice window");
+        Assert.False(ending.Capturing); Assert.False(ending.Face.MicrophoneOn);
+        await fixture.Socket.SentAsync("stop"); Assert.False(fixture.Audio.Active);      // still held: Core hasn't answered
+        gate.SetResult();
+    }
+
     [Fact]
     public async Task Locking_during_a_conversation_shows_the_microphone_paused()
     {

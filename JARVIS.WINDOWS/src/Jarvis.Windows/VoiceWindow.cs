@@ -75,8 +75,6 @@ internal sealed class VoiceWindow : Form
         private readonly System.Windows.Forms.Timer clock = new() { Interval = 40 };
         private VoiceFace face = VoiceFace.For(CompanionState.Off, false, null);
         private RectangleF circle; private float phase, breath, level; private bool hot, down;
-        // One activation per physical key press: held keys repeat KeyDown, which must not undo a Stop (E402-2).
-        private readonly KeyPressLatch keys = new();
         public int Floor;
         public Func<(float Heard, float Spoke)>? Levels;
         public event Action? Pressed;
@@ -116,10 +114,14 @@ internal sealed class VoiceWindow : Form
         protected override void OnMouseDown(MouseEventArgs e) { Focus(); if (e.Button == MouseButtons.Left && Over(e.Location)) { down = true; Invalidate(); } base.OnMouseDown(e); }
         protected override void OnMouseUp(MouseEventArgs e) { var press = down && Over(e.Location); down = false; Invalidate(); if (press) Pressed?.Invoke(); base.OnMouseUp(e); }
         protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
-        protected override void OnLostFocus(EventArgs e) { keys.Reset(); Invalidate(); base.OnLostFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
         protected override bool IsInputKey(Keys key) => key is Keys.Space or Keys.Enter || base.IsInputKey(key);
-        protected override void OnKeyDown(KeyEventArgs e) { if (e.KeyCode is Keys.Space or Keys.Enter) { e.Handled = true; if (keys.Down((int)e.KeyCode)) Pressed?.Invoke(); } base.OnKeyDown(e); }
-        protected override void OnKeyUp(KeyEventArgs e) { if (e.KeyCode is Keys.Space or Keys.Enter) keys.Up((int)e.KeyCode); base.OnKeyUp(e); }
+        // Space and Enter are read from the native message, whose repeat bit tells a new press from a held key (E402-2).
+        protected override void WndProc(ref Message m)
+        {
+            if (KeyPressLatch.Owns(m.Msg, m.WParam)) { if (KeyPressLatch.Presses(m.Msg, m.WParam, m.LParam)) Pressed?.Invoke(); m.Result = 0; return; }
+            base.WndProc(ref m);
+        }
         protected override void Dispose(bool disposing) { if (disposing) clock.Dispose(); base.Dispose(disposing); }
 
         private static (Color Top, Color Bottom, Color Glow) Colours(VoiceTone tone) => tone switch
