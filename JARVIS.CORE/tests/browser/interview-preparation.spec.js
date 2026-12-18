@@ -195,6 +195,54 @@ test('a refused save keeps the draft, a deleted application does not come back, 
   await expect(card).toContainText(`Interview ${day(2)}`); await expect(input).toHaveValue(day(2));
 });
 
+// E396-1 R2: typing the date the board still shows, while a save of another date is unanswered, is a newer wish and not "no change".
+for (const field of ['interview', 'follow-up'])
+  for (const refresh of [false, true])
+    test(`going back to the shown ${field} date while a save is unanswered stays a draft${refresh ? ', through a refresh' : ''}`, async ({ page }) => {
+      const { company, id } = await application(page);
+      const interview = field === 'interview', saveName = interview ? 'Save interview date' : 'Save follow-up', shown = interview ? 'Interview' : 'Next follow-up';
+      const isSave = r => interview ? r.method() === 'POST' && path(r).endsWith(`/applications/${id}/interview-date`) : r.method() === 'PUT' && path(r).endsWith(`/applications/${id}`);
+      const sent = [];
+      page.on('request', r => { if (isSave(r)) sent.push(r.postDataJSON()); });
+      const save = await holder(page, isSave, !refresh);                                                   // with a refresh: held before Core has it
+      const { panel } = await open(page);
+      const tab = page.getByRole('button', { name: 'Job applications', exact: true });
+      const card = panel.locator(`[data-application="${id}"]`), input = card.getByLabel(`${interview ? 'Interview date' : 'Follow-up'} for ${company}`, { exact: true });
+      const a = day(2), b = day(3), value = body => interview ? body.interviewOn : body.nextFollowUp;
+      await expect(card).toBeVisible();
+      await input.fill(a); await card.getByRole('button', { name: saveName, exact: true }).click();
+      await expect(card).toContainText(`${shown} ${a}`); await expect(input).not.toHaveAttribute('data-unsaved', '');
+
+      await input.fill(b); save.arm();
+      await card.getByRole('button', { name: saveName, exact: true }).click();
+      await expect.poll(save.held).toBe(true);
+      await input.fill(a);                                                                                 // back to what the row shows
+      if (refresh) {                                                                                       // Core still says A: that read must not retire the draft
+        const read = page.waitForResponse(r => new URL(r.url()).pathname === '/api/career/applications' && r.request().method() === 'GET');
+        await tab.click(); await read; await page.waitForTimeout(200);
+        await expect(card).toContainText(`${shown} ${a}`); await expect(input).toHaveAttribute('data-unsaved', '');
+      }
+      save.release();
+      await expect(card).toContainText(`${shown} ${b}`);                                                   // B was saved
+      await expect(input).toHaveValue(a); await expect(input).toHaveAttribute('data-unsaved', '');         // and A is still the owner's draft
+      expect(sent.map(value)).toEqual([a, b]);
+
+      await card.getByRole('button', { name: saveName, exact: true }).click();                             // an explicit save, at the current revision
+      await expect(card).toContainText(`${shown} ${a}`); await expect(input).not.toHaveAttribute('data-unsaved', '');
+      expect(sent.map(value)).toEqual([a, b, a]); expect(sent[2].expectedRevision).toBe(3);
+    });
+
+test('with nothing unanswered, a field typed back to the saved date is not a draft after the next read', async ({ page }) => {
+  const { company, id } = await application(page);
+  const { panel } = await open(page);
+  const card = panel.locator(`[data-application="${id}"]`), input = card.getByLabel(`Interview date for ${company}`, { exact: true });
+  await expect(card).toBeVisible();
+  await input.fill(day(2)); await expect(input).toHaveAttribute('data-unsaved', '');
+  await input.fill('');
+  await page.getByRole('button', { name: 'Job applications', exact: true }).click();
+  await expect(input).not.toHaveAttribute('data-unsaved', ''); await expect(input).toHaveValue('');
+});
+
 async function twoStories(page) {
   const make = async () => {
     const title = 'Story ' + randomUUID().slice(0, 8);
