@@ -495,6 +495,32 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
             if (row is null) { row = new RecipeRow(); row.Apply(stored); db.Recipes.Add(row); } else row.Apply(stored);
             return stored;
         }
+        // ADR 0091 §1: work shifts, as this transaction sees them (committed rows merged with staged ones through the change tracker). Every
+        // live shift is loaded with the asked-for rows; there are at most 60 to come and two weeks' worth that have ended.
+        private async Task<IReadOnlyList<WorkShiftRow>> ShiftsAsync(string ownerScope, Guid? id = null, Guid? requestId = null, bool live = false)
+        {
+            await db.WorkShifts.Where(x => x.OwnerScope == ownerScope && ((live && x.DeletedAt == null) || x.Id == id || x.RequestId == requestId)).LoadAsync(ct);
+            return db.WorkShifts.Local.Where(x => x.OwnerScope == ownerScope && ((live && x.DeletedAt is null) || x.Id == id || x.RequestId == requestId)).ToArray();
+        }
+        public async Task<WorkShift?> ReadShiftAsync(string ownerScope, Guid id) => (await ShiftsAsync(ownerScope, id: id)).SingleOrDefault()?.Contract();
+        public async Task<WorkShift?> ReadShiftByRequestAsync(string ownerScope, Guid requestId) =>
+            (await ShiftsAsync(ownerScope, requestId: requestId)).SingleOrDefault()?.Contract();
+        public async Task<IReadOnlyList<WorkShift>> ListShiftsAsync(string ownerScope) =>
+            (await ShiftsAsync(ownerScope, live: true)).Select(x => x.Contract()).OrderBy(x => x.StartsAt).ThenBy(x => x.Id).ToArray();
+        public async Task SaveShiftAsync(WorkShift shift, DateTimeOffset at)
+        {
+            var rows = await ShiftsAsync(shift.OwnerScope, shift.Id, shift.RequestId, live: true);
+            Jarvis.Orchestrator.Shifts.ShiftStorage.RequireSavable(shift, rows.Select(x => x.Contract()).ToArray(), at);
+            var row = rows.SingleOrDefault(x => x.Id == shift.Id);
+            if (row is null) { row = new WorkShiftRow(); row.Apply(shift); db.WorkShifts.Add(row); } else row.Apply(shift);
+        }
+        public async Task<int> PruneShiftsAsync(string ownerScope, DateTimeOffset endedBy)
+        {
+            await db.WorkShifts.Where(x => x.OwnerScope == ownerScope && x.EndsAt <= endedBy).LoadAsync(ct);
+            var gone = db.WorkShifts.Local.Where(x => x.OwnerScope == ownerScope && x.EndsAt <= endedBy && db.Entry(x).State != EntityState.Deleted).ToArray();
+            db.WorkShifts.RemoveRange(gone);
+            return gone.Length;
+        }
         // Diagnostic receipts as this transaction sees them (committed rows merged with staged ones through the change tracker), so
         // reads, the duplicate check and pruning agree with the memory store inside one transaction. At most the 500 kept are loaded.
         private async Task<IReadOnlyList<LabDiagnosticRow>> OwnerDiagnosticsAsync(string ownerScope)

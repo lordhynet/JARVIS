@@ -127,6 +127,13 @@ public interface ICoreTransactionWrites
     Task<IReadOnlyList<Recipe>> ListRecipesAsync(string ownerScope) => throw new DomainException(503, "Recipe storage is unavailable in this transaction.");
     Task<long> ReadRecipeChangeNumberAsync(string ownerScope) => throw new DomainException(503, "Recipe storage is unavailable in this transaction.");
     Task<Recipe> SaveRecipeAsync(Recipe recipe) => throw new DomainException(503, "Recipe storage is unavailable in this transaction.");
+    // ADR 0091 §1: work shifts. A save checks ShiftStorage.RequireSavable at the given time; a prune removes every row of the owner's, deleted
+    // or not, whose shift ended at or before the cutoff, and returns how many went.
+    Task<WorkShift?> ReadShiftAsync(string ownerScope, Guid id) => throw new DomainException(503, "Shift storage is unavailable in this transaction.");
+    Task<WorkShift?> ReadShiftByRequestAsync(string ownerScope, Guid requestId) => throw new DomainException(503, "Shift storage is unavailable in this transaction.");
+    Task<IReadOnlyList<WorkShift>> ListShiftsAsync(string ownerScope) => throw new DomainException(503, "Shift storage is unavailable in this transaction.");
+    Task SaveShiftAsync(WorkShift shift, DateTimeOffset at) => throw new DomainException(503, "Shift storage is unavailable in this transaction.");
+    Task<int> PruneShiftsAsync(string ownerScope, DateTimeOffset endedBy) => throw new DomainException(503, "Shift storage is unavailable in this transaction.");
     // ADR 0053 §3: diagnostic receipts, one per owner and request; adding prunes the oldest beyond LabDiagnosticLimits.Kept.
     Task<LabDiagnosticRecord?> ReadLabDiagnosticAsync(string ownerScope, Guid requestId) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
     Task AddLabDiagnosticAsync(LabDiagnosticRecord diagnostic) => throw new DomainException(503, "Lab storage is unavailable in this transaction.");
@@ -355,6 +362,7 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
         private readonly Dictionary<(string Owner, Guid Id), JobApplication> stagedApplications = [];
         private readonly Dictionary<(string Owner, Guid Id), HouseholdRoutine> stagedRoutines = [];
         private readonly Dictionary<(string Owner, Guid Id), Recipe> stagedRecipes = [];
+        private readonly Dictionary<(string Owner, Guid Id), WorkShift?> stagedShifts = [];   // null: pruned
         private IEnumerable<LabOverlayRecord> Overlays() =>
             boundary.LabNotebookOverlays.Where(p => !stagedOverlays.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedOverlays.Values.OfType<LabOverlayRecord>());
         public Task<LabAskRequestRecord?> ReadLabAskRequestAsync(string ownerScope, Guid requestId) =>
@@ -489,6 +497,24 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
         {
             var stored = RecipeStorage.Savable(recipe, RecipesOf(recipe.OwnerScope), await ReadRecipeChangeNumberAsync(recipe.OwnerScope));
             return stagedRecipes[(recipe.OwnerScope, recipe.Id)] = stored;
+        }
+        private WorkShift[] ShiftsOf(string ownerScope) =>
+            boundary.WorkShifts.Where(p => !stagedShifts.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedShifts.Values.OfType<WorkShift>()).Where(x => x.OwnerScope == ownerScope).ToArray();
+        public Task<WorkShift?> ReadShiftAsync(string ownerScope, Guid id) => Task.FromResult(ShiftsOf(ownerScope).SingleOrDefault(x => x.Id == id));
+        public Task<WorkShift?> ReadShiftByRequestAsync(string ownerScope, Guid requestId) => Task.FromResult(ShiftsOf(ownerScope).SingleOrDefault(x => x.RequestId == requestId));
+        public Task<IReadOnlyList<WorkShift>> ListShiftsAsync(string ownerScope) =>
+            Task.FromResult<IReadOnlyList<WorkShift>>(ShiftsOf(ownerScope).Where(x => x.DeletedAt is null).OrderBy(x => x.StartsAt).ThenBy(x => x.Id).ToArray());
+        public Task SaveShiftAsync(WorkShift shift, DateTimeOffset at)
+        {
+            Jarvis.Orchestrator.Shifts.ShiftStorage.RequireSavable(shift, ShiftsOf(shift.OwnerScope), at);
+            stagedShifts[(shift.OwnerScope, shift.Id)] = shift;
+            return Task.CompletedTask;
+        }
+        public Task<int> PruneShiftsAsync(string ownerScope, DateTimeOffset endedBy)
+        {
+            var gone = ShiftsOf(ownerScope).Where(x => x.EndsAt <= endedBy).ToArray();
+            foreach (var shift in gone) stagedShifts[(shift.OwnerScope, shift.Id)] = null;
+            return Task.FromResult(gone.Length);
         }
         private IEnumerable<LabDiagnosticRecord> Diagnostics(string ownerScope) =>
             boundary.LabDiagnostics.Where(p => !stagedDiagnostics.ContainsKey(p.Key)).Select(p => p.Value)
@@ -689,6 +715,7 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             foreach (var (key, a) in stagedApplications) boundary.JobApplications[key] = a;
             foreach (var (key, r) in stagedRoutines) boundary.HouseholdRoutines[key] = r;
             foreach (var (key, r) in stagedRecipes) boundary.Recipes[key] = r;
+            foreach (var (key, shift) in stagedShifts) { if (shift is null) boundary.WorkShifts.Remove(key); else boundary.WorkShifts[key] = shift; }
             foreach (var (owner, pin) in stagedPins) { if (pin is null) boundary.LabSourcePins.Remove(owner); else boundary.LabSourcePins[owner] = pin; }
             boundary.ForgeProtectedRecords.AddRange(stagedProtected);
             // Remove every encrypted revision and its retry material, including newly staged values.
