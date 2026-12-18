@@ -29,7 +29,7 @@ public sealed class VoiceFaceTests
     public void Local_listening_says_the_phrase_and_that_nothing_leaves_the_computer()
     {
         var face = VoiceFace.For(CompanionState.ListeningLocally, false, "Listening locally for Hey JARVIS");
-        Assert.Contains(WakeMatcher.Phrase, face.Title); Assert.Contains("Nothing leaves this computer", face.Hint);
+        Assert.Contains(WakeMatcher.Phrase, face.Title); Assert.Contains("Nothing leaves this computer", face.Hint); Assert.Contains(WakeMatcher.Alternative, face.Hint);
     }
 
     [Fact]

@@ -43,11 +43,31 @@ public sealed class CompanionTests
     [InlineData("Hey JARVIS", true, true)]
     [InlineData("hey jarvis", true, true)]
     [InlineData("Hey JARVIS", false, false)]
+    [InlineData("Hi JARVIS", true, true)]
+    [InlineData(" hi jarvis ", true, true)]
+    [InlineData("Hi JARVIS", false, false)]
+    [InlineData("Hi JARVIS turn on a light", true, false)]
+    [InlineData("hi Travis", true, false)]
+    [InlineData("high JARVIS", true, false)]
     [InlineData("hello Jarvis", true, false)]
     [InlineData("Jarvis", true, false)]
     [InlineData("hey Travis", true, false)]
     [InlineData("Hey JARVIS turn on a light", true, false)]
     public void Wake_is_exact_and_high_confidence(string phrase, bool high, bool expected) => Assert.Equal(expected, WakeMatcher.Accept(phrase, high));
+
+    [Fact]
+    public void The_local_grammar_holds_exactly_the_two_greetings() => Assert.Equal(["Hey JARVIS", "Hi JARVIS"], WakeMatcher.Phrases);
+
+    [Fact]
+    public async Task The_second_greeting_wakes_and_its_low_confidence_form_does_not()
+    {
+        await using var fixture = new Fixture();
+        await fixture.Controller.ListenAsync();
+        fixture.Wake.Say("Hi JARVIS", false); fixture.Wake.Say("hi Travis");
+        Assert.Empty(fixture.Http.Requests); Assert.Equal(0, fixture.Audio.Starts);
+        fixture.Wake.Say("Hi JARVIS");
+        await fixture.StateAsync(CompanionState.Connecting);
+    }
 
     [Fact]
     public async Task Local_listening_and_rejected_phrases_make_zero_HTTP_calls()

@@ -12,7 +12,7 @@ public enum VoiceTone { Idle, Busy, Waiting, Live, Problem }
 /// </summary>
 public sealed record VoiceFace(string Title, string Hint, string Button, VoiceTone Tone, VoicePress Press)
 {
-    public const string LocalHint = "The microphone is on. Nothing leaves this computer until you say “" + WakeMatcher.Phrase + "”. Press the button to turn it off.";
+    public const string LocalHint = "The microphone is on. Nothing leaves this computer until you say " + WakeMatcher.Spoken + ". Press the button to turn it off.";
     public bool MicrophoneOn => Tone is VoiceTone.Waiting or VoiceTone.Live;
 
     /// <param name="state">Null when this computer has no saved connection.</param>
@@ -28,7 +28,7 @@ public sealed record VoiceFace(string Title, string Hint, string Button, VoiceTo
             CompanionState.Live => new("JARVIS is hearing you", "Live with JARVIS. Press the button to stop the microphone and the voice.", "Live", VoiceTone.Live, VoicePress.Stop),
             CompanionState.Unavailable => new("Not listening", string.IsNullOrWhiteSpace(detail) ? "Something stopped the microphone. Press the button to try again." : detail.Trim(),
                 "Try again", VoiceTone.Problem, VoicePress.Start),
-            _ => new("Microphone off", "Press the button, then say “" + WakeMatcher.Phrase + "”.", "Start listening", VoiceTone.Idle, VoicePress.Start),
+            _ => new("Microphone off", "Press the button, then say " + WakeMatcher.Spoken + ".", "Start listening", VoiceTone.Idle, VoicePress.Start),
         };
     }
 }
