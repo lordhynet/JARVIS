@@ -26,7 +26,7 @@ public sealed partial class RecipeService
     /// <paramref name="fits"/> accepts the real result.
     /// </summary>
     public async Task<object> VoiceAsync(string action, Guid session, Guid source, Guid? recipeId, int? number, Func<object, bool> fits,
-        Func<CancellationToken, Task<bool>>? audio, CancellationToken ct)
+        Func<CancellationToken, Task<bool>>? audio, AudioLease? window, CancellationToken ct)
     {
         Guard.Require(VoiceReads(action) || action is "start" or "go" or "finish", 400, "Unsupported recipe action.");
         Guard.Require(action switch
@@ -38,7 +38,9 @@ public sealed partial class RecipeService
         return await transaction.ExecuteAsync<object>(async w =>
         {
             var at = clock.GetUtcNow();
-            Guard.Require(!VoiceAccessRules.ToolRestricted(w.Runtime, session) && w.Runtime.AudioLease is { } lease && lease.ExpiresAt > at &&
+            // The audio must still be this window's (device and fence), not only this conversation's: after a handoff the old window commits nothing.
+            Guard.Require(!VoiceAccessRules.ToolRestricted(w.Runtime, session) && w.Runtime.AudioLease is { } lease && window is not null &&
+                AudioFenceChanges.Matches(window, lease) && lease.ExpiresAt > at &&
                 !w.Runtime.RetiredSessions.Contains(session), 403, "Recipes by voice need current unlocked audio.");
             if (action == "safety") return new { lines = RecipeSafety.Lines.Select(l => new { l.Text, l.Source, l.CheckedOn }).ToArray() };
             if (action == "list") return VoiceList((await w.ListRecipesAsync(Owner)).Where(r => r is { DeletedAt: null, VoiceAllowed: true })

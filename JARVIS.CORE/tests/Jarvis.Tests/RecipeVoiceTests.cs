@@ -23,7 +23,7 @@ public sealed partial class PostgresSessionTests
         await using var database = await TestDatabase.CreateAsync(); var clock = new ForgeClock { Now = RecipeVoiceTests.Start }; var behind = new ForgeClock { Now = clock.Now };
         using var first = new PostgresApiFactory(database.ConnectionString, clock, manualAgents: true); using var second = new PostgresApiFactory(database.ConnectionString, behind, manualAgents: true);
         await RecipeVoiceTests.Changes(first.Services, clock, second.Services, behind); await RecipeVoiceTests.Consent(first.Services, clock);
-        await RecipeVoiceTests.Capture(first.Services, clock); await RecipeVoiceTests.SessionGoes(first.Services, clock);
+        await RecipeVoiceTests.Capture(first.Services, clock); await RecipeVoiceTests.SessionGoes(first.Services, clock); await RecipeVoiceTests.Handoff(first.Services, clock);
     }
 
     [PostgresFact]
@@ -85,11 +85,14 @@ public sealed class RecipeVoiceTests
         {
             var said = id ?? Guid.NewGuid(); await services.GetRequiredService<VoiceTranscriptService>().RecordAsync(Session, said, role, "Next step please", null, default, restricted); return said;
         }
-        public async Task<string> Raw(string action, Guid? source = null, Guid? id = null, int? number = null, bool audio = true, InvocationOrigin origin = InvocationOrigin.Voice, Guid? latest = null)
+        /// <summary>The lease this fixture's window holds. Another device or fence in the same session is someone else's window.</summary>
+        public AudioLease Window(string device = "voice-fixture", long fence = 1) => new(Session, device, fence, clock.Now.AddMinutes(5));
+        public async Task<string> Raw(string action, Guid? source = null, Guid? id = null, int? number = null, bool audio = true, InvocationOrigin origin = InvocationOrigin.Voice, Guid? latest = null,
+            Func<CancellationToken, Task<bool>>? check = null, AudioLease? window = null)
         {
             using var _ = CoreInvocationContext.Enter(origin);
             var json = await services.GetRequiredService<CoreVoiceTools>().ExecuteAsync(RecipeService.VoiceToolName, JsonSerializer.Serialize(new { action, utterance_id = source?.ToString() ?? "", recipe_id = id, number }), Session,
-                new HashSet<Guid>(source is { } s ? [s] : []), default, latest ?? source ?? Guid.Empty, _ => Task.FromResult(audio));
+                new HashSet<Guid>(source is { } s ? [s] : []), default, latest ?? source ?? Guid.Empty, check ?? (_ => Task.FromResult(audio)), audioLease: window ?? Window());
             Assert.True(Encoding.UTF8.GetByteCount(json) <= CoreVoiceTools.MaxOutputBytes, $"{Encoding.UTF8.GetByteCount(json)} bytes"); Assert.DoesNotContain("exceeds this voice window", json); return json;
         }
         public async Task<JsonElement> Ok(string action, Guid? source = null, Guid? id = null, int? number = null)
@@ -224,6 +227,42 @@ public sealed class RecipeVoiceTests
         var typed = Guid.NewGuid(); await services.GetRequiredService<ISessionStore>().UpdateAsync(talk.Session, s => s with { Messages = [.. s.Messages ?? [], new(typed, ChatRoles.User, "Next step please", clock.Now)] });
         await talk.Say(id: typed); Assert.Null(await Number(typed)); Assert.Contains("changed after", await talk.Refused("start", typed, soup.Id));
         Assert.DoesNotContain("recipeChangeNumber", JsonSerializer.Serialize(await talk.Store.ReadAsync(s => s.VoiceTurns[typed]), LifeScenarioTests.Json));
+    }
+
+    [Fact] public Task An_old_window_changes_nothing_after_the_same_conversation_moves_in_memory() => InMemory(Handoff);
+
+    /// <summary>
+    /// Review E401-2: window A passes its audio check, then the same conversation moves to another device or fence before A's transaction.
+    /// A changes nothing and uses nothing up; the window that holds the audio now can make the change.
+    /// </summary>
+    internal static async Task Handoff(IServiceProvider services, ForgeClock clock)
+    {
+        var talk = await Talk.Begin(services, clock); var soup = await talk.Add("Handoff soup");
+        Assert.Equal(("done", 1), await talk.Done("start", await talk.Say(), soup.Id));
+        var transaction = services.GetRequiredService<ICoreTransaction>();
+        Task<long> Number() => transaction.ExecuteAsync(w => w.ReadRecipeChangeNumberAsync(Recipes.OwnerScope));
+        Task<RecipeVoiceRequest?> Used() => talk.Store.ReadAsync(s => s.RecipeVoiceRequests.GetValueOrDefault(talk.Session));
+        foreach (var (device, fence) in new[] { ("phone-b", 2L), ("voice-fixture", 2L) })
+        {
+            var a = talk.Window(); var b = talk.Window(device, fence);
+            await talk.Store.UpdateAsync(s => { s.AudioLease = a with { ExpiresAt = clock.Now.AddMinutes(5) }; return 0; });
+            var (before, number, used) = (await talk.Browser.GetAsync(soup.Id, default), await Number(), await Used());
+            var go = await talk.Say();
+            // A's check passes, then the audio moves: same session, unlocked, unexpired, another device or fence.
+            async Task<bool> PassesThenMoves(CancellationToken ct) { await talk.Store.UpdateAsync(s => { s.AudioLease = b; return 0; }, ct); return true; }
+            using (var refused = JsonDocument.Parse(await talk.Raw("go", go, soup.Id, 2, check: PassesThenMoves, window: a)))
+                Assert.False(refused.RootElement.GetProperty("ok").GetBoolean(), refused.RootElement.ToString());
+            var after = await talk.Browser.GetAsync(soup.Id, default);
+            Assert.Equal((before.Revision, before.Cooking), (after.Revision, after.Cooking));
+            Assert.Equal(number, await Number()); Assert.Equal(used, await Used());
+            // The window that holds the audio now is not refused for the same spoken request.
+            using (var allowed = JsonDocument.Parse(await talk.Raw("go", go, soup.Id, 2, window: b)))
+                Assert.True(allowed.RootElement.GetProperty("ok").GetBoolean(), allowed.RootElement.ToString());
+            Assert.Equal(2, (await talk.Browser.GetAsync(soup.Id, default)).Cooking!.Step);
+            Assert.Equal(go, (await Used())!.UtteranceId);
+            await talk.Browser.MoveAsync(soup.Id, new((await talk.Browser.GetAsync(soup.Id, default)).Revision, 1), default);
+        }
+        await talk.Browser.FinishAsync(soup.Id, new((await talk.Browser.GetAsync(soup.Id, default)).Revision), default);
     }
 
     /// <summary>The used request goes when its conversation does. Full erasure leaves nothing to act on.</summary>

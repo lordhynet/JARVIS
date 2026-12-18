@@ -639,7 +639,8 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
             var name = Guard.Text(call.GetProperty("name").GetString(), "Tool name", 80);
             var args = call.GetProperty("arguments").GetString() ?? "";
             var fingerprint = name + ":" + args; string result;
-            if (toolResults.TryGetValue(callId, out var prior))
+            // A repeat gets the first answer, except for tools whose answer depends on consent and place now: those run again and use up a call.
+            if (toolResults.TryGetValue(callId, out var prior) && (prior.Fingerprint != fingerprint || !CoreVoiceTools.AnswersAfresh(name)))
                 result = prior.Fingerprint == fingerprint ? prior.Output : CoreVoiceTools.Failure("Tool call ID was reused for different input.");
             else if (toolCalls >= CoreVoiceTools.MaxCalls) result = CoreVoiceTools.Failure("Core tool limit reached for this voice window. Continue in the next window.");
             else
@@ -647,7 +648,7 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
                 toolCalls++;
                 // This window's own Core-held context (lease, number, continuous, reservation); never model input.
                 result = await tools.ExecuteAsync(name, args, sessionId, utterances, timeout.Token, latestUtterance, CurrentAudioAsync, SelectedMode(preparedMode),
-                    generationRoute: tools.GenerationEnabled ? route : null, generationLease: tools.GenerationEnabled ? lease : null, forgeTurn: WindowForgeTurn());
+                    generationRoute: tools.GenerationEnabled ? route : null, generationLease: tools.GenerationEnabled ? lease : null, forgeTurn: WindowForgeTurn(), audioLease: lease);
                 toolResults[callId] = (fingerprint, result);
             }
             await SendProviderAsync(new { type = "conversation.item.create", item = new { type = "function_call_output", call_id = callId, output = result } });

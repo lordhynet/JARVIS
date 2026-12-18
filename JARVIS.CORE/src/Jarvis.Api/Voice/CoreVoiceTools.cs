@@ -235,9 +235,15 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
         !LineageEnabled ? Task.CompletedTask
             : lineageStore!.UpdateAsync(s => PracticeLineage.Record(s, sessionId, PracticeLineage.FromSelection(s, selected), clock.GetUtcNow(), unverifiable), ct);
 
+    /// <summary>
+    /// ADR 0089 §7: a repeated call to these is answered again, under consent and place as they are now. Their own receipts stop a
+    /// second change, so running again can't repeat an action; a cached answer could repeat what the owner has since hidden.
+    /// </summary>
+    public static bool AnswersAfresh(string name) => name == Jarvis.Orchestrator.Household.RecipeService.VoiceToolName;
+
     public async Task<string> ExecuteAsync(string name, string arguments, Guid sessionId, IReadOnlySet<Guid> windowUtterances,
         CancellationToken ct, Guid latestUtterance = default, Func<CancellationToken, Task<bool>>? currentAudio = null, VoiceMode voiceMode = VoiceMode.Everyday,
-        ModelRoute? generationRoute = null, AudioLease? generationLease = null, ForgeTurn? forgeTurn = null)
+        ModelRoute? generationRoute = null, AudioLease? generationLease = null, ForgeTurn? forgeTurn = null, AudioLease? audioLease = null)
     {
         try
         {
@@ -326,7 +332,7 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
                     Guid? recipeId = args.GetProperty("recipe_id").ValueKind == JsonValueKind.Null ? null : args.GetProperty("recipe_id").GetGuid();
                     int? recipeNumber = args.GetProperty("number").ValueKind == JsonValueKind.Null ? null : args.GetProperty("number").GetInt32();
                     result = await recipes.VoiceAsync(recipeAction, sessionId, source, recipeId, recipeNumber,
-                        page => Encoding.UTF8.GetByteCount(Succeeded(page)) <= MaxOutputBytes, currentAudio, ct); break;
+                        page => Encoding.UTF8.GetByteCount(Succeeded(page)) <= MaxOutputBytes, currentAudio, audioLease, ct); break;
                 case "core_goal":
                     Guard.Require(goals is not null, 503, "Goals by voice are unavailable.");
                     Guard.Require(args.GetProperty("action").GetString() == "list" || source != Guid.Empty && source == latestUtterance, 409, "Use the latest captured spoken request.");
