@@ -118,6 +118,8 @@ public sealed partial class RealtimeProtocolTests
         public readonly List<string> SystemNotes = [];
         public string? RejectedSessionParameter;
         public bool RejectWithWrongEventId, RejectFallback;
+        // When set, the first session.update is refused with exactly this error object.
+        public object? RejectionError;
         private int responses;
         private Guid captured;
         private bool usageDelivered;
@@ -172,6 +174,7 @@ public sealed partial class RealtimeProtocolTests
             switch (message.GetProperty("type").GetString())
             {
                 case "session.update":
+                    if (RejectionError is { } custom) { Queue(new { type = "error", error = custom }); break; }
                     var turnDetection = message.GetProperty("session").GetProperty("audio").GetProperty("input").GetProperty("turn_detection");
                     if (RejectedSessionParameter is { } parameter && (RejectFallback || turnDetection.GetProperty("type").ValueEquals("semantic_vad")))
                     {

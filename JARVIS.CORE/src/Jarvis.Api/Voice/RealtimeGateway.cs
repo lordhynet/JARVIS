@@ -115,7 +115,8 @@ public sealed class RealtimeGateway(AudioOwnership ownership, IRealtimeConnectio
                     code = "rate_limited";
                 }
                 CoreTelemetry.RecordVoiceEnded(code ?? "error");
-                // The one place a refused or failed voice call is written down. The detail is Core's own wording, never provider or owner text.
+                // The one place a refused or failed voice call is written down. The detail is Core's own wording; the only provider words in it are
+                // labels on Core's fixed lists (RealtimeVoiceSession.ProviderErrorNote), never the provider's message or owner text.
                 logger.LogWarning("Voice call ended with an error. Code: {Code}. Kind: {Kind}. Device: {Device}. Detail: {Detail}",
                     code ?? "none", error.GetType().Name, lease?.DeviceId ?? "not authenticated", detail);
                 await client.SendAsync(new { type = "error", detail, code }, last.Token);
