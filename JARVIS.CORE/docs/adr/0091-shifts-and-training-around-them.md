@@ -71,7 +71,8 @@ needs its own exact-source review.
   - in the afternoon before a shift;
   - after a shift (24-hour gym only).
 - It then applies simple rules:
-  - no two hard sessions back to back;
+  - two hard sessions on the same day must be at least the minimum gap apart, and a third hard session within 12 hours of the second
+    is not placed;
   - the activity mix over the week matches the owner's targets (for example strength three times and cardio twice);
   - tennis only in daytime slots where a partner or booking is plausible;
   - a late finish followed by an early start drops to one easy session or rest.
@@ -132,7 +133,8 @@ needs its own exact-source review.
 3. Voice tool `core_shift_plan`: read, done or skipped, move, and propose shift changes.
 4. Reminders, and the leave-for-shift notice with travel status.
 5. Forge day plans treat shifts and planned sessions as busy time.
-6. Screenshot import. It is paid, so it needs the owner's answer to question 1.
+6. Screenshot import. It is paid, so it needs per-use consent. Owner answer 1 makes it the main input, so it is built second, after
+   slice 1.
 
 ## Checks the slices must carry
 
@@ -146,7 +148,32 @@ needs its own exact-source review.
   logs.
 - **No external actions:** nothing is booked, messaged or bought.
 
-## Owner questions
+## Owner answers (18 December 2026)
+
+1. **Input:** all four ways, with the **screenshot as the main one**. The screenshot slice (6) moves up to straight after slice 1.
+   Each screenshot is a paid call, so the per-use consent stays. The shifts it reads are still only proposals until the owner
+   confirms them.
+2. **Sleep:** wake at **6am**, and at least **6 hours** of sleep. Before a 6am wake that means asleep by midnight. After a shift that
+   ends at 11:59pm, no gym session is placed that night unless the next shift starts late enough to leave 6 hours of sleep after it,
+   plus travel.
+3. **Activities:**
+   - **gym, 70 minutes, hard**, for the main sessions;
+   - **tennis once a week, when the East Ham court is free**. JARVIS doesn't book.
+     - Until a court-availability source is approved, the owner tells JARVIS the free slot ("East Ham court is free Thursday 2pm")
+       and the planner fits tennis there.
+     - Reading the court's public availability page is a later, separate design, because it needs source approval.
+4. **"The rest yes"** accepts the remaining proposals. Where a question needed numbers, these **defaults** apply, and the owner can
+   change them on the Shifts page:
+   - one rest day a week;
+   - at least 4 hours between the two sessions on a day;
+   - live travel times for Camden Road and the gym (the owner names the gym and home station on the page);
+   - Forge practice fitted around shifts and training (slice 5);
+   - home calisthenics:
+     - push-ups 3 × 15, squats 3 × 20 and a 1-minute plank;
+     - at most 3 short sets a day;
+     - progression on: 2 more repetitions a week, capped at 40 push-ups and 50 squats per set, and plank capped at 3 minutes.
+
+## Owner questions (all answered; kept for the record)
 
 1. How should shifts get in: typed, spoken, screenshot (a small paid AI cost each time) or several of these?
 2. Your usual wake time, or the least sleep you want before an early shift?
