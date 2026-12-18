@@ -174,6 +174,19 @@ public sealed class WorkoutPlannerTests
     }
 
     [Fact]
+    public void A_late_shift_tomorrow_does_not_stretch_tonight()
+    {
+        // Owner answer 2: the night stretches past midnight only after a shift that runs past bedtime. A 3:30pm shift on Monday doesn't
+        // make Sunday's day run to Monday morning: at 5:30am on Monday the next gym is Monday's, after the 6am wake.
+        var monday = Shift(new(2027, 1, 4, 15, 30, 0), new(2027, 1, 4, 23, 59, 0));
+        var days = Plan(Prefs(), [monday], new DateOnly(2027, 1, 3), 2, now: new(2027, 1, 4, 5, 30, 0, TimeSpan.Zero)).Days;
+        Assert.Equal(new DateTime(2027, 1, 4, 0, 0, 0), days[0].Bedtime);
+        Assert.Empty(Sessions(days[0]));
+        Assert.Equal(new DateTime(2027, 1, 4, 6, 0, 0), days[1].Wake);
+        Assert.Equal(new DateTime(2027, 1, 4, 6, 15, 0), Sessions(days[1])[0].LocalStart);
+    }
+
+    [Fact]
     public void Nothing_is_placed_in_the_past()
     {
         var day = Plan(Prefs(), [], Monday, now: new(2027, 1, 4, 20, 0, 0, TimeSpan.Zero)).Days.Single();
