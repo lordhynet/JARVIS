@@ -26,7 +26,9 @@ public sealed record VoiceFace(string Title, string Hint, string Button, VoiceTo
             null => new("Not set up", "Connect this computer to JARVIS first.", "Set up", VoiceTone.Idle, VoicePress.Setup),
             CompanionState.ListeningLocally => new("Listening for “" + WakeMatcher.Phrase + "”", string.IsNullOrWhiteSpace(trouble) ? LocalHint : "The last call did not start. " + trouble.Trim() + " The microphone is still on.",
                 "Listening", VoiceTone.Waiting, VoicePress.Stop),
-            CompanionState.Connecting => new("Connecting to JARVIS…", "Press the button to cancel.", "Connecting", VoiceTone.Busy, VoicePress.Stop),
+            // Connecting also covers a connected window whose capture is paused (renewal, consent check, lock): never "hearing you".
+            CompanionState.Connecting => new("Connecting to JARVIS…", (string.IsNullOrWhiteSpace(detail) ? "" : detail.Trim().TrimEnd('.') + ". ") +
+                "The microphone is paused. Press the button to cancel.", "Wait", VoiceTone.Busy, VoicePress.Stop),
             CompanionState.Live => new("JARVIS is hearing you", "Live with JARVIS. Press the button to stop the microphone and the voice.", "Live", VoiceTone.Live, VoicePress.Stop),
             CompanionState.Unavailable => new("Not listening", string.IsNullOrWhiteSpace(detail) ? "Something stopped the microphone. Press the button to try again." : detail.Trim(),
                 "Try again", VoiceTone.Problem, VoicePress.Start),

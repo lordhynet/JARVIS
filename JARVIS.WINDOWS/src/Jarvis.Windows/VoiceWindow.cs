@@ -75,6 +75,8 @@ internal sealed class VoiceWindow : Form
         private readonly System.Windows.Forms.Timer clock = new() { Interval = 40 };
         private VoiceFace face = VoiceFace.For(CompanionState.Off, false, null);
         private RectangleF circle; private float phase, breath, level; private bool hot, down;
+        // One activation per physical key press: held keys repeat KeyDown, which must not undo a Stop (E402-2).
+        private readonly KeyPressLatch keys = new();
         public int Floor;
         public Func<(float Heard, float Spoke)>? Levels;
         public event Action? Pressed;
@@ -98,8 +100,8 @@ internal sealed class VoiceWindow : Form
         public void Show(VoiceFace next)
         {
             face = next; AccessibleName = next.Title + ". " + next.Button; AccessibleDescription = next.Hint;
-            // The rings move only while the microphone is on or a connection is being made, so movement itself means "listening".
-            var moving = next.MicrophoneOn || next.Tone == VoiceTone.Busy;
+            // The rings move only while the microphone is on, so movement itself means "listening".
+            var moving = next.MicrophoneOn;
             if (moving && !clock.Enabled) clock.Start(); else if (!moving && clock.Enabled) { clock.Stop(); phase = breath = level = 0; }
             Invalidate();
         }
@@ -114,9 +116,10 @@ internal sealed class VoiceWindow : Form
         protected override void OnMouseDown(MouseEventArgs e) { Focus(); if (e.Button == MouseButtons.Left && Over(e.Location)) { down = true; Invalidate(); } base.OnMouseDown(e); }
         protected override void OnMouseUp(MouseEventArgs e) { var press = down && Over(e.Location); down = false; Invalidate(); if (press) Pressed?.Invoke(); base.OnMouseUp(e); }
         protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
-        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { keys.Reset(); Invalidate(); base.OnLostFocus(e); }
         protected override bool IsInputKey(Keys key) => key is Keys.Space or Keys.Enter || base.IsInputKey(key);
-        protected override void OnKeyDown(KeyEventArgs e) { if (e.KeyCode is Keys.Space or Keys.Enter) { e.Handled = true; Pressed?.Invoke(); } base.OnKeyDown(e); }
+        protected override void OnKeyDown(KeyEventArgs e) { if (e.KeyCode is Keys.Space or Keys.Enter) { e.Handled = true; if (keys.Down((int)e.KeyCode)) Pressed?.Invoke(); } base.OnKeyDown(e); }
+        protected override void OnKeyUp(KeyEventArgs e) { if (e.KeyCode is Keys.Space or Keys.Enter) keys.Up((int)e.KeyCode); base.OnKeyUp(e); }
         protected override void Dispose(bool disposing) { if (disposing) clock.Dispose(); base.Dispose(disposing); }
 
         private static (Color Top, Color Bottom, Color Glow) Colours(VoiceTone tone) => tone switch
@@ -154,7 +157,7 @@ internal sealed class VoiceWindow : Form
                 g.FillEllipse(light, aura);
             }
 
-            if (face.MicrophoneOn || face.Tone == VoiceTone.Busy)
+            if (face.MicrophoneOn)
                 for (var i = 0; i < 3; i++)
                 {
                     var t = (phase + i / 3f) % 1f; var grow = size * (0.06f + (0.55f + 0.35f * pulse) * t); var ring = RectangleF.Inflate(circle, grow / 2, grow / 2);

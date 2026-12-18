@@ -138,7 +138,8 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
             greeting = audio.SpeakAsync(core.OwnerDisplayName.Length == 0 ? "Hi." : "Hi, " + core.OwnerDisplayName + ".", lifetime.Token);
             var live = new Session(connection, claimed, core, audio, locks, socketFactory?.Invoke() ?? new VoiceSocket(), greeting, lifetime.Token);
             Volatile.Write(ref session, live);
-            live.Changed += detail => Changed?.Invoke(CompanionState.Live, detail);
+            // Live only while this window is actually capturing; a connected but paused window is shown as not hearing (E402-1).
+            live.Changed += (detail, capturing) => Changed?.Invoke(capturing ? CompanionState.Live : CompanionState.Connecting, detail);
             live.Quote += offer => Quote?.Invoke(offer);
             await live.RunAsync();
         }
@@ -208,7 +209,9 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
         private Guid? quote;
         private readonly CancellationTokenSource lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancelled);
         private void Cancel() { try { lifetime.Cancel(); } catch (ObjectDisposedException) { } }
-        public event Action<string>? Changed;
+        /// <summary>A detail for the owner, and whether this window is capturing the microphone right now.</summary>
+        public event Action<string, bool>? Changed;
+        private void Report(string detail) => Changed?.Invoke(detail, Volatile.Read(ref ready) == 1);
         public event Action<ModeOffer>? Quote;
         private bool Current => Stopwatch.GetTimestamp() < Interlocked.Read(ref deadline);
         public void Capture(byte[] pcm)
@@ -266,6 +269,7 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
             try {
                 if (Volatile.Read(ref lockInterrupted) != 0 || locks.IsLocked && Volatile.Read(ref lockedWindow) == 0) {
                     Volatile.Write(ref lockInterrupted, 1); Volatile.Write(ref ready, 0); audio.Stop();
+                    Report("Paused because this computer is locked");
                 }
                 else if (locks.IsLocked) audio.Interrupt();
                 await PingAsync();
@@ -321,11 +325,11 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
                         Volatile.Write(ref lockInterrupted, 1); await LockChangedAsync(); break;
                     }
                     Volatile.Write(ref ready, 1);
-                    Changed?.Invoke(message.GetProperty("mode").GetString() + " voice connected to Core"); break;
+                    Report(message.GetProperty("mode").GetString() + " voice connected to Core"); break;
                 case "window_renewing":
                     Volatile.Write(ref ready, 0); audio.Stop(); quote = null;
                     while (capture.Reader.TryRead(out _)) { }
-                    Changed?.Invoke("Renewing the voice window"); break;
+                    Report("Renewing the voice window"); break;
                 case "lease":
                     var seconds = message.GetProperty("leaseSeconds").GetInt32();
                     if (seconds is <= 0 or > 15 || message.GetProperty("fence").GetInt64() != claim.Voice.Lease.Fence) throw new IOException("Invalid lease duration or fence.");
@@ -347,11 +351,12 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
                     if (maximum <= 0 || !Current || message.GetProperty("window").GetInt32() != window || window <= 0) throw new IOException("Invalid voice estimate.");
                     quote = message.GetProperty("offerId").GetGuid();
                     Quote?.Invoke(new(quote.Value, maximum)); break;
-                case "voice_mode_queued": Changed?.Invoke("Voice change queued for the next window"); break;
-                case "voice_mode_rejected": Changed?.Invoke("Core declined the voice change"); break;
+                case "voice_mode_queued": Report("Voice change queued for the next window"); break;
+                case "voice_mode_rejected": Report("Core declined the voice change"); break;
                 case "voice_fallback_offer":
                     Volatile.Write(ref ready, 0); audio.Stop(); fallbackCapture = null;
                     while (capture.Reader.TryRead(out _)) { }
+                    Report("Serious voice is unavailable; asking about Everyday voice");
                     var id = message.GetProperty("captureId").GetString()!;
                     if (id.Length is < 1 or > 80 || !Current) throw new IOException("Invalid consent offer.");
                     offeredFallback = id;
@@ -363,11 +368,13 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
                     if (captureId is null || captureId != offeredFallback || !Current) throw new IOException("Invalid consent capture.");
                     fallbackCapture = captureId;
                     await audio.StartAsync(lifetime.Token); Volatile.Write(ref ready, 1);
-                    Changed?.Invoke("Listening for Everyday voice consent"); break;
+                    Report("Listening for Everyday voice consent"); break;
                 case "voice_fallback_verifying":
-                    Volatile.Write(ref ready, 0); audio.Stop(); fallbackCapture = offeredFallback = null; break;
+                    Volatile.Write(ref ready, 0); audio.Stop(); fallbackCapture = offeredFallback = null;
+                    Report("Checking your answer"); break;
                 case "window_limit":
-                    Volatile.Write(ref ready, 0); await socket.SendAsync(new { type = "stop" }, lifetime.Token); break;
+                    Volatile.Write(ref ready, 0); Report("Ending this voice window");
+                    await socket.SendAsync(new { type = "stop" }, lifetime.Token); break;
                 case "error": throw new CoreStoppedVoiceException(Text(message, "detail"), Text(message, "code"));
                 case "ended": Cancel(); break;
                 case "transcript": break; // Audio-only companion; Core owns the transcript.

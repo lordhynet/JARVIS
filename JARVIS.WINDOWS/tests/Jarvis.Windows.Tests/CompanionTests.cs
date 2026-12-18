@@ -339,7 +339,7 @@ public sealed class CompanionTests
         Assert.False(Connection().AcceptCertificate(leaf, SslPolicyErrors.RemoteCertificateChainErrors));
     }
 
-    private sealed class Fixture : IAsyncDisposable
+    internal sealed class Fixture : IAsyncDisposable
     {
         public FakeHttp Http { get; } = new(); public FakeWake Wake { get; } = new(); public FakeAudio Audio { get; } = new();
         public FakeLock Locks { get; } = new(); public FakeSocket Socket { get; } = new(); public CompanionController Controller { get; }
@@ -387,15 +387,15 @@ public sealed class CompanionTests
             return new(path == CompanionRoutes.VoiceWakeCandidates ? ClaimStatus : HttpStatusCode.OK) { Content = JsonContent.Create(result, options: new JsonSerializerOptions(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } }) };
         }
     }
-    private sealed class FakeWake : IWakeListener {
+    internal sealed class FakeWake : IWakeListener {
         public event Action<string, bool>? Detected; public event Action<string>? Unavailable { add { } remove { } }
         public bool Listening { get; private set; } public int Starts { get; private set; }
         public void Say(string text, bool high = true) => Detected?.Invoke(text, high);
         public Task StartAsync(CancellationToken ct) { Listening = true; Starts++; return Task.CompletedTask; }
         public Task StopAsync() { Listening = false; return Task.CompletedTask; } public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
-    private sealed class FakeLock : ILockState { public bool IsLocked { get; set; } }
-    private sealed class FakeAudio : ICompanionAudio {
+    internal sealed class FakeLock : ILockState { public bool IsLocked { get; set; } }
+    internal sealed class FakeAudio : ICompanionAudio {
         public event Action<byte[]>? Captured; public event Action? Failed;
         public int Starts { get; private set; } public bool Active { get; private set; } public int Spoken { get; private set; }
         public TaskCompletionSource? SpeechGate { get; set; }
@@ -415,7 +415,7 @@ public sealed class CompanionTests
         public async Task SpeakAsync(string text, CancellationToken ct) { Spoken++; SpokenTexts.Enqueue(text); speech.Writer.TryWrite(text); SpeechStarted.TrySetResult(); if (SpeechGate is not null) await SpeechGate.Task.WaitAsync(ct); }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
-    private sealed class FakeSocket : IVoiceSocket {
+    internal sealed class FakeSocket : IVoiceSocket {
         private readonly Channel<JsonElement> incoming = Channel.CreateUnbounded<JsonElement>(), sent = Channel.CreateUnbounded<JsonElement>();
         public ConcurrentQueue<JsonElement> Frames { get; } = new(); public int Connections { get; private set; } public bool Disposed { get; private set; }
         public bool ConnectCancelled { get; set; }
