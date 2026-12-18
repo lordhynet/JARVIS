@@ -75,7 +75,9 @@ public sealed record CoreDataExport(int SchemaVersion, DateTimeOffset ExportedAt
     // ADR 0089 §8: recipes are owner data and go with export and erasure.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<Recipe>? Recipes = null,
     // ADR 0091 §1: work shifts are owner data and go with export and erasure.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WorkShift>? WorkShifts = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WorkShift>? WorkShifts = null,
+    // ADR 0091 slice 2: training preferences are owner data too.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<StoredWorkoutPreferences>? WorkoutPreferences = null);
 
 public sealed record LearningCreationExport(Guid RequestId, long Epoch, string Status,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? CreatedAt,

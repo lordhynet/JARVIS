@@ -13,6 +13,7 @@ public static class RuntimeEndpoints
         app.MapCareerEndpoints();
         app.MapHouseholdEndpoints();
         app.MapShiftEndpoints();
+        app.MapWorkoutEndpoints();
         app.MapWorkflowEndpoints();
         app.MapToolEndpoints();
         app.MapIntegrationEndpoints();

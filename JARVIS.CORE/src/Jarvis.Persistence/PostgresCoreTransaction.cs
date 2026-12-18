@@ -521,6 +521,13 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
             db.WorkShifts.RemoveRange(gone);
             return gone.Length;
         }
+        public async Task<StoredWorkoutPreferences?> ReadWorkoutPreferencesAsync(string ownerScope) =>
+            (await db.WorkoutPreferences.FindAsync([ownerScope], ct))?.Contract();
+        public async Task SaveWorkoutPreferencesAsync(StoredWorkoutPreferences preferences)
+        {
+            var row = await db.WorkoutPreferences.FindAsync([preferences.OwnerScope], ct);
+            if (row is null) { row = new WorkoutPreferenceRow(); row.Apply(preferences); db.WorkoutPreferences.Add(row); } else row.Apply(preferences);
+        }
         // Diagnostic receipts as this transaction sees them (committed rows merged with staged ones through the change tracker), so
         // reads, the duplicate check and pruning agree with the memory store inside one transaction. At most the 500 kept are loaded.
         private async Task<IReadOnlyList<LabDiagnosticRow>> OwnerDiagnosticsAsync(string ownerScope)

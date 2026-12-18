@@ -59,6 +59,7 @@ public static class RetentionCatalog
         ["HouseholdRoutines"] = Owner("kept until deleted; then only the ids and times, until erasure"),
         ["Recipes"] = Owner("kept until deleted; then only the ids, times and change number, until erasure"),
         ["WorkShifts"] = Aged("14 days after the shift ends, deleted or not: by every shift read or change, and by the retention sweep (ADR 0091)"),
+        ["WorkoutPreferences"] = Owner("kept until the owner changes them or erases Core (ADR 0091)"),
         ["InterviewRecordings"] = Aged("RecordingRetention: audio after 30 days"),
         ["RecordingChunks"] = Aged("RecordingRetention: audio after 30 days"),
         ["LabNotebooks"] = Owner(), ["LabNotebookOverlays"] = Owner(), ["LabPlanRevisions"] = Owner(), ["LabDerivedItems"] = Owner(),

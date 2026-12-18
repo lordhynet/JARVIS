@@ -82,6 +82,8 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
             .OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToArray();
         var shifts = (await db.WorkShifts.AsNoTracking().Where(x => x.DeletedAt == null).ToListAsync(ct)).Select(x => x.Contract())
             .OrderBy(x => x.StartsAt).ThenBy(x => x.Id).ToArray();
+        var workoutPreferences = (await db.WorkoutPreferences.AsNoTracking().ToListAsync(ct)).Select(x => x.Contract())
+            .OrderBy(x => x.OwnerScope, StringComparer.Ordinal).ToArray();
         var applications = (await db.JobApplications.AsNoTracking().OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToListAsync(ct)).Select(x => x.Contract()).ToArray();
         var export = PrivacyData.Export(control.Status(), state, sessions, runs, events, jobs, now, (await PostgresDomainRegistryStore.Snapshot(db, ct)).Export()) with {
             TravelRoutes = travel.Routes.Values.ToArray(), TravelLineStates = travel.Lines.Values.ToArray(), InterviewRecordings = recordings.Sessions.Values.Select(r => r.View).ToArray(),
@@ -102,6 +104,7 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
             HouseholdRoutines = routines.Length == 0 ? null : routines,
             Recipes = recipes.Length == 0 ? null : recipes,
             WorkShifts = shifts.Length == 0 ? null : shifts,
+            WorkoutPreferences = workoutPreferences.Length == 0 ? null : workoutPreferences,
             ExportSensitivity = protectedExport is null ? null : ForgeProtectedRevisionExport.Sensitivity,
             ExportStorageAdvice = protectedExport is null ? null : ForgeProtectedRevisionExport.StorageAdvice };
         await tx.CommitAsync(ct); return export;
@@ -186,6 +189,7 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
         await db.HouseholdRoutines.ExecuteDeleteAsync(ct);  // ADR 0086: routines are owner data
         await db.Recipes.ExecuteDeleteAsync(ct);            // ADR 0089: recipes are owner data
         await db.WorkShifts.ExecuteDeleteAsync(ct);         // ADR 0091: shifts are owner data
+        await db.WorkoutPreferences.ExecuteDeleteAsync(ct); // ADR 0091: so are training preferences
         await db.LabSourcePins.ExecuteDeleteAsync(ct);   // ADR 0046: erasure removes the PIN; phone approvals stay off until it is set again
         await db.LabSourceChanges.ExecuteDeleteAsync(ct); await db.LabSourceTerms.ExecuteDeleteAsync(ct); await db.LabSources.ExecuteDeleteAsync(ct);
         control.Epoch = checked(control.Epoch + 1); control.Revision++; control.Erased = true; control.ErasedAt = now;

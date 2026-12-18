@@ -2426,6 +2426,28 @@ namespace Jarvis.Persistence.Migrations
                     b.ToTable("WorkflowRuns");
                 });
 
+            modelBuilder.Entity("Jarvis.Persistence.WorkoutPreferenceRow", b =>
+                {
+                    b.Property<string>("OwnerScope")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<string>("Json")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<int>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("OwnerScope");
+
+                    b.ToTable("WorkoutPreferences", (string)null);
+                });
+
             modelBuilder.Entity("ProtectedMarkers", b =>
                 {
                     b.Property<string>("OwnerScope")
