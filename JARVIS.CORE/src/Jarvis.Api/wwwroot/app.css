@@ -19,3 +19,5 @@ nav{max-height:calc(100vh - 180px);overflow-y:auto;scrollbar-width:thin}
 #routines fieldset{min-width:0;border:1px solid var(--line);border-radius:8px;margin:14px 0;padding:12px}
 #routines input[type=checkbox]{display:inline-block;width:auto;margin:0}
 #routines .list-item fieldset label{font-size:14px;color:var(--text);margin-bottom:8px}
+/* ADR 0091: the shifts card groups shifts under a day heading. */
+#shifts h4{margin:14px 0 6px;font-size:14px;color:var(--muted)}
