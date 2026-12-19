@@ -88,7 +88,7 @@ public static class WorkoutEntryLimits
 }
 
 /// <summary>
-/// "I'm going to the gym now", "I skipped tennis", "I'm tired today". A session names its activity (or "calisthenics") and its local start
+/// "I've done the gym", "I skipped tennis", "I'm tired today". A session names its activity (or "calisthenics") and its local start
 /// (now when omitted); a tired day names its date (today when omitted). Idempotent by request id.
 /// </summary>
 public sealed record RecordWorkoutRequest(Guid RequestId, string Kind, string? Activity = null, DateTime? LocalStart = null, DateOnly? Date = null);
