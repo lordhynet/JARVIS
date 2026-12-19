@@ -23,7 +23,7 @@ public sealed partial class PostgresSessionTests
         await using var database = await TestDatabase.CreateAsync();
         using (var host = new PostgresApiFactory(database.ConnectionString, manualAgents: true))
         {
-            await ShiftTests.Exercise(host.Services); await ShiftTests.Store(host.Services);
+            await ShiftTests.Exercise(host.Services); await ShiftTests.EditedRequest(host.Services); await ShiftTests.Store(host.Services);
             // The exercise ends by erasing: no row is left, not even the ids of deleted shifts.
             await using var db = SchemaContext(database.ConnectionString); Assert.Equal(0, await db.WorkShifts.CountAsync());
             var row = new WorkShiftRow(); row.Apply(ShiftTests.New(new(2027, 1, 4, 9, 0, 0))); db.WorkShifts.Add(row); await db.SaveChangesAsync();
@@ -110,6 +110,50 @@ public sealed class ShiftTests
         Assert.Equal(400, await Status(() => shifts.CreateAsync(request, default)));
         foreach (var s in await shifts.ListAsync(default)) await shifts.DeleteAsync(s.Id, s.Revision, default);
         Assert.Empty(await shifts.ListAsync(default));
+    }
+
+    [Fact]
+    public async Task An_edited_shift_keeps_its_original_request_used_in_memory()
+    {
+        using var host = new JarvisApiFactory();
+        await EditedRequest(host.Services);
+    }
+
+    /// <summary>
+    /// Review E406-1: an edit can move a shift's end into the past, so its row goes early. The original create request must still be
+    /// refused for as long as its own input could be accepted, and a fresh request for the same time still works.
+    /// </summary>
+    internal static async Task EditedRequest(IServiceProvider services)
+    {
+        var clock = new ForgeClock { Now = Now }; var shifts = new ShiftService(services.GetRequiredService<ICoreTransaction>(), clock);
+        var tx = services.GetRequiredService<ICoreTransaction>();
+        foreach (var deleteAfterEdit in new[] { false, true })
+        {
+            clock.Now = Now;
+            var original = new CreateShiftRequest(Guid.NewGuid(), Input(new(2026, 12, 30, 9, 0, 0), 8));
+            var made = await shifts.CreateAsync(original, default);
+            var edited = await shifts.UpdateAsync(made.Id, new(1, Input(new(2026, 12, 5, 9, 0, 0), 8)), default);
+            if (deleteAfterEdit) await shifts.DeleteAsync(made.Id, edited.Revision, default);
+
+            // 14 days after the edited end: a normal read hides the row, and the original request still can't bring it back.
+            clock.Now = new(2026, 12, 20, 3, 0, 0, TimeSpan.Zero);
+            Assert.DoesNotContain(made.Id, (await shifts.ListAsync(default)).Select(s => s.Id));
+            Assert.Equal(404, await Status(() => shifts.GetAsync(made.Id, default)));
+            Assert.Equal(409, await Status(() => shifts.CreateAsync(original, default)));
+            Assert.Empty(await shifts.ListAsync(default));
+            var kept = await tx.ExecuteAsync(w => w.ReadShiftAsync(Owner, made.Id));
+            Assert.Equal(("", true), (kept!.Place, kept.DeletedAt is not null));            // no place is kept with it
+
+            // A fresh request for the same time works.
+            var fresh = await shifts.CreateAsync(new(Guid.NewGuid(), original.Shift), default);
+            await shifts.DeleteAsync(fresh.Id, fresh.Revision, default);
+
+            // Once the original input could no longer be accepted, the row and its request go too.
+            clock.Now = new DateTimeOffset(2026, 12, 30, 17, 0, 0, TimeSpan.Zero) + WorkShifts.Kept;
+            Assert.Empty(await shifts.ListAsync(default));
+            Assert.Null(await tx.ExecuteAsync(w => w.ReadShiftByRequestAsync(Owner, original.RequestId)));
+            Assert.Equal(400, await Status(() => shifts.CreateAsync(original, default)));
+        }
     }
 
     /// <summary>The storage rules both stores share, then export and full erasure.</summary>
@@ -226,7 +270,7 @@ public sealed class ShiftTests
     public void A_shift_has_no_way_to_act()
     {
         Assert.Equal([typeof(ICoreTransaction), typeof(TimeProvider)], Assert.Single(typeof(ShiftService).GetConstructors()).GetParameters().Select(p => p.ParameterType));
-        Assert.Equal(["CreatedAt", "DeletedAt", "EndsAt", "Id", "LocalStart", "Minutes", "OwnerScope", "Place", "RequestId", "Revision", "Source", "StartsAt", "TimeZone", "UpdatedAt"],
+        Assert.Equal(["CreatedAt", "DeletedAt", "EndsAt", "Id", "LatestEndsAt", "LocalStart", "Minutes", "OwnerScope", "Place", "RequestId", "Revision", "Source", "StartsAt", "TimeZone", "UpdatedAt"],
             typeof(WorkShift).GetProperties().Select(p => p.Name).Order(StringComparer.Ordinal).ToArray());
     }
 }

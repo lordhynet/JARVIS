@@ -275,6 +275,21 @@ public sealed class RecipeTests
         Assert.Equal(HttpStatusCode.NotFound, await Code(owner.GetAsync($"{Routes}/{made.Id}"))); Assert.Equal(HttpStatusCode.Conflict, await Code(Post("", create)));
     }
 
+    // ADR 0089 §6: the lines are fixed, need no recipe, and each names its own source and the day it was read.
+    [Fact]
+    public async Task The_safety_lines_name_their_sources()
+    {
+        using var host = new JarvisApiFactory(); using var owner = host.CreateAuthorisedClient(); using var anonymous = host.CreateClient();
+        using (var refused = await anonymous.GetAsync(Routes + "/safety")) Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
+        var lines = (await owner.GetFromJsonAsync<RecipeSafetyLine[]>(Routes + "/safety", LifeScenarioTests.Json))!; Assert.Equal(RecipeSafety.Lines, lines);
+        Assert.Equal(["cooking-your-food", "why-avoiding-cross-contamination-is-important", "how-to-chill-freeze-and-defrost-food-safely", "cooking-your-food", "cooking"],
+            lines.Select(l => new Uri(l.Url).Segments[^1]));
+        Assert.All(lines[..4], l => Assert.Equal(("Food Standards Agency", "www.gov.uk"), (l.Source, new Uri(l.Url).Host)));
+        Assert.Equal(("London Fire Brigade", "www.london-fire.gov.uk"), (lines[4].Source, new Uri(lines[4].Url).Host));
+        Assert.All(lines, l => { Assert.StartsWith("https://", l.Url); Assert.Equal(new DateOnly(2026, 12, 17), l.CheckedOn); });
+        Assert.Contains("70°C for 2 minutes", lines[0].Text); Assert.Contains("within two hours", lines[2].Text); Assert.Contains("only once", lines[3].Text);
+    }
+
     // ADR 0089 §4: a recipe never acts. The service takes only storage and a clock, and no part of a recipe could hold an action.
     [Fact]
     public void A_recipe_has_no_way_to_act()

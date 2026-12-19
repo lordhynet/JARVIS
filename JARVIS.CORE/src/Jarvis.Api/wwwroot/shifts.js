@@ -10,7 +10,7 @@ const length = minutes => `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${min
 export function initShifts({ api, node, button, notice }) {
   const card = node('div', '', 'card'); card.id = 'shifts';
   document.querySelector('[data-panel=briefing]').append(card);
-  let generation = 0, editing = null, pending = null, loads = 0, applied = 0;
+  let generation = 0, editing = null, pending = null, loads = 0, applied = 0, changes = 0, draft = 0;
   const known = new Map();
   const status = node('p', '', 'muted'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   const list = node('div', '', 'list');
@@ -25,11 +25,11 @@ export function initShifts({ api, node, button, notice }) {
   form.append(heading, date.wrapper, start.wrapper, end.wrapper, place.wrapper, zone.wrapper, save, cancel);
 
   function blank() {
-    editing = null; pending = null; heading.textContent = 'New shift'; cancel.hidden = true; date.input.value = start.input.value = end.input.value = place.input.value = '';
+    draft++; editing = null; pending = null; heading.textContent = 'New shift'; cancel.hidden = true; date.input.value = start.input.value = end.input.value = place.input.value = '';
     zone.input.value = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/London';
   }
   function edit(shift) {
-    editing = shift; pending = null; heading.textContent = `Edit the ${dayName(shift.localStart)} shift`; cancel.hidden = false;
+    draft++; editing = shift; pending = null; heading.textContent = `Edit the ${dayName(shift.localStart)} shift`; cancel.hidden = false;
     date.input.value = parts(shift.localStart).date; start.input.value = parts(shift.localStart).time; end.input.value = parts(shift.localEnd).time;
     place.input.value = shift.place; zone.input.value = shift.timeZone; date.input.focus();
   }
@@ -52,8 +52,9 @@ export function initShifts({ api, node, button, notice }) {
   }
 
   async function read(token) {
-    const mine = ++loads, shifts = await api('/shifts'); if (token !== generation) return false;
-    if (mine < applied) return true;
+    // A save or delete that finished while this list was on its way is newer than the list, so the list is dropped.
+    const mine = ++loads, seen = changes, shifts = await api('/shifts'); if (token !== generation) return false;
+    if (mine < applied || seen !== changes) return true;
     applied = mine; known.clear(); for (const s of shifts) known.set(s.id, s); return true;
   }
   async function load() {
@@ -67,17 +68,17 @@ export function initShifts({ api, node, button, notice }) {
     const token = generation, shift = known.get(id); if (!shift || !confirm(`Delete the ${dayName(shift.localStart)} shift?`)) return;
     try {
       await api(`/shifts/${id}?expectedRevision=${shift.revision}`, undefined, 'DELETE'); if (token !== generation) return;
-      known.delete(id); if (editing?.id === id) blank(); status.textContent = 'Shift deleted.';
+      changes++; known.delete(id); if (editing?.id === id) blank(); status.textContent = 'Shift deleted.';
     } catch (error) {
       if (token !== generation) return;
       status.textContent = error.status === 409 ? 'The shift has changed. Check it, then delete it again.' : error.status === 404 ? 'That shift was already deleted.' : 'The shift wasn’t deleted. Try again.';
-      await read(token).catch(() => false);
+      await read(token).catch(() => false); if (token !== generation) return;
     }
     if (token === generation) draw();
   }
 
   form.addEventListener('submit', async event => {
-    event.preventDefault(); const token = generation, shift = typed(), target = editing; save.disabled = true;
+    event.preventDefault(); const token = generation, mine = draft, shift = typed(), target = editing; save.disabled = true;
     try {
       let saved;
       if (target) saved = await api(`/shifts/${target.id}`, { expectedRevision: target.revision, shift }, 'PUT');
@@ -87,11 +88,14 @@ export function initShifts({ api, node, button, notice }) {
         saved = await api('/shifts', { requestId: pending.id, shift });
       }
       if (token !== generation) return;
-      known.set(saved.id, saved); blank(); status.textContent = `${dayName(saved.localStart)} shift saved.`; draw();
+      // The owner may have moved on to another shift while this one was saving; what they are typing now stays.
+      changes++; known.set(saved.id, saved); if (draft === mine) { blank(); status.textContent = `${dayName(saved.localStart)} shift saved.`; } draw();
     } catch (error) {
-      if (token !== generation) return;
+      if (token !== generation || draft !== mine) return;
       // What is typed stays. An overlap or a limit is Core's own wording; a change made elsewhere is reloaded for the owner to check.
-      if (target && error.status === 409 && await read(token).catch(() => false) && known.has(target.id)) {
+      if (target && error.status === 409) {
+        const fresh = await read(token).catch(() => false); if (token !== generation || draft !== mine) return;
+        if (!fresh || !known.has(target.id)) { status.textContent = error.message; return; }
         editing = known.get(target.id); draw(); status.textContent = error.message || 'The shift was changed somewhere else. Check it above, then save again.';
       } else if (target && error.status === 404) { editing = null; heading.textContent = 'New shift'; known.delete(target.id); draw(); status.textContent = 'That shift was deleted. Your times are still here; save them to add a new one.'; }
       else if ([400, 409].includes(error.status)) status.textContent = error.message;

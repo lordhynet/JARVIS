@@ -102,7 +102,7 @@ public static class RecipeStorage
 /// ADR 0089: the owner's recipes. Every change runs in one core transaction. It depends on nothing that can act: no device command,
 /// smart-home, timer or workflow service.
 /// </summary>
-public sealed class RecipeService(ICoreTransaction transaction, TimeProvider clock)
+public sealed partial class RecipeService(ICoreTransaction transaction, TimeProvider clock)
 {
     private const string Owner = Recipes.OwnerScope;
 
