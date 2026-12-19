@@ -26,6 +26,16 @@ public static class ConfigKeys
     public const string DailyLimitUsd = PaidAiPrefix + "DailyLimitUsd";
     public const string MonthlyLimitUsd = PaidAiPrefix + "MonthlyLimitUsd";
     public const string BackgroundLimitUsd = PaidAiPrefix + "BackgroundLimitUsd";
+    // Owner switch (19 December 2026): false turns off Core's spending limits; prepaid provider credit is then the only limit.
+    public const string BudgetEnforced = PaidAiPrefix + "BudgetEnforced";
+    // Review E418-3: unset means on; anything but true or false refuses paid work (503) instead of failing with a 500.
+    public static bool BudgetEnforcedValue(Microsoft.Extensions.Configuration.IConfiguration config)
+    {
+        var raw = config[BudgetEnforced];
+        if (string.IsNullOrWhiteSpace(raw)) return true;
+        Jarvis.Orchestrator.Runtime.Guard.Require(bool.TryParse(raw, out var enforced), 503, "Invalid PaidAI:BudgetEnforced setting: use true or false.");
+        return enforced;
+    }
     public const string VoiceLimitUsd = "AI:VoiceLimitUsd";
     public const string InteractiveLimitUsd = "AI:InteractiveLimitUsd";
 

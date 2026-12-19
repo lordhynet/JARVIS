@@ -29,7 +29,8 @@ public sealed class ManagedAi(IHttpClientFactory clients, IConfiguration config,
         {
             var rates = ReviewedRealtime(mode);
             var cap = mode == VoiceMode.Serious ? SeriousDailyCap : null;
-            Guard.Require(mode != VoiceMode.Serious || cap is > 0 and <= 200, 503, "Configure a positive Serious voice daily GBP cap.");
+            Guard.Require(mode != VoiceMode.Serious || !ConfigKeys.BudgetEnforcedValue(config) || cap is > 0 and <= 200, 503,
+                "Configure a positive Serious voice daily GBP cap.");
             var (usd, windows) = RealtimeWindowCost.EstimateTenMinutes(window ?? RealtimeWindow(), rates.Pricing, RealtimePersona(),
                 config.GetValue(Jarvis.Orchestrator.Training.PracticeGenerationOptions.ConfigKey, false));
             return new(mode, true, rates.Route.Model, budget.EstimateGbp(usd) * windows, "Reviewed maximum reservation for ten minutes.", cap);
@@ -50,7 +51,8 @@ public sealed class ManagedAi(IHttpClientFactory clients, IConfiguration config,
     public (string Model, decimal PerMinute, string ApiKey) TranscriptionRates() { var rates = rateCards.ReadTranscription(); budget.RequireConfigured(); return rates; }
     public BudgetLimits Limits => new(config.GetValue(ConfigKeys.DailyLimitUsd, 2m), config.GetValue(ConfigKeys.MonthlyLimitUsd, 50m),
         config.GetValue(ConfigKeys.BackgroundLimitUsd, 15m), config.GetValue(ConfigKeys.VoiceLimitUsd, 30m),
-        config.GetValue(ConfigKeys.InteractiveLimitUsd, 5m), SeriousDailyCap, ForgeSettings.MonthlyAllowanceGbp(config));
+        config.GetValue(ConfigKeys.InteractiveLimitUsd, 5m), SeriousDailyCap, ForgeSettings.MonthlyAllowanceGbp(config),
+        ConfigKeys.BudgetEnforcedValue(config));
     private decimal? SeriousDailyCap => decimal.TryParse(config[ConfigKeys.VoiceSeriousDailyGbp], NumberStyles.AllowDecimalPoint,
         CultureInfo.InvariantCulture, out var cap) ? cap : null;
     public string Model(string profile) => config[ConfigKeys.AiProfilePrefix(profile) + ConfigKeys.Model] ?? throw new DomainException(503, "AI model profile is missing.");

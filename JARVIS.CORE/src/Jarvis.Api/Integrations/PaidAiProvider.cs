@@ -19,11 +19,13 @@ public sealed class PaidAiProvider(IConfiguration config, IRuntimeReader reader,
         "Focus on personal ownership, decisions, trade-offs, failure recovery and concise delivery. Label suggestions as practice rather than verified achievements.";
 
     private decimal Number(string name) => config.GetValue<decimal>("PaidAI:" + name);
-    private BudgetLimits Limits => new(Number("DailyLimitUsd"), Number("MonthlyLimitUsd"), Number("BackgroundLimitUsd"));
+    private BudgetLimits Limits => new(Number("DailyLimitUsd"), Number("MonthlyLimitUsd"), Number("BackgroundLimitUsd"),
+        Enforced: ConfigKeys.BudgetEnforcedValue(config));
     private bool Configured {
         get { try {
             budget.RequireConfigured(); cards.ReadText("LegacyInterview", TextCapability.JsonReasoning, ReasoningDataClass.Personal);
-            return Limits.DailyUsd > 0 && Limits.MonthlyUsd > 0 && Limits.BackgroundUsd > 0;
+            var limits = Limits;
+            return !limits.Enforced || limits.DailyUsd > 0 && limits.MonthlyUsd > 0 && limits.BackgroundUsd > 0;
         } catch (DomainException) { return false; } }
     }
 
