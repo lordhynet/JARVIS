@@ -194,6 +194,12 @@ if (!testing) builder.Services.AddHostedService<Jarvis.Api.Notifications.Workout
 builder.Services.AddHttpClient(TflTravelSource.ClientName, client => { client.Timeout = TimeSpan.FromSeconds(8); client.MaxResponseContentBufferSize = 2_000_000; })
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false }).RemoveAllLoggers();
 if (testing) builder.Services.AddHttpClient(TflTravelSource.ClientName).ConfigurePrimaryHttpMessageHandler(() => new UnconfiguredTflTestHandler());
+// ADR 0094 slice 1: Google sign-in and revocation. Short timeout, capped responses, no redirects, no request logging; tests never reach Google.
+builder.Services.AddSingleton<Jarvis.Orchestrator.Mail.IMailGoogleSettings, MailGoogleSettings>();
+builder.Services.AddSingleton<Jarvis.Orchestrator.Mail.IGoogleMailClient, GoogleMailClient>();
+builder.Services.AddHttpClient(GoogleMailClient.ClientName, client => { client.Timeout = GoogleMailClient.Timeout; client.MaxResponseContentBufferSize = GoogleMailClient.MaxResponseBytes; })
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false }).RemoveAllLoggers();
+if (testing) builder.Services.AddHttpClient(GoogleMailClient.ClientName).ConfigurePrimaryHttpMessageHandler(() => new UnconfiguredGoogleTestHandler());
 builder.Services.AddSingleton<HomeAssistantCommandAdapter>();
 builder.Services.AddSingleton<IHomeControl>(s => s.GetRequiredService<HomeAssistantCommandAdapter>());
 if (!testing) builder.Services.AddHostedService<HomeAssistantCommandWorker>();

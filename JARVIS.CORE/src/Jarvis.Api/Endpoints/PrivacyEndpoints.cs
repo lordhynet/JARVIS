@@ -25,8 +25,13 @@ public static class PrivacyEndpoints
         group.MapGet("/jobs", (IQueryHandler<ListPrivacyJobs, IReadOnlyList<PrivacyJob>> h, CancellationToken ct) => h.HandleAsync(new(), ct)).RequireAuthorization(Jarvis.Api.Security.CorePolicies.Owner);
         group.MapPost("/retention/apply", (ApplyRetentionRequest request, RetentionSettings settings, TimeProvider clock, ICommandHandler<ApplyRetention, PrivacyJob> h, CancellationToken ct) =>
             h.HandleAsync(new(request, settings.Read(), clock.GetUtcNow()), ct)).RequireAuthorization(Jarvis.Api.Security.CorePolicies.PrivacyManage);
-        group.MapPost("/erase", (EraseCoreRequest request, IConfiguration config, TimeProvider clock, ICommandHandler<EraseCore, PrivacyStatus> h, CancellationToken ct) =>
-            h.HandleAsync(new(request, Jarvis.Orchestrator.Runtime.PrivacyData.Hash(config[ConfigKeys.CoreApiKey]!), clock.GetUtcNow()), ct)).RequireAuthorization(Jarvis.Api.Security.CorePolicies.PrivacyManage);
+        group.MapPost("/erase", async (EraseCoreRequest request, IConfiguration config, TimeProvider clock, ICommandHandler<EraseCore, PrivacyStatus> h,
+            Jarvis.Orchestrator.Mail.MailRevocations mail, CancellationToken ct) =>
+        {
+            var status = await h.HandleAsync(new(request, Jarvis.Orchestrator.Runtime.PrivacyData.Hash(config[ConfigKeys.CoreApiKey]!), clock.GetUtcNow()), ct);
+            // ADR 0094 §3: the erasure has committed; say how many deleted Gmail sign-ins Google didn't confirm as revoked.
+            return await mail.UnconfirmedAfterErasureAsync(request.RequestId, ct) is > 0 and var unconfirmed ? status with { UnconfirmedMailRevocations = unconfirmed } : status;
+        }).RequireAuthorization(Jarvis.Api.Security.CorePolicies.PrivacyManage);
         group.MapPost("/reopen", (ReopenCoreRequest request, IConfiguration config, ICommandHandler<ReopenCore, PrivacyStatus> h, CancellationToken ct) =>
             h.HandleAsync(new(request, Jarvis.Orchestrator.Runtime.PrivacyData.Hash(config[ConfigKeys.CoreApiKey]!)), ct)).RequireAuthorization(Jarvis.Api.Security.CorePolicies.PrivacyManage);
     }

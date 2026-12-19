@@ -58,6 +58,7 @@ public static class RetentionCatalog
         ["InterviewRecords"] = Owner(), ["InterviewQuestions"] = Owner(), ["JobApplications"] = Owner(),
         ["HouseholdRoutines"] = Owner("kept until deleted; then only the ids and times, until erasure"),
         ["Recipes"] = Owner("kept until deleted; then only the ids, times and change number, until erasure"),
+        ["MailAccounts"] = Owner("kept until the owner disconnects it or erases Core; the refresh token is protected and never exported (ADR 0094)"),
         ["WorkShifts"] = Aged("14 days after the shift ends, deleted or not: by every shift read or change, and by the retention sweep (ADR 0091)"),
         ["WorkoutPreferences"] = Owner("kept until the owner changes them or erases Core (ADR 0091)"),
         ["WorkoutEntries"] = Aged("14 days after the entry's date, removed or not: by every training log or plan read or change, and by the retention sweep (ADR 0091)"),

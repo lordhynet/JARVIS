@@ -44,5 +44,6 @@ $example = $config | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable
 $example.Jarvis.ApiKey=''; $example.Database.Password=''; $example.Server.Tls.Password=''; $example.OpenAI.ApiKey=''; $example.Anthropic.ApiKey=''
 $example.HomeAssistant.Token=''; $example.Calendar.Google.AccessToken=''; $example.Calendar.Microsoft.AccessToken=''; $example.TfL.AppKey=''
 $example.Server.Windows.CertificatePath='.https/server.pfx'
+if ($example.Mail -and $example.Mail.Google) { $example.Mail.Google.ClientSecret = '' }
 [IO.File]::WriteAllText((Join-Path $root 'appsettings.example.json'), ($example | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
 Write-Host 'Migrated backend settings into the private root appsettings.json. Credentials were preserved and not printed.'

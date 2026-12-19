@@ -162,6 +162,7 @@ data class PrivacyStatus(
     val erased: Boolean = false,
     val erasedAt: String? = null,
     val erasureRequestId: String? = null,
+    val unconfirmedMailRevocations: Int? = null,
 )
 
 data class RecordingAudioBlock(

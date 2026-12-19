@@ -40,6 +40,7 @@ public sealed class MemoryPrivacyBoundary
     internal Dictionary<(string Owner, Guid Id), HouseholdRoutine> HouseholdRoutines { get; } = [];
     internal Dictionary<(string Owner, Guid Id), Recipe> Recipes { get; } = [];
     internal Dictionary<(string Owner, Guid Id), WorkShift> WorkShifts { get; } = [];
+    internal Dictionary<(string Owner, Guid Id), Jarvis.Orchestrator.Mail.MailAccountRecord> MailAccounts { get; } = [];
     internal Dictionary<string, StoredWorkoutPreferences> WorkoutPreferences { get; } = [];
     internal Dictionary<(string Owner, Guid Id), WorkoutEntry> WorkoutEntries { get; } = [];
     internal Dictionary<string, LabSourcePinRecord> LabSourcePins { get; } = [];
@@ -156,7 +157,8 @@ public sealed class InMemoryDeviceReceiptStore(MemoryPrivacyBoundary boundary) :
 
 public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemorySessionStore sessions, InMemoryWorkflowStore workflows,
     MemoryPrivacyBoundary boundary, InMemoryDeviceGrantStore deviceGrants, IRecordingAudioFiles? recordingFiles = null,
-    IProtectedRecordProtector? protectedRecords = null, Jarvis.Orchestrator.Lab.LabSourcePinChallenges? pinChallenges = null) : IPrivacyStore
+    IProtectedRecordProtector? protectedRecords = null, Jarvis.Orchestrator.Lab.LabSourcePinChallenges? pinChallenges = null,
+    Jarvis.Orchestrator.Mail.MailErasure? mail = null) : IPrivacyStore
 {
     private RuntimeState State() => runtime.ReadAsync(x => x).GetAwaiter().GetResult();
     private List<ConversationSession> Sessions() => sessions.ListAsync().GetAwaiter().GetResult().ToList();
@@ -198,6 +200,9 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
                 WorkoutPreferences = boundary.WorkoutPreferences.Count == 0 ? null : boundary.WorkoutPreferences.Values.OrderBy(x => x.OwnerScope, StringComparer.Ordinal).ToArray(),
                 WorkoutEntries = boundary.WorkoutEntries.Values.All(x => x.DeletedAt is not null) ? null
                     : boundary.WorkoutEntries.Values.Where(x => x.DeletedAt is null).OrderBy(x => x.Date).ThenBy(x => x.Id).ToArray(),
+                // ADR 0094 §3: account metadata only; the token is never exported.
+                MailAccounts = boundary.MailAccounts.Count == 0 ? null
+                    : boundary.MailAccounts.Values.OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).Select(Jarvis.Orchestrator.Mail.MailAccounts.Export).ToArray(),
                 ForgeProtectedRecords = protectedExport,
                 ExportSensitivity = protectedExport is null ? null : ForgeProtectedRevisionExport.Sensitivity,
                 ExportStorageAdvice = protectedExport is null ? null : ForgeProtectedRevisionExport.StorageAdvice });
@@ -248,6 +253,8 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
             };
             removed = RecordingRetention.Counts(boundary.Recordings, removed);
             recordingFiles?.EraseAsync(ct).GetAwaiter().GetResult();
+            // ADR 0094 §3: read the Gmail sign-ins to revoke before deleting them; revocation starts only once the erasure is done.
+            var mailHandoff = mail?.Collect(boundary.MailAccounts.Values, boundary.Status.Epoch) ?? Jarvis.Orchestrator.Mail.MailErasureHandoff.None;
             runtime.ReplacePrivacyData(PrivacyData.EmptyAfterErase(state)); runtime.EraseGeneratedQuestions(); sessions.ReplacePrivacyData([]); workflows.ReplacePrivacyData([], []); boundary.Jobs.Clear(); deviceGrants.Clear();
             boundary.DeviceCommands.Clear();
             boundary.DeviceReceipts.Clear();
@@ -278,11 +285,13 @@ public sealed class InMemoryPrivacyStore(InMemoryRuntimeStore runtime, InMemoryS
             boundary.WorkShifts.Clear();        // ADR 0091: shifts are owner data
             boundary.WorkoutPreferences.Clear(); // ADR 0091: so are training preferences
             boundary.WorkoutEntries.Clear();     // and what the owner said about training
+            boundary.MailAccounts.Clear();       // ADR 0094: Gmail accounts and their protected sign-ins
             boundary.LabSourcePins.Clear();   // ADR 0046: erasure removes the PIN; phone approvals stay off until it is set again
             pinChallenges?.ClearAll();        // and any challenge, with its issue history, held in memory
             boundary.ForgeProtectedRecords.Clear();
             boundary.Status = new(boundary.Status.Epoch + 1, boundary.Status.Revision + 1, true, now, request.RequestId); boundary.ErasureKeyFingerprint = fingerprint;
             boundary.Jobs[request.RequestId] = new(request.RequestId, "erasure", PrivacyData.Hash("erasure:" + boundary.Status.Epoch), now, removed);
+            mail?.AfterCommit(request.RequestId, mailHandoff);   // never waits on Google
             return Task.FromResult(boundary.Status);
         }
     }

@@ -502,6 +502,28 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
             await db.WorkShifts.Where(x => x.OwnerScope == ownerScope && ((live && x.DeletedAt == null) || x.Id == id || x.RequestId == requestId)).LoadAsync(ct);
             return db.WorkShifts.Local.Where(x => x.OwnerScope == ownerScope && ((live && x.DeletedAt is null) || x.Id == id || x.RequestId == requestId)).ToArray();
         }
+        // ADR 0094 §1: Gmail accounts as this transaction sees them (committed rows merged with staged ones through the change tracker); at
+        // most three. The privacy gate and runtime row taken by every core transaction serialise the limit and label checks.
+        private async Task<IReadOnlyList<MailAccountRow>> MailRowsAsync(string ownerScope)
+        {
+            await db.MailAccounts.Where(x => x.OwnerScope == ownerScope).LoadAsync(ct);
+            return db.MailAccounts.Local.Where(x => x.OwnerScope == ownerScope && db.Entry(x).State != EntityState.Deleted).ToArray();
+        }
+        public async Task<IReadOnlyList<Jarvis.Orchestrator.Mail.MailAccountRecord>> ListMailAccountsAsync(string ownerScope) =>
+            (await MailRowsAsync(ownerScope)).Select(x => x.Contract()).OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToArray();
+        public async Task SaveMailAccountAsync(Jarvis.Orchestrator.Mail.MailAccountRecord account)
+        {
+            var rows = await MailRowsAsync(account.OwnerScope);
+            Jarvis.Orchestrator.Mail.MailAccountStorage.RequireSavable(account, rows.Select(x => x.Contract()).ToArray());
+            var row = rows.SingleOrDefault(x => x.Id == account.Id);
+            if (row is null) { row = new MailAccountRow(); row.Apply(account); db.MailAccounts.Add(row); } else row.Apply(account);
+        }
+        public async Task DeleteMailAccountAsync(string ownerScope, Guid id, int expectedRevision)
+        {
+            var row = (await MailRowsAsync(ownerScope)).SingleOrDefault(x => x.Id == id);
+            Jarvis.Orchestrator.Mail.MailAccountStorage.RequireDeletable(row?.Contract(), expectedRevision);
+            db.MailAccounts.Remove(row!);
+        }
         public async Task<WorkShift?> ReadShiftAsync(string ownerScope, Guid id) => (await ShiftsAsync(ownerScope, id: id)).SingleOrDefault()?.Contract();
         public async Task<WorkShift?> ReadShiftByRequestAsync(string ownerScope, Guid requestId) =>
             (await ShiftsAsync(ownerScope, requestId: requestId)).SingleOrDefault()?.Contract();

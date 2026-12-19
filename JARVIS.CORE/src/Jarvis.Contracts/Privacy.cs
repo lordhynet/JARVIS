@@ -1,6 +1,9 @@
 namespace Jarvis.Contracts;
 
-public sealed record PrivacyStatus(long Epoch, int Revision, bool Erased, DateTimeOffset? ErasedAt, Guid? ErasureRequestId);
+// ADR 0094 §3: only the erase reply sets UnconfirmedMailRevocations, when Google could not confirm that a Gmail sign-in deleted by the
+// erasure was revoked; it is never stored.
+public sealed record PrivacyStatus(long Epoch, int Revision, bool Erased, DateTimeOffset? ErasedAt, Guid? ErasureRequestId,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? UnconfirmedMailRevocations = null);
 public sealed record EraseCoreRequest(Guid RequestId, int ExpectedRevision, string Confirmation);
 public sealed record ReopenCoreRequest(int ExpectedRevision, string Confirmation);
 public sealed record RetentionPolicy(bool Enabled = false, int SessionDays = 180, int AnswerDays = 180, int VoiceDays = 30,
@@ -78,7 +81,9 @@ public sealed record CoreDataExport(int SchemaVersion, DateTimeOffset ExportedAt
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WorkShift>? WorkShifts = null,
     // ADR 0091 slice 2: training preferences are owner data too.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<StoredWorkoutPreferences>? WorkoutPreferences = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WorkoutEntry>? WorkoutEntries = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WorkoutEntry>? WorkoutEntries = null,
+    // ADR 0094 §3: connected Gmail accounts, as metadata only: never a token.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<MailAccountExport>? MailAccounts = null);
 
 public sealed record LearningCreationExport(Guid RequestId, long Epoch, string Status,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? CreatedAt,
