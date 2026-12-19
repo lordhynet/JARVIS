@@ -62,7 +62,7 @@ public sealed partial class RealtimeProtocolTests
             builder.UseSetting(ConfigKeys.VoiceWindowSeconds, windowSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
             // This positive-flow fixture needs room for overlapping five-minute reservations,
             // including the growing installed tool schemas. Budget-denial cases override it below.
-            builder.UseSetting(ConfigKeys.DailyLimitUsd, "3");
+            builder.UseSetting(ConfigKeys.DailyLimitUsd, "5");
             builder.ConfigureServices(services =>
             {
                 services.AddSingleton<TimeProvider>(clock);
