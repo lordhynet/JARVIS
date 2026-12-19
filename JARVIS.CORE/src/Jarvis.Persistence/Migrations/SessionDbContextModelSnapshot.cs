@@ -2340,6 +2340,44 @@ namespace Jarvis.Persistence.Migrations
                     b.ToTable("UserDomainState", (string)null);
                 });
 
+            modelBuilder.Entity("Jarvis.Persistence.WorkShiftRow", b =>
+                {
+                    b.Property<string>("OwnerScope")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("EndsAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Json")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("StartsAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("OwnerScope", "Id");
+
+                    b.HasIndex("OwnerScope", "EndsAt");
+
+                    b.HasIndex("OwnerScope", "RequestId")
+                        .IsUnique();
+
+                    b.ToTable("WorkShifts", (string)null);
+                });
+
             modelBuilder.Entity("Jarvis.Persistence.WorkflowEventRow", b =>
                 {
                     b.Property<Guid>("EventId")

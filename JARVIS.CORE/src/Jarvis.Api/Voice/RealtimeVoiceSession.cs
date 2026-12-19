@@ -380,7 +380,13 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
             if (dispatched && !settled)
             {
                 using var record = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-                try { await budget.MarkVoiceUncertainAsync(reservation.Id, record.Token); }
+                try
+                {
+                    // Nothing billable left Core: no audio was forwarded, Core asked for no response and the provider started none, so
+                    // the provider has nothing to charge and the window settles at zero. Anything else keeps the conservative hold.
+                    if (NothingBillableSent) await budget.SettleAsync(reservation.Id, 0m, 0, 0, record.Token);
+                    else await budget.MarkVoiceUncertainAsync(reservation.Id, record.Token);
+                }
                 catch { /* A missing outcome leaves the reservation charged at its maximum. */ }
             }
             if (next is not null && !passedNext)
@@ -534,6 +540,9 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
             limitReached.TrySetResult();
     }
 
+    // Audio is counted before it is forwarded, and a request before it is sent, so this can only err towards keeping the hold.
+    private bool NothingBillableSent =>
+        Interlocked.Read(ref bytes) == 0 && Volatile.Read(ref requested) == 0 && Volatile.Read(ref created) == 0;
     private bool ResponsePending => Volatile.Read(ref requested) != Volatile.Read(ref created) || Volatile.Read(ref created) != Volatile.Read(ref completed);
 
     // A code-owned goodbye: the whole captured utterance was closing words. The reply already requested at

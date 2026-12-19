@@ -113,6 +113,7 @@ internal sealed partial class TrayCompanion : ApplicationContext
         var audio = new MeteredAudio(new WindowsAudio()); window.Follow(() => (audio.Heard, audio.Spoke));
         controller = new(value, new CoreClient(value), new LocalWakeListener(), audio, new WindowsLockState(), enableHandoffs: true);
         controller.Changed += (state, text) => Post(() => SetState(state, text));
+        controller.CallEnded += why => log.Write("Call", why);
         controller.Quote += offer => Post(() => Run(async () => {
             if (new WindowsLockState().IsLocked) return;
             if (MessageBox.Show($"Serious voice costs up to £{offer.MaximumGbpForTenMinutes:0.00} for ten minutes. Core's budget limits still apply. Queue it for the next window?",

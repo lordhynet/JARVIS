@@ -11,8 +11,27 @@ using Jarvis.Windows.Client;
 
 namespace Jarvis.Windows;
 
-[ComImport, Guid("5B0D3235-4DBA-4D44-865E-8F1D0E4FD04D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-internal unsafe interface IMemoryBufferByteAccess { void GetBuffer(out byte* buffer, out uint capacity); }
+/// <summary>
+/// The bytes behind a Windows audio buffer, through its IMemoryBufferByteAccess interface. A plain C# cast to a [ComImport] interface
+/// throws InvalidCastException on a projected WinRT object in current .NET (18 Dec 2026: every call ended as the microphone started),
+/// so the interface is asked for directly on the native object and its one method called through the vtable.
+/// </summary>
+internal static unsafe class AudioBufferBytes
+{
+    private static readonly Guid Access = new("5B0D3235-4DBA-4D44-865E-8F1D0E4FD04D");
+    public static byte* Get(global::Windows.Foundation.IMemoryBufferReference reference, out uint capacity)
+    {
+        var native = ((WinRT.IWinRTObject)reference).NativeObject.ThisPtr;
+        Marshal.ThrowExceptionForHR(Marshal.QueryInterface(native, in Access, out var access));
+        try {
+            byte* bytes; uint size;
+            // Slot 3, after IUnknown's three: HRESULT GetBuffer(BYTE** value, UINT32* capacity).
+            var getBuffer = (delegate* unmanaged[Stdcall]<IntPtr, byte**, uint*, int>)(*(*(void***)access + 3));
+            Marshal.ThrowExceptionForHR(getBuffer(access, &bytes, &size));
+            capacity = size; return bytes;
+        } finally { Marshal.Release(access); }
+    }
+}
 
 internal sealed class WindowsAudio : ICompanionAudio
 {
@@ -31,6 +50,8 @@ internal sealed class WindowsAudio : ICompanionAudio
     private long playedSamples;
     public event Action<byte[]>? Captured;
     public event Action? Failed;
+    public string? LastFailure { get; private set; }
+    private void Fault(string where, string detail) { LastFailure = where + ": " + detail; started = false; faulted = true; Failed?.Invoke(); }
 
     public async Task StartAsync(CancellationToken ct)
     {
@@ -66,11 +87,11 @@ internal sealed class WindowsAudio : ICompanionAudio
     private unsafe void CaptureQuantum(AudioGraph sender, object args)
     {
         try { CaptureFrame(); }
-        catch { started = false; faulted = true; Failed?.Invoke(); }
+        catch (Exception error) { Fault("Microphone capture", CompanionController.Describe(error)); }
     }
     private void GraphFailed(AudioGraph sender, AudioGraphUnrecoverableErrorOccurredEventArgs args)
     {
-        started = false; faulted = true; Failed?.Invoke();
+        Fault("Windows audio", "the audio graph stopped (" + args.Error + ")");
     }
     private unsafe void CaptureFrame()
     {
@@ -78,7 +99,7 @@ internal sealed class WindowsAudio : ICompanionAudio
         using var frame = captured.GetFrame();
         using var buffer = frame.LockBuffer(AudioBufferAccessMode.Read);
         using var reference = buffer.CreateReference();
-        ((IMemoryBufferByteAccess)reference).GetBuffer(out var bytes, out var capacity);
+        var bytes = AudioBufferBytes.Get(reference, out var capacity);
         var length = Math.Min(buffer.Length, capacity);
         if (length == 0 || length % 4 != 0 || length > 48000) return;
         var pcm = new byte[length / 2]; var floats = (float*)bytes;
@@ -100,7 +121,7 @@ internal sealed class WindowsAudio : ICompanionAudio
     private unsafe void RenderQuantum(AudioFrameInputNode sender, FrameInputNodeQuantumStartedEventArgs args)
     {
         try { RenderFrame(sender, args); }
-        catch { started = false; faulted = true; Failed?.Invoke(); }
+        catch (Exception error) { Fault("Speaker playback", CompanionController.Describe(error)); }
     }
     private unsafe void RenderFrame(AudioFrameInputNode sender, FrameInputNodeQuantumStartedEventArgs args)
     {
@@ -108,7 +129,7 @@ internal sealed class WindowsAudio : ICompanionAudio
         using var frame = new AudioFrame((uint)(args.RequiredSamples * sizeof(float)));
         using (var buffer = frame.LockBuffer(AudioBufferAccessMode.Write))
         using (var reference = buffer.CreateReference()) {
-            ((IMemoryBufferByteAccess)reference).GetBuffer(out var bytes, out var capacity);
+            var bytes = AudioBufferBytes.Get(reference, out var capacity);
             var count = Math.Min(args.RequiredSamples, (int)capacity / sizeof(float)); var floats = (float*)bytes;
             lock (playback) {
                 for (var i = 0; i < count; i++) {
