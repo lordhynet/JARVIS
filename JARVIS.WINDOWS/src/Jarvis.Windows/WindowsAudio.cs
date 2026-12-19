@@ -35,6 +35,11 @@ internal static unsafe class AudioBufferBytes
 
 internal sealed class WindowsAudio : ICompanionAudio
 {
+    /// <summary>
+    /// Reply audio Windows may hold before it is played: two minutes of 24 kHz 16-bit mono. The realtime service sends a reply faster
+    /// than it is spoken, so a few seconds of room (the old 4 s) ended every longer answer with "Audio playback cannot keep up" (19 Dec 2026).
+    /// </summary>
+    internal const int PlaybackLimitBytes = 24000 * 2 * 120;
     private readonly SemaphoreSlim setup = new(1);
     private readonly object playback = new();
     private readonly Queue<(string Item, byte[] Bytes)> queue = new();
@@ -114,7 +119,7 @@ internal sealed class WindowsAudio : ICompanionAudio
     {
         if (!started || pcm.Length == 0 || pcm.Length % 2 != 0) return;
         lock (playback) {
-            if (buffered + pcm.Length > 192000) throw new IOException("Audio playback cannot keep up.");
+            if (buffered + pcm.Length > PlaybackLimitBytes) throw new IOException("Audio playback cannot keep up.");
             queue.Enqueue((itemId, pcm.ToArray())); buffered += pcm.Length;
         }
     }
