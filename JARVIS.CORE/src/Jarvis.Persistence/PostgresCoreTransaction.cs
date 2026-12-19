@@ -517,9 +517,15 @@ public sealed class PostgresCoreTransaction(IDbContextFactory<SessionDbContext> 
         public async Task<int> PruneShiftsAsync(string ownerScope, DateTimeOffset endedBy)
         {
             await db.WorkShifts.Where(x => x.OwnerScope == ownerScope && x.EndsAt <= endedBy).LoadAsync(ct);
-            var gone = db.WorkShifts.Local.Where(x => x.OwnerScope == ownerScope && x.EndsAt <= endedBy && db.Entry(x).State != EntityState.Deleted).ToArray();
-            db.WorkShifts.RemoveRange(gone);
-            return gone.Length;
+            var changed = 0;
+            foreach (var row in db.WorkShifts.Local.Where(x => x.OwnerScope == ownerScope && x.EndsAt <= endedBy && db.Entry(x).State != EntityState.Deleted).ToArray())
+            {
+                var shift = row.Contract(); var kept = Jarvis.Orchestrator.Shifts.WorkShifts.Pruned(shift, endedBy);
+                if (ReferenceEquals(kept, shift)) continue;
+                if (kept is null) db.WorkShifts.Remove(row); else row.Apply(kept);
+                changed++;
+            }
+            return changed;
         }
         public async Task<StoredWorkoutPreferences?> ReadWorkoutPreferencesAsync(string ownerScope) =>
             (await db.WorkoutPreferences.FindAsync([ownerScope], ct))?.Contract();

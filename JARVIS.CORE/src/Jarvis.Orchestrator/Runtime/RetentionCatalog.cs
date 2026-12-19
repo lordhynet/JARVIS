@@ -107,7 +107,7 @@ public static class RetentionCatalog
         ["ForgeRealtimeBindings"] = Aged(Sweep), ["ForgePendingStarts"] = Aged(Sweep), ["ForgeEndedStarts"] = Aged(Sweep),
         ["ForgeWindowAttributions"] = Aged(Sweep),
         ["AgentRuns"] = Aged("ArtifactDays (" + Sweep + ")"), ["AgentTasks"] = Aged(Sweep),
-        ["AgentVoiceReviews"] = Aged(Sweep), ["GoalVoiceReviews"] = Aged(Sweep), ["DeviceVoiceAuthorities"] = Aged(Sweep),
+        ["AgentVoiceReviews"] = Aged(Sweep), ["GoalVoiceReviews"] = Aged(Sweep), ["RecipeVoiceRequests"] = Aged(Sweep), ["DeviceVoiceAuthorities"] = Aged(Sweep),
         ["ContextMemories"] = Aged(Sweep), ["Tools"] = Aged(Sweep),
         ["CoachingAttempts"] = Aged("AnswerDays (" + Sweep + ")"), ["TrainingAttempts"] = Aged("AnswerDays (" + Sweep + ")"),
         ["VoiceTurns"] = Aged("VoiceDays (" + Sweep + ")"),

@@ -35,10 +35,12 @@ public sealed class RuntimeVoiceTurnRow
     public string? TimingJson { get; set; }
     // ADR 0056 §4a R3: the remembered-interview question this turn belongs to (null for every other turn).
     public Guid? InterviewQuestionId { get; set; }
+    // ADR 0089 §7: the owner's recipe change number when this speech was captured (null on turns from before it was kept).
+    public long? RecipeChangeNumber { get; set; }
     public VoiceTurn Contract() => new(Id, SessionId, Role, Text, SpeechSeconds, DateTimeOffset.Parse(AtText, System.Globalization.CultureInfo.InvariantCulture), Restricted,
-        TimingJson is null ? null : JsonSerializer.Deserialize<SpeechTiming>(TimingJson), InterviewQuestionId);
+        TimingJson is null ? null : JsonSerializer.Deserialize<SpeechTiming>(TimingJson), InterviewQuestionId, RecipeChangeNumber);
     public static RuntimeVoiceTurnRow From(VoiceTurn value) => new() { Id = value.Id, SessionId = value.SessionId, Role = value.Role, Text = value.Text,
-        SpeechSeconds = value.SpeechSeconds, At = value.At.ToUniversalTime(), AtText = value.At.ToString("O", System.Globalization.CultureInfo.InvariantCulture), Restricted = value.Restricted, TimingJson = value.Timing is null ? null : JsonSerializer.Serialize(value.Timing), InterviewQuestionId = value.InterviewQuestionId };
+        SpeechSeconds = value.SpeechSeconds, At = value.At.ToUniversalTime(), AtText = value.At.ToString("O", System.Globalization.CultureInfo.InvariantCulture), Restricted = value.Restricted, TimingJson = value.Timing is null ? null : JsonSerializer.Serialize(value.Timing), InterviewQuestionId = value.InterviewQuestionId, RecipeChangeNumber = value.RecipeChangeNumber };
 }
 internal static class RuntimeHotModel
 {

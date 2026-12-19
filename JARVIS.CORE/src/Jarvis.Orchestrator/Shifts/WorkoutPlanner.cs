@@ -80,7 +80,11 @@ public static class WorkoutPlanner
             var activity = activities.FirstOrDefault(a => a.NeedsArrangement && a.Name.Equals(s!.Activity?.Trim(), StringComparison.OrdinalIgnoreCase));
             Guard.Require(activity is not null, 400, "A free slot names an activity that needs a partner or booking.");
             Guard.Require(s!.LocalStart.Ticks % TimeSpan.TicksPerMinute == 0 && s.LocalStart.Year is >= 2000 and <= 2100, 400, "A free slot is a whole-minute time.");
-            return new ArrangedSlot(activity!.Name, DateTime.SpecifyKind(s.LocalStart, DateTimeKind.Unspecified));
+            var local = DateTime.SpecifyKind(s.LocalStart, DateTimeKind.Unspecified);
+            // A free slot is a fixed time the owner gave (review E408-2): one the spring change skips is refused, never moved an hour on.
+            Guard.Require(!zone.IsInvalidTime(local), 400, string.Create(CultureInfo.InvariantCulture,
+                $"A free slot at {Clock(local)} on {local:d MMMM yyyy} doesn't exist: the clocks go forward. Give another time."));
+            return new ArrangedSlot(activity!.Name, local);
         }).OrderBy(s => s.LocalStart).ThenBy(s => s.Activity, StringComparer.Ordinal).ToList();
         return p with { TimeZone = zone.Id, Activities = activities, Calisthenics = exercises, ArrangedSlots = slots };
     }
@@ -117,14 +121,32 @@ public static class WorkoutPlanner
             return ShiftsOn(d).Any(s => Prep(s).End > bedtime) ? byShift : Min(bedtime, byShift);
         }
 
-        var done = records.Where(r => r.State == "done").OrderBy(r => r.StartsAt).ThenBy(r => r.Activity, StringComparer.Ordinal).ToList();
-        var mains = done.Where(r => r.Activity != Calisthenics)
-            .Select(r => new Main(r.StartsAt, r.StartsAt.AddMinutes(r.Minutes), r.Activity, r.Intensity == "hard", DateOf(r.StartsAt))).ToList();
-        var placed = new Dictionary<(DateOnly Week, string Activity), int>();
-        foreach (var r in done.Where(r => r.Activity != Calisthenics)) Bump(placed, (Monday(DateOf(r.StartsAt)), r.Activity));
-        var restDays = RestDays(p, live, done, from, days, DateOf);
+        // Review E408-1: one rule says which waking day an instant belongs to, for what was done and what is placed alike. A waking day
+        // runs from the end of the night before (the previous day's limit) to its own limit, so a session after a late shift stays with
+        // the shift's day for its recovery, its daily count, its week and the rest-day choice. Limits depend only on the shifts and the
+        // owner's rules, so the answer is the same however many days a plan covers. Review E408-3: an instant is never moved forward
+        // to tomorrow. A session done on the evening of day d after its bedtime (8 hours' sleep, an early shift tomorrow, the spring
+        // clock change) is still day d's: it happened before that night's sleep.
+        DateOnly WakingDay(DateTimeOffset at)
+        {
+            var d = DateOf(at);
+            return at < Limit(d.AddDays(-1)) ? d.AddDays(-1) : d;
+        }
+        TimeSpan TravelFor(WorkoutRecord r) => r.Activity == Calisthenics ? TimeSpan.Zero : gymTravel;
 
-        var previousEnd = ShiftsOn(from.AddDays(-1)).Select(s => Prep(s).End).DefaultIfEmpty(DateTimeOffset.MinValue).Max();
+        var done = records.Where(r => r.State == "done").OrderBy(r => r.StartsAt).ThenBy(r => r.Activity, StringComparer.Ordinal)
+            .Select(r => (Record: r, Day: WakingDay(r.StartsAt))).ToList();
+        var mains = done.Where(r => r.Record.Activity != Calisthenics)
+            .Select(r => new Main(r.Record.StartsAt, r.Record.StartsAt.AddMinutes(r.Record.Minutes), r.Record.Activity, r.Record.Intensity == "hard", r.Day)).ToList();
+        var placed = new Dictionary<(DateOnly Week, string Activity), int>();
+        foreach (var r in done.Where(r => r.Record.Activity != Calisthenics)) Bump(placed, (Monday(r.Day), r.Record.Activity));
+        var restDays = RestDays(p, live, done.Where(r => r.Record.Activity != Calisthenics).Select(r => r.Day).ToHashSet(), from, days, DateOf);
+
+        // The night before the plan: its shifts and anything done that waking day, so a plan for today alone wakes as late as one that
+        // also covers yesterday.
+        var previousEnd = ShiftsOn(from.AddDays(-1)).Select(s => Prep(s).End)
+            .Concat(done.Where(r => r.Day == from.AddDays(-1)).Select(r => r.Record.StartsAt.AddMinutes(r.Record.Minutes) + TravelFor(r.Record)))
+            .DefaultIfEmpty(DateTimeOffset.MinValue).Max();
         var plan = new List<WorkoutDay>();
         for (var i = 0; i < days; i++)
         {
@@ -137,13 +159,11 @@ public static class WorkoutPlanner
             var limit = Limit(d);
             var items = new List<WorkoutItem>();
             var busy = live.Select(Prep).Where(s => s.End > wake && s.Start < limit).ToList();
-            // A waking day owns what starts from the end of the night before it (the previous day's limit) to its own limit, so a session
-            // done before the usual wake is today's and one after a late shift stays with the shift's day.
-            var dayStart = Min(Limit(d.AddDays(-1)), wake);
-            var dayRecords = done.Where(r => r.StartsAt >= dayStart && r.StartsAt < Max(limit, wake)).ToList();
+            // What was done this waking day: before the usual wake is today's, after a late shift stays with the shift's day.
+            var dayRecords = done.Where(r => r.Day == d).Select(r => r.Record).ToList();
             foreach (var r in dayRecords)
             {
-                var travel = r.Activity == Calisthenics ? TimeSpan.Zero : gymTravel;
+                var travel = TravelFor(r);
                 busy.Add(new(r.StartsAt - travel, r.StartsAt.AddMinutes(r.Minutes) + travel));
                 items.Add(new(r.Activity == Calisthenics ? "calisthenics" : "session", r.Activity, Local(r.StartsAt, zone), r.Minutes, r.Intensity, r.StartsAt, "done", "Done."));
             }
@@ -158,7 +178,7 @@ public static class WorkoutPlanner
             var allowed = rest ? 0 : Math.Max(0, p.SessionsPerDay - dayRecords.Count(r => r.Activity != Calisthenics));
             if (quickReturn) allowed = Math.Min(allowed, 1);
             bool Allowed(WorkoutActivity a) => !((quickReturn && a.Intensity != "easy") || (isTired && a.Intensity == "hard"));
-            var todayMains = mains.Where(m => m.Start >= dayStart && m.Start < Max(limit, wake)).ToList();
+            var todayMains = mains.Where(m => m.Day == d).ToList();
             var floor = Max(wake, now);
 
             // Owner-given free slots first: the planner fits the activity there, and the owner arranges it.
@@ -212,7 +232,10 @@ public static class WorkoutPlanner
             foreach (var s in today)
                 items.Add(new("shift", "Shift", Local(s.StartsAt, zone), s.Minutes, "", s.StartsAt, "planned",
                     $"Shift from {Clock(Local(s.StartsAt, zone))} to {Clock(Local(s.EndsAt, zone))}."));
-            var lastBusy = busy.Where(b => b.Start < Max(limit, wake)).Select(b => b.End).DefaultIfEmpty(wake).Max();
+            // Review E408-3: everything done this waking day ends the night, even a session started after bedtime, as the seed for a
+            // one-day plan does above, so a plan for today alone and one that also covers yesterday wake at the same time.
+            var lastBusy = busy.Where(b => b.Start < Max(limit, wake)).Select(b => b.End)
+                .Concat(dayRecords.Select(r => r.StartsAt.AddMinutes(r.Minutes) + TravelFor(r))).DefaultIfEmpty(wake).Max();
             previousEnd = Max(lastBusy, today.Select(s => Prep(s).End).DefaultIfEmpty(DateTimeOffset.MinValue).Max());
             plan.Add(new(d, Local(wake, zone), Local(Max(limit, lastBusy), zone), rest, note,
                 items.OrderBy(x => x.StartsAt).ThenBy(x => x.Kind, StringComparer.Ordinal).ToList()));
@@ -273,12 +296,11 @@ public static class WorkoutPlanner
     /// The rest days: in each Monday-to-Sunday week the plan touches, the days with the most shift time (earliest first on a tie), never one
     /// with a session already done. The choice depends only on the shifts, so a daily replan keeps the same rest day.
     /// </summary>
-    private static HashSet<DateOnly> RestDays(WorkoutPreferences p, List<WorkShift> live, List<WorkoutRecord> done, DateOnly from, int days,
+    private static HashSet<DateOnly> RestDays(WorkoutPreferences p, List<WorkShift> live, HashSet<DateOnly> doneDays, DateOnly from, int days,
         Func<DateTimeOffset, DateOnly> dateOf)
     {
         var rest = new HashSet<DateOnly>();
         if (p.RestDaysPerWeek == 0) return rest;
-        var doneDays = done.Where(r => r.Activity != Calisthenics).Select(r => dateOf(r.StartsAt)).ToHashSet();
         for (var week = Monday(from); week <= from.AddDays(days - 1); week = week.AddDays(7))
         {
             var weekStart = week;
