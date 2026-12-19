@@ -10,7 +10,7 @@ public sealed record UsageReservationRequest(Guid Id, Guid RunId, string Model, 
 // Enforced = false (owner decision, 19 December 2026: prepaid provider credit is the spending limit) turns off every spending
 // refusal: the USD day/month/lane limits, the GBP ceiling, the Serious daily cap, the Forge allowance and the legacy-charge
 // classification gate. Reservations, GBP commitments and provider attempts are still written, so usage stays visible, and the
-// global pause, replay and reconciliation guards still apply.
+// global pause, replay, reconciliation and Serious confirmed-estimate guards still apply.
 public sealed record BudgetLimits(decimal DailyUsd, decimal MonthlyUsd, decimal BackgroundUsd, decimal VoiceUsd = 30,
     decimal InteractiveUsd = 5, decimal? VoiceSeriousDailyGbp = null, decimal? ForgeMonthlyGbp = null, bool Enforced = true);
 
@@ -59,10 +59,11 @@ public sealed class UsageBudget(IRuntimeStore store, TimeProvider clock, IBudget
         Guard.Require(!enforced || GbpBudgetRules.Unclassified(s, now) == 0, 503, "Legacy AI charges require explicit owner classification before new paid dispatch.");
         var gbp = GbpBudgetRules.Convert(maximum, policy);
         Guard.Require(mode is null || Enum.IsDefined(mode.Value), 400, "Unknown voice reservation mode.");
+        // Review E418-1: the confirmed-estimate check is the owner's consent to a Serious price, not a spending limit, so it always runs.
+        Guard.Require(mode != VoiceMode.Serious || confirmedWindowGbp is null || gbp <= confirmedWindowGbp, 409,
+            "The Serious voice estimate has increased. Review the current estimate before continuing.");
         if (enforced && mode == VoiceMode.Serious)
         {
-            Guard.Require(confirmedWindowGbp is null || gbp <= confirmedWindowGbp, 409,
-                "The Serious voice estimate has increased. Review the current estimate before continuing.");
             Guard.Require(limits.VoiceSeriousDailyGbp is > 0 and <= 200, 503, "Configure a positive Serious voice daily GBP cap.");
             var today = now.UtcDateTime.Date;
             var seriousGbp = s.UsageReservations.Values.Where(entry => entry.VoiceMode == VoiceMode.Serious && entry.At.UtcDateTime.Date == today)
