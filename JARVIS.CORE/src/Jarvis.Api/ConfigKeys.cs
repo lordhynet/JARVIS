@@ -26,6 +26,8 @@ public static class ConfigKeys
     public const string DailyLimitUsd = PaidAiPrefix + "DailyLimitUsd";
     public const string MonthlyLimitUsd = PaidAiPrefix + "MonthlyLimitUsd";
     public const string BackgroundLimitUsd = PaidAiPrefix + "BackgroundLimitUsd";
+    // Owner switch (19 December 2026): false turns off Core's spending limits; prepaid provider credit is then the only limit.
+    public const string BudgetEnforced = PaidAiPrefix + "BudgetEnforced";
     public const string VoiceLimitUsd = "AI:VoiceLimitUsd";
     public const string InteractiveLimitUsd = "AI:InteractiveLimitUsd";
 

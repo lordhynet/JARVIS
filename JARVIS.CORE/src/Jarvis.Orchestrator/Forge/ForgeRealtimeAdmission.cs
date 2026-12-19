@@ -180,7 +180,7 @@ public sealed class ForgeRealtimeAdmission(ICoreTransaction transaction, IForgeA
         Guard.Require(!VoiceAccessRules.Restricted(writes.Runtime, sessionId), 403, "Unlock before continuing Forge practice.");
         await RequireContinuityAsync(writes, feature.Snapshot, binding, window);   // before any new paid Forge reservation
         await RequireCurrentAsync(writes, feature, binding);
-        Guard.Require(request.Limits.ForgeMonthlyGbp is > 0 and <= 200, 503,
+        Guard.Require(!request.Limits.Enforced || request.Limits.ForgeMonthlyGbp is > 0 and <= 200, 503,
             "Configure a positive Forge monthly GBP allowance before paid Forge practice. Offline and unpaid practice remain available.");
         return binding;
     }

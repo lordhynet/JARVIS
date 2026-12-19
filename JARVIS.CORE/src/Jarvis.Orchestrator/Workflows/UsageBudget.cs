@@ -7,8 +7,12 @@ namespace Jarvis.Orchestrator.Workflows;
 public sealed record UsageReservationRequest(Guid Id, Guid RunId, string Model, decimal Maximum, BudgetLimits Limits, UsageLane Lane,
     string Provider, VoiceMode? Mode, ModelRoute? Route, decimal? ConfirmedWindowGbp, string? Programme);
 
+// Enforced = false (owner decision, 19 December 2026: prepaid provider credit is the spending limit) turns off every spending
+// refusal: the USD day/month/lane limits, the GBP ceiling, the Serious daily cap, the Forge allowance and the legacy-charge
+// classification gate. Reservations, GBP commitments and provider attempts are still written, so usage stays visible, and the
+// global pause, replay and reconciliation guards still apply.
 public sealed record BudgetLimits(decimal DailyUsd, decimal MonthlyUsd, decimal BackgroundUsd, decimal VoiceUsd = 30,
-    decimal InteractiveUsd = 5, decimal? VoiceSeriousDailyGbp = null, decimal? ForgeMonthlyGbp = null);
+    decimal InteractiveUsd = 5, decimal? VoiceSeriousDailyGbp = null, decimal? ForgeMonthlyGbp = null, bool Enforced = true);
 
 // The existing PostgreSQL runtime row lock serializes reservations across hosts/devices.
 // Unknown outcomes retain their maximum charge; a crashed caller never refunds money.
@@ -42,7 +46,8 @@ public sealed class UsageBudget(IRuntimeStore store, TimeProvider clock, IBudget
     public static UsageReservation Reserve(RuntimeState s, UsageReservationRequest request, GbpBudgetPolicy policy, DateTimeOffset now)
     {
         var (id, runId, model, maximum, limits, lane, provider, mode, route, confirmedWindowGbp, programme) = request;
-        Guard.Require(maximum > 0 && limits.DailyUsd > 0 && limits.MonthlyUsd > 0,
+        var enforced = limits.Enforced;
+        Guard.Require(maximum > 0 && (!enforced || limits.DailyUsd > 0 && limits.MonthlyUsd > 0),
             503, "Configure positive paid AI budgets and token rates before enabling the provider.");
         Guard.Require(programme is null or UsageProgrammes.Forge, 400, "Unknown usage programme attribution.");
         Guard.Require(!s.AgentControls.EffectivePaidAiPaused, 503, "Paid AI is globally paused.");
@@ -51,10 +56,10 @@ public sealed class UsageBudget(IRuntimeStore store, TimeProvider clock, IBudget
         Guard.Require(!s.UsageReservations.Values.Any(x => x.ReconciliationRequired), 503,
             "A provider rate or usage mismatch requires reconciliation before further paid work.");
         GbpBudgetRules.Validate(policy, now); GbpBudgetRules.BindScope(s, policy);
-        Guard.Require(GbpBudgetRules.Unclassified(s, now) == 0, 503, "Legacy AI charges require explicit owner classification before new paid dispatch.");
+        Guard.Require(!enforced || GbpBudgetRules.Unclassified(s, now) == 0, 503, "Legacy AI charges require explicit owner classification before new paid dispatch.");
         var gbp = GbpBudgetRules.Convert(maximum, policy);
         Guard.Require(mode is null || Enum.IsDefined(mode.Value), 400, "Unknown voice reservation mode.");
-        if (mode == VoiceMode.Serious)
+        if (enforced && mode == VoiceMode.Serious)
         {
             Guard.Require(confirmedWindowGbp is null || gbp <= confirmedWindowGbp, 409,
                 "The Serious voice estimate has increased. Review the current estimate before continuing.");
@@ -66,9 +71,9 @@ public sealed class UsageBudget(IRuntimeStore store, TimeProvider clock, IBudget
                 .Sum(entry => entry!.AccountedGbp ?? entry.ReservedGbp);
             Guard.Require(seriousGbp + gbp <= limits.VoiceSeriousDailyGbp, 429, "Serious voice daily GBP cap reached.", VoiceEndReasons.SeriousDailyCap);
         }
-        Guard.Require(GbpBudgetRules.Committed(s, policy, now) + gbp <= GbpBudgetRules.Ceiling(s, policy, now),
+        Guard.Require(!enforced || GbpBudgetRules.Committed(s, policy, now) + gbp <= GbpBudgetRules.Ceiling(s, policy, now),
             429, "GBP AI budget exhausted. A valid production approval is required above £100; £200 is the hard maximum.", VoiceEndReasons.GbpBudgetCeiling);
-        if (programme == UsageProgrammes.Forge)
+        if (enforced && programme == UsageProgrammes.Forge)
         {
             // The Forge allowance is a narrower sub-cap checked under the same runtime lock as the global ceiling above;
             // it can only refuse work, never raise what the global policy permits. Unsettled charges count at their maximum.
@@ -87,7 +92,7 @@ public sealed class UsageBudget(IRuntimeStore store, TimeProvider clock, IBudget
         var day = s.UsageReservations.Values.Where(r => r.At.UtcDateTime.Date == now.UtcDateTime.Date).Sum(Cost);
         var laneCost = s.UsageReservations.Values.Where(r => r.At.Year == now.Year && r.At.Month == now.Month && r.Lane == lane).Sum(Cost);
         var laneLimit = lane switch { UsageLane.Voice => limits.VoiceUsd, UsageLane.Interactive => limits.InteractiveUsd, _ => limits.BackgroundUsd };
-        Guard.Require(laneLimit > 0 && day + maximum <= limits.DailyUsd && month + maximum <= limits.MonthlyUsd && laneCost + maximum <= laneLimit,
+        Guard.Require(!enforced || laneLimit > 0 && day + maximum <= limits.DailyUsd && month + maximum <= limits.MonthlyUsd && laneCost + maximum <= laneLimit,
             429, "Paid AI budget exhausted. Existing results and unpaid practice remain available.");
         var reservation = new UsageReservation(id, runId, model, now, maximum, Lane: lane, Provider: provider, VoiceMode: mode, Programme: programme);
         s.UsageReservations.Add(id, reservation);
