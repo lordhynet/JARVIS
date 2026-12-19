@@ -785,7 +785,7 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
     {
         "invalid_value", "invalid_type", "invalid_event", "invalid_json", "unknown_parameter", "missing_required_parameter", "unsupported_value",
         "decimal_below_min_value", "decimal_above_max_value", "integer_below_min_value", "integer_above_max_value", "string_above_max_length",
-        "string_below_min_length", "array_above_max_length", "array_below_min_length", "invalid_api_key", "insufficient_quota",
+        "string_below_min_length", "array_above_max_length", "array_below_min_length", "invalid_api_key", "expired_secret_key", "insufficient_quota",
         "rate_limit_exceeded", "model_not_found", "session_expired", "session_not_found", "item_not_found", "invalid_item_id",
         "conversation_already_has_active_response", "response_cancel_not_active", "input_audio_buffer_commit_empty", "server_error",
     };
