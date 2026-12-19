@@ -120,7 +120,7 @@ public sealed partial class RealtimeProtocolTests
         var firstReservation = Assert.Single(await runtime.ReadAsync(s => s.UsageReservations.Values.ToArray(), ct));
         var toolBytes = JsonSerializer.SerializeToUtf8Bytes(CoreVoiceTools.Definitions).Length;
         var turns = new VoiceWindowLimits(windowSeconds).MaxTurns;
-        Assert.Equal(turns * (Encoding.UTF8.GetByteCount(firstPrompt) + toolBytes + 4096m + 5120m + 256m) / 1_000_000m
+        Assert.Equal(turns * (Encoding.UTF8.GetByteCount(firstPrompt) + toolBytes + 4096m + 5120m + 1500m) / 1_000_000m
             + windowSeconds / 60m * .02m, firstReservation.ReservedUsd);
         preparation.Fire();
         Assert.Same(second, await providers.Connected.Reader.ReadAsync(ct));

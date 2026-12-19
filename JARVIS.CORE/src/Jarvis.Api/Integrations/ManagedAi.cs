@@ -48,6 +48,7 @@ public sealed class ManagedAi(IHttpClientFactory clients, IConfiguration config,
         return new(seconds);
     }
     internal RealtimeTurnDetection VoiceTurnDetection() => RealtimeTurnDetection.Read(config);
+    internal RealtimeInputAudio VoiceInputAudio() => RealtimeInputAudio.Read(config);
     public (string Model, decimal PerMinute, string ApiKey) TranscriptionRates() { var rates = rateCards.ReadTranscription(); budget.RequireConfigured(); return rates; }
     public BudgetLimits Limits => new(config.GetValue(ConfigKeys.DailyLimitUsd, 2m), config.GetValue(ConfigKeys.MonthlyLimitUsd, 50m),
         config.GetValue(ConfigKeys.BackgroundLimitUsd, 15m), config.GetValue(ConfigKeys.VoiceLimitUsd, 30m),
@@ -74,6 +75,7 @@ public sealed class ManagedAi(IHttpClientFactory clients, IConfiguration config,
         RealtimeOutput();
         RealtimeWindow();
         VoiceTurnDetection();
+        VoiceInputAudio();
         var reviewed = ReviewedRealtime(mode);
         budget.RequireConfigured();
         return reviewed;
