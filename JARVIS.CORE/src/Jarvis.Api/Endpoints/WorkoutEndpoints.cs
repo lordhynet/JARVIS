@@ -13,5 +13,12 @@ public static class WorkoutEndpoints
         workouts.MapPut("/preferences", (SaveWorkoutPreferencesRequest request, WorkoutService service, CancellationToken ct) =>
             service.SavePreferencesAsync(request, ct));
         workouts.MapGet("/plan", (DateOnly? from, int? days, WorkoutService service, CancellationToken ct) => service.PlanAsync(from, days, ct));
+        workouts.MapGet("/log", (WorkoutService service, CancellationToken ct) => service.ListEntriesAsync(ct));
+        workouts.MapPost("/log", (RecordWorkoutRequest request, WorkoutService service, CancellationToken ct) => service.RecordAsync(request, ct));
+        workouts.MapDelete("/log/{id:guid}", async (Guid id, WorkoutService service, CancellationToken ct) =>
+        {
+            await service.RemoveEntryAsync(id, ct);
+            return Results.NoContent();
+        });
     }
 }
