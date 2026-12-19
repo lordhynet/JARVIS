@@ -61,7 +61,8 @@ public interface IGoogleMailClient
     /// <summary>A fresh access token, or null when Google refuses the refresh token (<c>invalid_grant</c>): the account needs signing in again.</summary>
     Task<GoogleTokens?> RefreshAsync(string refreshToken, CancellationToken ct);
     /// <summary>The mailbox address from Gmail's profile endpoint (<c>users/me/profile</c>), read with the given access token.</summary>
-    Task<string> ProfileAddressAsync(string accessToken, CancellationToken ct);
+    /// <summary>The mailbox address, or null when Google refuses the access token (HTTP 401).</summary>
+    Task<string?> ProfileAddressAsync(string accessToken, CancellationToken ct);
     /// <summary>Asks Google once to revoke a token, with a short timeout. True only when Google confirmed it. Never throws.</summary>
     Task<bool> RevokeAsync(string token, CancellationToken ct);
 }

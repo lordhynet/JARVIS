@@ -50,11 +50,12 @@ public sealed class GoogleMailClient(IHttpClientFactory clients, IMailGoogleSett
         return Tokens(json);
     }
 
-    public async Task<string> ProfileAddressAsync(string accessToken, CancellationToken ct)
+    public async Task<string?> ProfileAddressAsync(string accessToken, CancellationToken ct)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, ProfileEndpoint);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
         var (status, json) = await SendAsync(request, ct);
+        if (status == HttpStatusCode.Unauthorized) return null;   // E421-1: a refused access token, told apart from an outage
         Guard.Require(status == HttpStatusCode.OK && json is { ValueKind: JsonValueKind.Object } body && body.TryGetProperty("emailAddress", out var address) &&
             address.ValueKind == JsonValueKind.String, 502, Unavailable);
         return json!.Value.GetProperty("emailAddress").GetString()!;

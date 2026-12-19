@@ -88,8 +88,10 @@ public sealed class MailAccessTokens(TimeProvider clock)
 public sealed class MailRevocations(IGoogleMailClient google)
 {
     private const int KeptErasures = 4;
-    private static readonly TimeSpan EraseWait = TimeSpan.FromSeconds(15);
-    private readonly ConcurrentDictionary<Guid, Task<int>> erasures = new();
+    private readonly ConcurrentDictionary<Guid, (Task<int> Running, int Total, long Sequence)> erasures = new();
+    private long sequence;
+    /// <summary>How long an erasure reply waits for Google before counting every revocation still running as unconfirmed.</summary>
+    public TimeSpan EraseWait { get; init; } = TimeSpan.FromSeconds(15);
 
     public async Task<bool> RevokeAsync(string? token)
     {
@@ -106,16 +108,22 @@ public sealed class MailRevocations(IGoogleMailClient google)
     {
         var tokens = handoff.Tokens; var unreadable = handoff.Unreadable;
         if (tokens.Count == 0 && unreadable == 0) return;
-        erasures[requestId] = Task.Run(async () => unreadable + (await Task.WhenAll(tokens.Select(RevokeAsync))).Count(confirmed => !confirmed));
-        foreach (var old in erasures.Keys.Where(x => x != requestId).Take(Math.Max(0, erasures.Count - KeptErasures)).ToArray()) erasures.TryRemove(old, out _);
+        erasures[requestId] = (Task.Run(async () => unreadable + (await Task.WhenAll(tokens.Select(RevokeAsync))).Count(confirmed => !confirmed)),
+            tokens.Count + unreadable, Interlocked.Increment(ref sequence));
+        // E421-2: the oldest kept results go first.
+        foreach (var old in erasures.Where(x => x.Key != requestId).OrderBy(x => x.Value.Sequence).Take(Math.Max(0, erasures.Count - KeptErasures)).Select(x => x.Key).ToArray())
+            erasures.TryRemove(old, out _);
     }
 
-    /// <summary>How many sign-ins deleted by this erasure Google didn't confirm as revoked; null when it deleted none.</summary>
+    /// <summary>
+    /// How many sign-ins deleted by this erasure Google didn't confirm as revoked; null when it deleted none. When Google hasn't answered
+    /// within <see cref="EraseWait"/>, every one of them counts as unconfirmed (E421-2), never as none.
+    /// </summary>
     public async Task<int?> UnconfirmedAfterErasureAsync(Guid requestId, CancellationToken ct)
     {
-        if (!erasures.TryGetValue(requestId, out var running)) return null;
-        try { return await running.WaitAsync(EraseWait, ct); }
-        catch (TimeoutException) { return null; }
+        if (!erasures.TryGetValue(requestId, out var entry)) return null;
+        try { return await entry.Running.WaitAsync(EraseWait, ct); }
+        catch (TimeoutException) { return entry.Total; }
     }
 }
 

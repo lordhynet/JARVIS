@@ -70,6 +70,37 @@ public sealed partial class PostgresSessionTests
 }
 
 /// <summary>A stand-in for Google's token, profile and revoke endpoints. Nothing here reaches the network.</summary>
+public sealed class MailRevocationTests
+{
+    private sealed class SlowGoogle(TimeSpan delay) : IGoogleMailClient
+    {
+        public async Task<bool> RevokeAsync(string token, CancellationToken ct) { await Task.Delay(delay, CancellationToken.None); return true; }
+        public Task<GoogleTokens> ExchangeCodeAsync(string code, string verifier, CancellationToken ct) => throw new NotSupportedException();
+        public Task<GoogleTokens?> RefreshAsync(string refreshToken, CancellationToken ct) => throw new NotSupportedException();
+        public Task<string?> ProfileAddressAsync(string accessToken, CancellationToken ct) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task An_erasure_whose_revocations_outlast_the_wait_reports_every_one_unconfirmed()
+    {
+        var revocations = new MailRevocations(new SlowGoogle(TimeSpan.FromSeconds(5))) { EraseWait = TimeSpan.FromMilliseconds(200) };
+        var request = Guid.NewGuid();
+        revocations.StartErasure(request, new MailErasureHandoff(["one", "two"], 1));
+        Assert.Equal(3, await revocations.UnconfirmedAfterErasureAsync(request, CancellationToken.None));
+        Assert.Null(await revocations.UnconfirmedAfterErasureAsync(Guid.NewGuid(), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Kept_erasure_results_drop_the_oldest_first()
+    {
+        var revocations = new MailRevocations(new SlowGoogle(TimeSpan.Zero));
+        var requests = Enumerable.Range(0, 8).Select(_ => Guid.NewGuid()).ToArray();
+        foreach (var request in requests) revocations.StartErasure(request, new MailErasureHandoff(["token"], 0));
+        foreach (var request in requests[..4]) Assert.Null(await revocations.UnconfirmedAfterErasureAsync(request, CancellationToken.None));
+        foreach (var request in requests[4..]) Assert.Equal(0, await revocations.UnconfirmedAfterErasureAsync(request, CancellationToken.None));
+    }
+}
+
 public sealed class FakeGoogle
 {
     public sealed record Call(string Method, string Url, string? Bearer, IReadOnlyDictionary<string, string> Form);
@@ -265,11 +296,23 @@ public sealed class MailAccountTests
         using (var checkedNow = await browser.PostAsync($"/api/mail/accounts/{again.Id}/check", null)) rotated = (await checkedNow.Content.ReadFromJsonAsync<MailAccountView>())!;
         Assert.Equal((MailAccounts.Connected, 3), (rotated.State, rotated.Revision));
 
-        // Google refuses the stored sign-in: the account says "sign in again" and holds no token.
-        host.Services.GetRequiredService<MailAccessTokens>().Clear();
+        // E421-1: Google refuses the access token held in memory (401). Check drops it, refreshes once and keeps the new one.
+        var held = host.Services.GetRequiredService<MailAccessTokens>();
+        Assert.Equal("access-rotated", held.Get(again.Id, 3));
+        google.Profiles.TryRemove("access-rotated", out _);
+        google.Refreshes["refresh-rotated"] = ("access-fresh", null); google.Profiles["access-fresh"] = "gideon.example@gmail.com";
+        MailAccountView recovered;
+        using (var checkedNow = await browser.PostAsync($"/api/mail/accounts/{again.Id}/check", null)) recovered = (await checkedNow.Content.ReadFromJsonAsync<MailAccountView>())!;
+        Assert.Equal((MailAccounts.Connected, 3), (recovered.State, recovered.Revision));
+        Assert.Equal("access-fresh", held.Get(again.Id, 3));
+
+        // E421-1: the owner removed JARVIS at Google, so the held access token is refused (401) and the refresh is refused
+        // (invalid_grant). Without clearing anything by hand, the account says "sign in again" at once and holds no token.
+        google.Profiles.TryRemove("access-fresh", out _); google.Refreshes.TryRemove("refresh-rotated", out _);
         MailAccountView refusedCheck;
         using (var checkedNow = await browser.PostAsync($"/api/mail/accounts/{again.Id}/check", null)) refusedCheck = (await checkedNow.Content.ReadFromJsonAsync<MailAccountView>())!;
         Assert.Equal((MailAccounts.NeedsSignIn, 4, false), (refusedCheck.State, refusedCheck.Revision, refusedCheck.CanSend));
+        Assert.Null(held.Get(again.Id, 3)); Assert.Null(held.Get(again.Id, 4));
         Assert.Equal("refresh-rotated", google.Calls.Last(c => c.Form.GetValueOrDefault("grant_type") == "refresh_token").Form["refresh_token"]);
 
         // Export: account details, never a token.
@@ -552,6 +595,11 @@ public sealed class MailAccountTests
         reply = Json(HttpStatusCode.OK, "{\"emailAddress\":\"" + new string('a', GoogleMailClient.MaxResponseBytes) + "\"}");
         Assert.Equal(502, (await Assert.ThrowsAsync<DomainException>(() => client.ProfileAddressAsync("a", default))).StatusCode);
         reply = Json(HttpStatusCode.OK, "{\"messagesTotal\":1}");
+        Assert.Equal(502, (await Assert.ThrowsAsync<DomainException>(() => client.ProfileAddressAsync("a", default))).StatusCode);
+        // E421-1: a refused access token (401) is told apart from an outage; anything else that is not OK stays a 502.
+        reply = Json(HttpStatusCode.Unauthorized, "{\"error\":\"invalid\"}");
+        Assert.Null(await client.ProfileAddressAsync("a", default));
+        reply = Json(HttpStatusCode.Forbidden, "{}");
         Assert.Equal(502, (await Assert.ThrowsAsync<DomainException>(() => client.ProfileAddressAsync("a", default))).StatusCode);
         reply = Json(HttpStatusCode.OK, "{\"access_token\":\"a\",\"token_type\":\"Bearer\",\"expires_in\":60,\"scope\":\"x\"}");
         Assert.Equal(("a", null, "x", 60), await client.RefreshAsync("r", default) is { } t ? (t.AccessToken, t.RefreshToken, t.Scope, t.ExpiresInSeconds) : default);

@@ -78,7 +78,9 @@ public sealed class MailAccountService(ICoreTransaction transaction, IPrivacyRea
             "Gmail wasn't connected: Google didn't give JARVIS permission to read your email. Connect again and leave reading allowed.");
         Guard.Require(granted.RefreshToken is { Length: > 0 }, 502,
             "Google didn't give JARVIS lasting access. Remove JARVIS at https://myaccount.google.com/permissions, then connect again.");
-        var address = MailAccounts.Address(await google.ProfileAddressAsync(granted.AccessToken, ct));
+        var profile = await google.ProfileAddressAsync(granted.AccessToken, ct);
+        Guard.Require(profile is not null, 502, "Google refused the sign-in it had just given. Try again later.");
+        var address = MailAccounts.Address(profile!);
 
         var isNew = false;
         try
@@ -128,7 +130,13 @@ public sealed class MailAccountService(ICoreTransaction transaction, IPrivacyRea
         var account = await ReadAsync(id, ct);
         if (account.State != MailAccounts.Connected) return MailAccounts.View(account);
         var token = access.Get(account.Id, account.Revision);
-        if (token is null)
+        if (token is not null)
+        {
+            // E421-1: an access token held in memory can be refused early (the owner removed JARVIS at Google, or it expired sooner).
+            // A 401 drops it and falls through to one refresh, so a revoked sign-in shows "sign in again" at once.
+            if (await google.ProfileAddressAsync(token, ct) is { } held) { _ = MailAccounts.Address(held); return MailAccounts.View(account); }
+            access.Remove(account.Id); token = null;
+        }
         {
             string refresh;
             try { refresh = tokens.Unprotect(account, status.Epoch); }
@@ -148,7 +156,9 @@ public sealed class MailAccountService(ICoreTransaction transaction, IPrivacyRea
             access.Set(account.Id, account.Revision, refreshed.AccessToken, refreshed.ExpiresInSeconds);
             token = refreshed.AccessToken;
         }
-        _ = MailAccounts.Address(await google.ProfileAddressAsync(token, ct));
+        var address = await google.ProfileAddressAsync(token, ct);
+        if (address is null) { access.Remove(account.Id); throw new DomainException(502, "Google refused a sign-in it had just renewed. Try again later."); }
+        _ = MailAccounts.Address(address);
         return MailAccounts.View(account);
     }
 
