@@ -36,7 +36,9 @@ public sealed record WorkoutPreferences(
     int SetMinutes,
     bool Progression,
     DateOnly ProgressionFrom,
-    IReadOnlyList<ArrangedSlot> ArrangedSlots);
+    IReadOnlyList<ArrangedSlot> ArrangedSlots,
+    // ADR 0091 §4: reminders through the notice outbox, sent only once the owner has saved their preferences.
+    bool Reminders = true);
 
 public static class WorkoutLimits
 {
