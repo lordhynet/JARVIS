@@ -1,6 +1,6 @@
 # ADR 0094: Gmail: read, search and send with approval
 
-Status: **proposed** (19 December 2026). JARVIS would hold the owner's email and could send email for them, so this design needs review before any code, and each slice needs its own exact-source review.
+Status: **proposed** (19 December 2026; open questions answered by the owner the same day). JARVIS would hold the owner's email and could send email for them, so this design needs review before any code, and each slice needs its own exact-source review.
 
 ## Owner request (19 December 2026)
 
@@ -97,11 +97,13 @@ Each slice ships alone. Slices 1–2 can be deployed while voice still has no ma
 - **Voice approval for sends.** More convenient, but rejected for now (§5). It could be revisited later with a spoken PIN or the ADR 0046 step-up PIN.
 - **Microsoft 365 work mailbox.** Out of scope. The owner chose rota files, and employers often forbid or block third-party access.
 
-## Open questions for the owner
+## Owner answers to the open questions (19 December 2026)
 
-1. Is a 90-day first import and 180-day retention right?
-2. Are 20 sends a day enough?
-3. Labels or senders that must never be copied, such as bank or health?
+The owner replied "Yes yes no":
+
+1. 90-day first import and 180-day retention: **yes**.
+2. 20 sends a day: **yes**.
+3. Labels or senders that must never be copied: **none**. Spam and Trash are still never synced, and the owner can add exclusions later.
 
 ## Risks
 
