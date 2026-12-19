@@ -94,6 +94,15 @@ public sealed partial class RealtimeProtocolTests
             Assert.True(detection.GetProperty("interrupt_response").GetBoolean());
         });
         Assert.Equal(opensWindow ? 1 : 0, provider.Sent.Count(x => x.GetProperty("type").ValueEquals("response.create")));
+        // Replies have room for about a minute of speech; the phone's audio is transcribed in English with near-field noise reduction.
+        Assert.All(events, update =>
+        {
+            var session = update.GetProperty("session");
+            Assert.Equal(1500, session.GetProperty("max_output_tokens").GetInt32());
+            var input = session.GetProperty("audio").GetProperty("input");
+            Assert.Equal("en", input.GetProperty("transcription").GetProperty("language").GetString());
+            Assert.Equal("near_field", input.GetProperty("noise_reduction").GetProperty("type").GetString());
+        });
 
         static JsonElement TurnDetection(JsonElement update) =>
             update.GetProperty("session").GetProperty("audio").GetProperty("input").GetProperty("turn_detection");

@@ -59,6 +59,8 @@ public static class ConfigKeys
     public const string VoiceWindowSeconds = VoiceProfile + "WindowSeconds";
     public const string VoiceTurnDetectionMode = VoiceProfile + "TurnDetection:Mode";
     public const string VoiceTurnDetectionEagerness = VoiceProfile + "TurnDetection:Eagerness";
+    public const string VoiceNoiseReduction = VoiceProfile + "NoiseReduction";
+    public const string VoiceTranscriptionLanguage = VoiceProfile + "TranscriptionLanguage";
     public const string Provider = "Provider";
     public const string MaxOutputTokens = "MaxOutputTokens";
     public const string RateCardModel = "RateCardModel";

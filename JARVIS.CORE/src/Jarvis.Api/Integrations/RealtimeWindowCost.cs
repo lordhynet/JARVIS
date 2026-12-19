@@ -8,7 +8,8 @@ namespace Jarvis.Api.Integrations;
 
 internal static class RealtimeWindowCost
 {
-    internal const int OutputTokenLimit = 256;
+    // About a minute of speech (audio plus its transcript): 256 cut ordinary answers off after about twelve seconds.
+    internal const int OutputTokenLimit = 1500;
     internal const int ConversationTokenLimit = 4096;
     internal const int PreparedPromptAllowanceBytes = 1800;
     internal const int CurrentTaskByteLimit = 500;

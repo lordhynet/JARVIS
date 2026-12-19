@@ -51,6 +51,9 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
     private string configurationEventId = "";
     private Guid sessionId;
     private bool hasDisplay;
+    private DeviceKind? deviceKind;
+    private RealtimeInputAudio inputAudio;
+    private string? practiceLocale;
     private bool windowLocked = lease.Locked;
     private bool requiresLockReport;
     private int phase;
@@ -128,6 +131,8 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
         turnDetection = ai.VoiceTurnDetection();
         persona = ai.RealtimePersona();
         hasDisplay = await runtime.ReadAsync(s => s.Devices.GetValueOrDefault(lease.DeviceId)?.Registration.Capabilities.HasDisplay == true, ct);
+        deviceKind = await runtime.ReadAsync(s => s.Devices.GetValueOrDefault(lease.DeviceId)?.Registration.Kind, ct);
+        inputAudio = ai.VoiceInputAudio();
         instructions = await ReadInstructionsAsync(ct);
         var selection = ReadMode();
         var voiceRates = ReadRates(selection);
@@ -163,12 +168,15 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
         var task = session.CurrentTask is null ? null : VoiceConversationMemory.ClipJsonText(session.CurrentTask, RealtimeWindowCost.CurrentTaskByteLimit);
         var contextText = JsonSerializer.Serialize(new { session.Activity, CurrentTask = task,
             EarlierTurns = session.VoiceSummary?.EarlierTurns ?? [], Messages = recent });
-        var (practice, drill) = await runtime.ReadAsync(s => (
+        var (practice, active) = await runtime.ReadAsync(s => (
             ContextSelector.Select(s.Stories.Values, s.Learning.Values,
                 task + " " + string.Join(" ", recent.TakeLast(3).Select(x => x.Text)), clock.GetUtcNow(),
                 maxBytes: RealtimeWindowCost.PracticeContextByteLimit - Encoding.UTF8.GetByteCount(travelText)),
             s.TrainingDrills.Values.Where(item => item.SessionId == session.Id && item.Status == "Active")
-                .OrderByDescending(item => item.CreatedAt).ThenBy(item => item.Id).FirstOrDefault()?.Mode), ct);
+                .OrderByDescending(item => item.CreatedAt).ThenBy(item => item.Id).FirstOrDefault()), ct);
+        var drill = active?.Mode;
+        // A language drill is transcribed in its own language; everything else in the configured one (English by default).
+        practiceLocale = active?.Language?.Locale;
         // Lineage of what this window shows the model (off by default). Saved travel context has no checkable version.
         await tools.RecordWindowContextAsync(session.Id, practice, ct, unverifiable: travel.Length > 0 || due.Count > 0);
         windowTimers = due.Select(t => t.Id).ToArray();
@@ -436,7 +444,9 @@ internal sealed partial class RealtimeVoiceSession(RealtimeVoiceClient client, A
             instructions, max_output_tokens = RealtimeWindowCost.OutputTokenLimit, tools = CoreVoiceTools.DefinitionsFor(windowLocked, tools.GenerationEnabled),
             truncation = new { type = "retention_ratio", retention_ratio = .8,
                 token_limits = new { post_instructions = RealtimeWindowCost.ConversationTokenLimit } },
-            audio = new { input = new { format = new { type = "audio/pcm", rate = 24000 }, transcription = new { model = pricing.TranscriptionModel },
+            audio = new { input = new { format = new { type = "audio/pcm", rate = 24000 },
+                transcription = inputAudio.Transcription(pricing.TranscriptionModel, practiceLocale),
+                noise_reduction = inputAudio.NoiseReductionFor(deviceKind),
                 turn_detection = turnDetection.ToProviderSettings() },
                 output = new { format = new { type = "audio/pcm", rate = 24000 }, voice = voiceOutput.Name, speed = voiceOutput.Speed } } } }, requireAudio: true);
     }
