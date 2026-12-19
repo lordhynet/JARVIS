@@ -49,6 +49,13 @@ public static class CqrsRegistration
         services.AddSingleton<Jarvis.Orchestrator.Household.HouseholdRoutineService>();
         services.AddSingleton<Jarvis.Orchestrator.Household.RecipeService>();
         services.AddSingleton<Jarvis.Orchestrator.Shifts.ShiftService>();
+        // ADR 0094 slice 1: Gmail sign-in. Waiting sign-ins and access tokens live only in these singletons' memory.
+        services.AddSingleton<Jarvis.Orchestrator.Mail.MailRefreshTokens>();
+        services.AddSingleton<Jarvis.Orchestrator.Mail.MailSignIns>();
+        services.AddSingleton<Jarvis.Orchestrator.Mail.MailAccessTokens>();
+        services.AddSingleton<Jarvis.Orchestrator.Mail.MailRevocations>();
+        services.AddSingleton<Jarvis.Orchestrator.Mail.MailErasure>();
+        services.AddSingleton<Jarvis.Orchestrator.Mail.MailAccountService>();
         services.AddSingleton<Jarvis.Orchestrator.Shifts.WorkoutService>();
         services.AddSingleton<Jarvis.Orchestrator.Lab.LabNoteService>();
         services.AddSingleton<Jarvis.Orchestrator.Lab.LabPlanService>();

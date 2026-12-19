@@ -134,6 +134,11 @@ public interface ICoreTransactionWrites
     Task<IReadOnlyList<WorkShift>> ListShiftsAsync(string ownerScope) => throw new DomainException(503, "Shift storage is unavailable in this transaction.");
     Task SaveShiftAsync(WorkShift shift, DateTimeOffset at) => throw new DomainException(503, "Shift storage is unavailable in this transaction.");
     Task<int> PruneShiftsAsync(string ownerScope, DateTimeOffset endedBy) => throw new DomainException(503, "Shift storage is unavailable in this transaction.");
+    // ADR 0094 §1: connected Gmail accounts. A save checks MailAccountStorage.RequireSavable (revision, one account per address, unique
+    // label, at most three); a delete names the revision it was made from. No permissive default.
+    Task<IReadOnlyList<Jarvis.Orchestrator.Mail.MailAccountRecord>> ListMailAccountsAsync(string ownerScope) => throw new DomainException(503, "Mail storage is unavailable in this transaction.");
+    Task SaveMailAccountAsync(Jarvis.Orchestrator.Mail.MailAccountRecord account) => throw new DomainException(503, "Mail storage is unavailable in this transaction.");
+    Task DeleteMailAccountAsync(string ownerScope, Guid id, int expectedRevision) => throw new DomainException(503, "Mail storage is unavailable in this transaction.");
     // ADR 0091 slice 2: the owner's training preferences, one record per owner. The service checks the revision.
     Task<StoredWorkoutPreferences?> ReadWorkoutPreferencesAsync(string ownerScope) => throw new DomainException(503, "Training preference storage is unavailable in this transaction.");
     Task SaveWorkoutPreferencesAsync(StoredWorkoutPreferences preferences) => throw new DomainException(503, "Training preference storage is unavailable in this transaction.");
@@ -373,6 +378,7 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
         private readonly Dictionary<(string Owner, Guid Id), HouseholdRoutine> stagedRoutines = [];
         private readonly Dictionary<(string Owner, Guid Id), Recipe> stagedRecipes = [];
         private readonly Dictionary<(string Owner, Guid Id), WorkShift?> stagedShifts = [];   // null: pruned
+        private readonly Dictionary<(string Owner, Guid Id), Jarvis.Orchestrator.Mail.MailAccountRecord?> stagedMail = [];   // null: deleted
         private readonly Dictionary<string, StoredWorkoutPreferences> stagedWorkoutPreferences = [];
         private readonly Dictionary<(string Owner, Guid Id), WorkoutEntry?> stagedWorkoutEntries = [];   // null: pruned
         private IEnumerable<LabOverlayRecord> Overlays() =>
@@ -509,6 +515,23 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
         {
             var stored = RecipeStorage.Savable(recipe, RecipesOf(recipe.OwnerScope), await ReadRecipeChangeNumberAsync(recipe.OwnerScope));
             return stagedRecipes[(recipe.OwnerScope, recipe.Id)] = stored;
+        }
+        private Jarvis.Orchestrator.Mail.MailAccountRecord[] MailOf(string ownerScope) =>
+            boundary.MailAccounts.Where(p => !stagedMail.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedMail.Values.OfType<Jarvis.Orchestrator.Mail.MailAccountRecord>())
+                .Where(x => x.OwnerScope == ownerScope).OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToArray();
+        public Task<IReadOnlyList<Jarvis.Orchestrator.Mail.MailAccountRecord>> ListMailAccountsAsync(string ownerScope) =>
+            Task.FromResult<IReadOnlyList<Jarvis.Orchestrator.Mail.MailAccountRecord>>(MailOf(ownerScope));
+        public Task SaveMailAccountAsync(Jarvis.Orchestrator.Mail.MailAccountRecord account)
+        {
+            Jarvis.Orchestrator.Mail.MailAccountStorage.RequireSavable(account, MailOf(account.OwnerScope));
+            stagedMail[(account.OwnerScope, account.Id)] = account;
+            return Task.CompletedTask;
+        }
+        public Task DeleteMailAccountAsync(string ownerScope, Guid id, int expectedRevision)
+        {
+            Jarvis.Orchestrator.Mail.MailAccountStorage.RequireDeletable(MailOf(ownerScope).SingleOrDefault(x => x.Id == id), expectedRevision);
+            stagedMail[(ownerScope, id)] = null;
+            return Task.CompletedTask;
         }
         private WorkShift[] ShiftsOf(string ownerScope) =>
             boundary.WorkShifts.Where(p => !stagedShifts.ContainsKey(p.Key)).Select(p => p.Value).Concat(stagedShifts.Values.OfType<WorkShift>()).Where(x => x.OwnerScope == ownerScope).ToArray();
@@ -758,6 +781,7 @@ public sealed class MemoryCoreTransaction(InMemoryRuntimeStore runtime, InMemory
             foreach (var (key, r) in stagedRoutines) boundary.HouseholdRoutines[key] = r;
             foreach (var (key, r) in stagedRecipes) boundary.Recipes[key] = r;
             foreach (var (key, shift) in stagedShifts) { if (shift is null) boundary.WorkShifts.Remove(key); else boundary.WorkShifts[key] = shift; }
+            foreach (var (key, account) in stagedMail) { if (account is null) boundary.MailAccounts.Remove(key); else boundary.MailAccounts[key] = account; }
             foreach (var (key, preferences) in stagedWorkoutPreferences) boundary.WorkoutPreferences[key] = preferences;
             foreach (var (key, entry) in stagedWorkoutEntries) { if (entry is null) boundary.WorkoutEntries.Remove(key); else boundary.WorkoutEntries[key] = entry; }
             foreach (var (owner, pin) in stagedPins) { if (pin is null) boundary.LabSourcePins.Remove(owner); else boundary.LabSourcePins[owner] = pin; }

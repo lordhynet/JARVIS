@@ -361,3 +361,16 @@ Owner-run modes print content-free JSON and exit. They need PostgreSQL storage, 
 
 The `HostingState` table holds no personal data. It is never exported and is kept through erasure, so a retired host stays
 retired. The migration's rollback refuses while it holds a marker or an identity.
+
+## Gmail sign-in (ADR 0094 slice 1)
+
+| Setting | Meaning |
+| --- | --- |
+| `Mail:Google:ClientId` | OAuth client id of the owner's Google Cloud "Web application" client |
+| `Mail:Google:ClientSecret` | That client's secret, kept in private root `appsettings.json` only |
+| `Mail:Google:RedirectUri` | The browser app's `/mail-callback.html` on the owner's HTTPS address (http only for localhost); register exactly this URI with Google |
+
+With all three blank, the Gmail card in Connections says Gmail isn't set up and the mail routes answer 503. A protected-record key
+(`ProtectedRecords`) is also required, because refresh tokens are stored only inside protected envelopes. Connecting needs an enrolled
+owner browser and a `mail.manage` owner unlock. Slice 1 connects up to three accounts and stores no mail; it asks Google for
+`gmail.readonly` and `gmail.send`, and an account where sending wasn't allowed connects read-only.

@@ -10,7 +10,7 @@ namespace Jarvis.Persistence;
 
 public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> factory, AudioFenceChanges audioChanges,
     IRecordingAudioFiles? recordingFiles = null, IProtectedRecordProtector? protectedRecords = null,
-    Jarvis.Orchestrator.Lab.LabSourcePinChallenges? pinChallenges = null) : IPrivacyStore
+    Jarvis.Orchestrator.Lab.LabSourcePinChallenges? pinChallenges = null, Jarvis.Orchestrator.Mail.MailErasure? mail = null) : IPrivacyStore
 {
     public async Task<PrivacyStatus> StatusAsync(CancellationToken ct = default)
     {
@@ -87,6 +87,10 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
         var workoutEntries = (await db.WorkoutEntries.AsNoTracking().Where(x => x.DeletedAt == null).ToListAsync(ct)).Select(x => x.Contract())
             .OrderBy(x => x.Date).ThenBy(x => x.Id).ToArray();
         var applications = (await db.JobApplications.AsNoTracking().OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToListAsync(ct)).Select(x => x.Contract()).ToArray();
+        // ADR 0094 §3: account metadata only. The token columns are not even read.
+        var mailAccounts = (await db.MailAccounts.AsNoTracking().OrderBy(x => x.CreatedAt).ThenBy(x => x.Id)
+            .Select(x => new { x.Id, x.Provider, x.Label, x.Address, x.Scopes, x.State, x.CreatedAt, x.UpdatedAt }).ToListAsync(ct))
+            .Select(x => new MailAccountExport(x.Id, x.Provider, x.Label, x.Address, x.Scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries), x.State, x.CreatedAt, x.UpdatedAt)).ToArray();
         var export = PrivacyData.Export(control.Status(), state, sessions, runs, events, jobs, now, (await PostgresDomainRegistryStore.Snapshot(db, ct)).Export()) with {
             TravelRoutes = travel.Routes.Values.ToArray(), TravelLineStates = travel.Lines.Values.ToArray(), InterviewRecordings = recordings.Sessions.Values.Select(r => r.View).ToArray(),
             ForgeProgrammes = forge.Length == 0 ? null : forge, ForgeProtectedRecords = protectedExport, LabNotebooks = lab.Length == 0 ? null : lab,
@@ -108,6 +112,7 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
             WorkShifts = shifts.Length == 0 ? null : shifts,
             WorkoutPreferences = workoutPreferences.Length == 0 ? null : workoutPreferences,
             WorkoutEntries = workoutEntries.Length == 0 ? null : workoutEntries,
+            MailAccounts = mailAccounts.Length == 0 ? null : mailAccounts,
             ExportSensitivity = protectedExport is null ? null : ForgeProtectedRevisionExport.Sensitivity,
             ExportStorageAdvice = protectedExport is null ? null : ForgeProtectedRevisionExport.StorageAdvice };
         await tx.CommitAsync(ct); return export;
@@ -166,6 +171,9 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
         // The exclusive privacy gate also excludes a file publisher holding the shared D2 gate.
         // Do not report erasure success if ciphertext deletion fails.
         if (recordingFiles is not null) await recordingFiles.EraseAsync(ct);
+        // ADR 0094 §3: read the Gmail sign-ins to revoke before deleting them; revocation starts only after the commit, best-effort.
+        var mailHandoff = mail is null ? Jarvis.Orchestrator.Mail.MailErasureHandoff.None
+            : mail.Collect((await db.MailAccounts.AsNoTracking().ToListAsync(ct)).Select(MailRow), control.Epoch);
         await db.InterviewRecordings.ExecuteDeleteAsync(ct);
         hot.Apply(row, PrivacyData.EmptyAfterErase(state), applyTraining: false);
         await db.RuntimeTrainingRows.ExecuteDeleteAsync(ct);
@@ -194,6 +202,7 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
         await db.WorkShifts.ExecuteDeleteAsync(ct);         // ADR 0091: shifts are owner data
         await db.WorkoutPreferences.ExecuteDeleteAsync(ct); // ADR 0091: so are training preferences
         await db.WorkoutEntries.ExecuteDeleteAsync(ct);     // and what the owner said about training
+        await db.MailAccounts.ExecuteDeleteAsync(ct);       // ADR 0094: Gmail accounts and their protected sign-ins
         await db.LabSourcePins.ExecuteDeleteAsync(ct);   // ADR 0046: erasure removes the PIN; phone approvals stay off until it is set again
         await db.LabSourceChanges.ExecuteDeleteAsync(ct); await db.LabSourceTerms.ExecuteDeleteAsync(ct); await db.LabSources.ExecuteDeleteAsync(ct);
         control.Epoch = checked(control.Epoch + 1); control.Revision++; control.Erased = true; control.ErasedAt = now;
@@ -201,9 +210,12 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
         db.PrivacyJobs.Add(new() { Id = request.RequestId, Kind = "erasure", Fingerprint = PrivacyData.Hash("erasure:" + control.Epoch), CompletedAt = now, CountsJson = JsonSerializer.Serialize(counts) });
         await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
         pinChallenges?.ClearAll();   // ADR 0046: no challenge or issue history from before the erasure stays in memory
+        mail?.AfterCommit(request.RequestId, mailHandoff);   // ADR 0094: never waits on Google
         audioChanges.LeaseChanged(state.AudioLease, null);
         return control.Status();
     }
+    // A stored account that can't be read is counted as an unconfirmed revocation; it never stops the erasure.
+    private static Jarvis.Orchestrator.Mail.MailAccountRecord? MailRow(MailAccountRow row) { try { return row.Contract(); } catch (InvalidDataException) { return null; } }
     public async Task<PrivacyStatus> ReopenAsync(ReopenCoreRequest request, string keyFingerprint, CancellationToken ct = default)
     {
         Guard.Require(request.Confirmation == PrivacyData.ReopenPhrase, 400, "Type the exact reopen confirmation.");

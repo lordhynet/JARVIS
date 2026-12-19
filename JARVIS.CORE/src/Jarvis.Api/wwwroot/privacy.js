@@ -52,8 +52,11 @@ export function initPrivacy({ api, node, button, notice, onErased, onReopened })
           await api('/privacy/reopen', { expectedRevision: status.revision, confirmation: confirmation.value }); if (token !== generation) return;
           await onReopened(); notice('Core reopened. Paid AI and agents remain paused until you explicitly resume them.');
         } else {
-          eraseId ||= crypto.randomUUID(); await api('/privacy/erase', { requestId: eraseId, expectedRevision: status.revision, confirmation: confirmation.value });
-          if (token !== generation) return; eraseId = null; onErased(); notice('Core database content erased. Rotate the Core key before reopening.');
+          eraseId ||= crypto.randomUUID(); const erased = await api('/privacy/erase', { requestId: eraseId, expectedRevision: status.revision, confirmation: confirmation.value });
+          if (token !== generation) return; eraseId = null; onErased();
+          // ADR 0094 §3: Gmail sign-ins are deleted locally first; Google's revocation is best-effort and reported when unconfirmed.
+          const unconfirmed = erased?.unconfirmedMailRevocations > 0 ? ` Google didn’t confirm that JARVIS’s access to ${erased.unconfirmedMailRevocations === 1 ? 'one Gmail account' : erased.unconfirmedMailRevocations + ' Gmail accounts'} was removed: check https://myaccount.google.com/permissions.` : '';
+          notice('Core database content erased. Rotate the Core key before reopening.' + unconfirmed);
         }
         await load();
       } catch (error) { notice(error.message, true); } finally { submit.disabled = false; }

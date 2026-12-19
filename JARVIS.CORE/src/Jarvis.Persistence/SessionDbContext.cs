@@ -31,6 +31,7 @@ public sealed class SessionDbContext(DbContextOptions<SessionDbContext> options)
     public DbSet<HouseholdRoutineRow> HouseholdRoutines => Set<HouseholdRoutineRow>();
     public DbSet<RecipeRow> Recipes => Set<RecipeRow>();
     public DbSet<WorkShiftRow> WorkShifts => Set<WorkShiftRow>();
+    public DbSet<MailAccountRow> MailAccounts => Set<MailAccountRow>();
     public DbSet<WorkoutPreferenceRow> WorkoutPreferences => Set<WorkoutPreferenceRow>();
     public DbSet<WorkoutEntryRow> WorkoutEntries => Set<WorkoutEntryRow>();
     public DbSet<ForgeProtectedRow> ForgeCheckIns => Set<ForgeProtectedRow>(nameof(ForgeCheckIns));
@@ -88,6 +89,7 @@ public sealed class SessionDbContext(DbContextOptions<SessionDbContext> options)
         HouseholdRoutineRow.Configure(model);
         RecipeRow.Configure(model);
         WorkShiftRow.Configure(model);
+        MailAccountRow.Configure(model);
         WorkoutPreferenceRow.Configure(model);
         WorkoutEntryRow.Configure(model);
         LabDerivationRequestRow.Configure(model);

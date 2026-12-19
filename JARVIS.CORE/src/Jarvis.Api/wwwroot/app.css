@@ -21,6 +21,9 @@ nav{max-height:calc(100vh - 180px);overflow-y:auto;scrollbar-width:thin}
 #routines .list-item fieldset label{font-size:14px;color:var(--text);margin-bottom:8px}
 /* ADR 0091: the shifts card groups shifts under a day heading. */
 #shifts h4,#training h4{margin:14px 0 6px;font-size:14px;color:var(--muted)}
+/* ADR 0094: the Gmail card's link to Google's consent page looks like its primary button. */
+#gmail a.button{display:inline-block;margin:10px 0;padding:10px 15px;border-radius:8px;background:var(--accent);color:#153429;font-weight:600;text-decoration:none}
+#gmail .list-item{min-width:0;overflow-wrap:anywhere}
 #recipes fieldset{min-width:0;border:1px solid var(--line);border-radius:8px;margin:14px 0;padding:12px}#recipes form{max-width:850px}
 #recipes input[type=checkbox]{display:inline-block;width:auto;margin:0}
 #recipes .list-item,#recipes li,#recipes [data-now]{min-width:0;overflow-wrap:anywhere}#recipes .row{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}

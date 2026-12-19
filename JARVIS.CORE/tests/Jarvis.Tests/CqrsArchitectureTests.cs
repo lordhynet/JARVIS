@@ -82,7 +82,8 @@ public sealed class CqrsArchitectureTests
             "/^\\/device-commands\\/[^/]+\\/confirm$/",
             "/^\\/tools\\/[^/]+\\/confirm$/", "/^\\/budget\\/legacy\\/[^/]+\\/preview$/",
             "/^\\/budget\\/(approvals(?:\\/[^/]+\\/revoke)?|legacy\\/[^/]+\\/classify)$/",
-            "/^\\/usage\\/charges\\/[^/]+\\/reconcile$/", "/^\\/lab\\/v1\\/sources\\/[^/]+\\/versions\\/\\d+\\/lesson$/"
+            "/^\\/usage\\/charges\\/[^/]+\\/reconcile$/", "/^\\/lab\\/v1\\/sources\\/[^/]+\\/versions\\/\\d+\\/lesson$/",
+            "/^\\/mail\\/(google\\/(sign-in|complete)|accounts\\/[^/]+\\/(check|disconnect))$/"
         };
         foreach (var rule in rules) Assert.Contains(rule, script, StringComparison.Ordinal);
     }

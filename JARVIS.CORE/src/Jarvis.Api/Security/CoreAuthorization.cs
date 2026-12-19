@@ -32,6 +32,8 @@ public static class CorePolicies
     public const string LabDerive = "CoreOwnerStepUp:" + Jarvis.Api.Ingestion.LabDerivationService.DeriveScope;
     // Setting, replacing, disabling, re-enabling or removing the Lab-sources PIN (ADR 0046): owner step-up in the browser only.
     public const string LabSourcePinManage = "CoreOwnerStepUp:" + Jarvis.Orchestrator.Lab.LabSourcePin.ManageScope;
+    // Connecting, checking and disconnecting Gmail accounts (ADR 0094 §2): owner step-up with its own scope.
+    public const string MailManage = "CoreOwnerStepUp:" + Jarvis.Orchestrator.Mail.MailAccountService.ManageScope;
 }
 
 /// <summary>Turns the identity validated by ApiKeyMiddleware into the principal used by endpoint policies.</summary>

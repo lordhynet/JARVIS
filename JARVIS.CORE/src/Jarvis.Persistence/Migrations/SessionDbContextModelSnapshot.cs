@@ -1848,6 +1848,79 @@ namespace Jarvis.Persistence.Migrations
                     b.ToTable("LabValidationRecords", (string)null);
                 });
 
+            modelBuilder.Entity("Jarvis.Persistence.MailAccountRow", b =>
+                {
+                    b.Property<string>("OwnerScope")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Address")
+                        .IsRequired()
+                        .HasMaxLength(254)
+                        .HasColumnType("character varying(254)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Label")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Scopes")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<byte[]>("TokenCiphertext")
+                        .HasColumnType("bytea");
+
+                    b.Property<long?>("TokenEpoch")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("TokenKeyId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<byte[]>("TokenNonce")
+                        .HasColumnType("bytea");
+
+                    b.Property<byte[]>("TokenTag")
+                        .HasColumnType("bytea");
+
+                    b.Property<int?>("TokenVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("OwnerScope", "Id");
+
+                    b.HasIndex("Provider", "Address")
+                        .IsUnique();
+
+                    b.ToTable("MailAccounts", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_MailAccounts_Token", "\"Revision\">0 AND ((\"State\"='connected' AND \"TokenEpoch\" IS NOT NULL AND \"TokenVersion\"=1 AND \"TokenKeyId\" IS NOT NULL AND octet_length(\"TokenNonce\")=12 AND octet_length(\"TokenTag\")=16 AND octet_length(\"TokenCiphertext\") BETWEEN 1 AND 4096) OR (\"State\"='needs-sign-in' AND \"TokenEpoch\" IS NULL AND \"TokenVersion\" IS NULL AND \"TokenKeyId\" IS NULL AND \"TokenNonce\" IS NULL AND \"TokenTag\" IS NULL AND \"TokenCiphertext\" IS NULL))");
+                        });
+                });
+
             modelBuilder.Entity("Jarvis.Persistence.PrivacyControlRow", b =>
                 {
                     b.Property<int>("Id")
