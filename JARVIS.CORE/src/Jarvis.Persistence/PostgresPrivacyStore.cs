@@ -276,7 +276,12 @@ public sealed class PostgresPrivacyStore(IDbContextFactory<SessionDbContext> fac
         }
         var grantsPruned = await PostgresDeviceGrantStore.Prunable(db, request.AsOf).ExecuteDeleteAsync(ct);
         var shiftCutoff = request.AsOf - Jarvis.Orchestrator.Shifts.WorkShifts.Kept;
-        await db.WorkShifts.Where(x => x.EndsAt <= shiftCutoff).ExecuteDeleteAsync(ct);   // ADR 0091 §1: 14 days after the shift ends
+        // ADR 0091 §1: 14 days after the shift ends. A shift an edit moved earlier is only hidden until its request can't be accepted (E406-1).
+        foreach (var shiftRow in await db.WorkShifts.Where(x => x.EndsAt <= shiftCutoff).ToListAsync(ct))
+        {
+            var shift = shiftRow.Contract(); var kept = Jarvis.Orchestrator.Shifts.WorkShifts.Pruned(shift, shiftCutoff);
+            if (kept is null) db.WorkShifts.Remove(shiftRow); else if (!ReferenceEquals(kept, shift)) shiftRow.Apply(kept);
+        }
         var entryCutoff = Jarvis.Orchestrator.Shifts.WorkoutLog.Cutoff(request.AsOf);
         await db.WorkoutEntries.Where(x => x.Date <= entryCutoff).ExecuteDeleteAsync(ct);   // ADR 0091 §3: 14 days after the entry's date
         var commands = PostgresDeviceCommandStore.Prunable(db, policy, request.AsOf);

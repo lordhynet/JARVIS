@@ -43,11 +43,31 @@ public sealed class CompanionTests
     [InlineData("Hey JARVIS", true, true)]
     [InlineData("hey jarvis", true, true)]
     [InlineData("Hey JARVIS", false, false)]
+    [InlineData("Hi JARVIS", true, true)]
+    [InlineData(" hi jarvis ", true, true)]
+    [InlineData("Hi JARVIS", false, false)]
+    [InlineData("Hi JARVIS turn on a light", true, false)]
+    [InlineData("hi Travis", true, false)]
+    [InlineData("high JARVIS", true, false)]
     [InlineData("hello Jarvis", true, false)]
     [InlineData("Jarvis", true, false)]
     [InlineData("hey Travis", true, false)]
     [InlineData("Hey JARVIS turn on a light", true, false)]
     public void Wake_is_exact_and_high_confidence(string phrase, bool high, bool expected) => Assert.Equal(expected, WakeMatcher.Accept(phrase, high));
+
+    [Fact]
+    public void The_local_grammar_holds_exactly_the_two_greetings() => Assert.Equal(["Hey JARVIS", "Hi JARVIS"], WakeMatcher.Phrases);
+
+    [Fact]
+    public async Task The_second_greeting_wakes_and_its_low_confidence_form_does_not()
+    {
+        await using var fixture = new Fixture();
+        await fixture.Controller.ListenAsync();
+        fixture.Wake.Say("Hi JARVIS", false); fixture.Wake.Say("hi Travis");
+        Assert.Empty(fixture.Http.Requests); Assert.Equal(0, fixture.Audio.Starts);
+        fixture.Wake.Say("Hi JARVIS");
+        await fixture.StateAsync(CompanionState.Connecting);
+    }
 
     [Fact]
     public async Task Local_listening_and_rejected_phrases_make_zero_HTTP_calls()
@@ -182,6 +202,39 @@ public sealed class CompanionTests
         await fixture.StateAsync(CompanionState.Unavailable); Assert.True(fixture.Socket.Disposed); Assert.False(fixture.Audio.Active);
     }
 
+    // Each way a call ends leaves one line saying why (18 Dec 2026: calls ended two seconds in and nothing said why).
+    [Fact]
+    public async Task Core_ending_the_call_says_so_with_its_reason()
+    {
+        await using var fixture = new Fixture(); var why = fixture.Ending(); await fixture.StartReadyAsync();
+        fixture.Socket.Incoming(new { type = "ended", reason = "window_complete" });
+        Assert.Equal("Core ended the call (window_complete).", await why.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task An_audio_failure_names_the_device_and_its_error()
+    {
+        await using var fixture = new Fixture(); var why = fixture.Ending(); await fixture.StartReadyAsync();
+        fixture.Audio.LastFailure = "Microphone capture: COMException (0x88890004)"; fixture.Audio.Fail();
+        Assert.Equal("Audio failed. Microphone capture: COMException (0x88890004)", await why.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task A_protocol_failure_names_the_error()
+    {
+        await using var fixture = new Fixture(); var why = fixture.Ending(); await fixture.StartReadyAsync();
+        fixture.Socket.Incoming(new { type = "lease", sequence = 1, fence = 41, leaseSeconds = 15 });
+        Assert.StartsWith("Call failed. IOException: Invalid lease duration or fence.", await why.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public void A_reason_from_Core_is_kept_to_a_short_code()
+    {
+        Assert.Equal("unknown", CompanionController.ReasonCode("sk-proj-secret value\nnext"));
+        Assert.Equal("device_locked", CompanionController.ReasonCode("device_locked"));
+        Assert.Equal("unknown", CompanionController.ReasonCode(new string('a', 61)));
+    }
+
     [Fact]
     public async Task Wrong_heartbeat_fence_ends_the_session()
     {
@@ -236,7 +289,18 @@ public sealed class CompanionTests
     {
         await using var fixture = new Fixture(); await fixture.StartSocketAsync();
         fixture.Socket.Incoming(new { type = "error", code = "provider_unavailable" }); await fixture.StateAsync(CompanionState.Unavailable);
-        Assert.Contains("Sorry, I can't reach Core right now.", fixture.Audio.SpokenTexts); Assert.False(fixture.Audio.Active);
+        // Core answered and ended the call, so the companion must not claim Core is unreachable.
+        Assert.Contains("Sorry, Core stopped the voice call.", fixture.Audio.SpokenTexts); Assert.DoesNotContain("Sorry, I can't reach Core right now.", fixture.Audio.SpokenTexts);
+        Assert.False(fixture.Audio.Active);
+    }
+
+    [Fact]
+    public async Task Cores_reason_for_ending_a_call_reaches_the_owner()
+    {
+        await using var fixture = new Fixture(); await fixture.StartSocketAsync();
+        var shown = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously); fixture.Controller.Changed += (state, text) => { if (state == CompanionState.Unavailable) shown.TrySetResult(text); };
+        fixture.Socket.Incoming(new { type = "error", detail = "GBP AI budget exhausted.", code = "gbp_budget_ceiling" }); await fixture.StateAsync(CompanionState.Unavailable);
+        Assert.Equal("Core stopped the voice call: GBP AI budget exhausted. (gbp_budget_ceiling)", await shown.Task.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     [Fact]
@@ -308,11 +372,12 @@ public sealed class CompanionTests
         Assert.False(Connection().AcceptCertificate(leaf, SslPolicyErrors.RemoteCertificateChainErrors));
     }
 
-    private sealed class Fixture : IAsyncDisposable
+    internal sealed class Fixture : IAsyncDisposable
     {
         public FakeHttp Http { get; } = new(); public FakeWake Wake { get; } = new(); public FakeAudio Audio { get; } = new();
         public FakeLock Locks { get; } = new(); public FakeSocket Socket { get; } = new(); public CompanionController Controller { get; }
         private readonly Channel<(CompanionState State, string Detail)> states = Channel.CreateUnbounded<(CompanionState, string)>();
+        public TaskCompletionSource<string> Ending() { var why = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously); Controller.CallEnded += text => why.TrySetResult(text); return why; }
         public Fixture(Connection? connection = null, bool handoffs = false) {
             var value = connection ?? Connection(); Controller = new(value, new CoreClient(value, Http), Wake, Audio, Locks, () => Socket, enableHandoffs: handoffs);
             Controller.Changed += (state, detail) => states.Writer.TryWrite((state, detail)); Controller.Attach();
@@ -356,16 +421,16 @@ public sealed class CompanionTests
             return new(path == CompanionRoutes.VoiceWakeCandidates ? ClaimStatus : HttpStatusCode.OK) { Content = JsonContent.Create(result, options: new JsonSerializerOptions(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } }) };
         }
     }
-    private sealed class FakeWake : IWakeListener {
+    internal sealed class FakeWake : IWakeListener {
         public event Action<string, bool>? Detected; public event Action<string>? Unavailable { add { } remove { } }
         public bool Listening { get; private set; } public int Starts { get; private set; }
         public void Say(string text, bool high = true) => Detected?.Invoke(text, high);
         public Task StartAsync(CancellationToken ct) { Listening = true; Starts++; return Task.CompletedTask; }
         public Task StopAsync() { Listening = false; return Task.CompletedTask; } public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
-    private sealed class FakeLock : ILockState { public bool IsLocked { get; set; } }
-    private sealed class FakeAudio : ICompanionAudio {
-        public event Action<byte[]>? Captured; public event Action? Failed;
+    internal sealed class FakeLock : ILockState { public bool IsLocked { get; set; } }
+    internal sealed class FakeAudio : ICompanionAudio {
+        public event Action<byte[]>? Captured; public event Action? Failed; public string? LastFailure { get; set; }
         public int Starts { get; private set; } public bool Active { get; private set; } public int Spoken { get; private set; }
         public TaskCompletionSource? SpeechGate { get; set; }
         public TaskCompletionSource? StartGate { get; set; }
@@ -384,13 +449,19 @@ public sealed class CompanionTests
         public async Task SpeakAsync(string text, CancellationToken ct) { Spoken++; SpokenTexts.Enqueue(text); speech.Writer.TryWrite(text); SpeechStarted.TrySetResult(); if (SpeechGate is not null) await SpeechGate.Task.WaitAsync(ct); }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
-    private sealed class FakeSocket : IVoiceSocket {
+    internal sealed class FakeSocket : IVoiceSocket {
         private readonly Channel<JsonElement> incoming = Channel.CreateUnbounded<JsonElement>(), sent = Channel.CreateUnbounded<JsonElement>();
         public ConcurrentQueue<JsonElement> Frames { get; } = new(); public int Connections { get; private set; } public bool Disposed { get; private set; }
         public bool ConnectCancelled { get; set; }
         public Task ConnectAsync(Connection connection, CancellationToken ct) { Connections++; if (ConnectCancelled) throw new OperationCanceledException("Connection deadline elapsed."); return Task.CompletedTask; }
         public void Incoming(object frame) => incoming.Writer.TryWrite(JsonSerializer.SerializeToElement(frame));
-        public Task SendAsync(object frame, CancellationToken ct) { ct.ThrowIfCancellationRequested(); var json = JsonSerializer.SerializeToElement(frame); Frames.Enqueue(json); sent.Writer.TryWrite(json); return Task.CompletedTask; }
+        // When set, sending a frame of this type waits for the gate, like a slow or blocked connection.
+        public (string Type, TaskCompletionSource Gate)? Hold { get; set; }
+        public async Task SendAsync(object frame, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested(); var json = JsonSerializer.SerializeToElement(frame); Frames.Enqueue(json); sent.Writer.TryWrite(json);
+            if (Hold is { } hold && json.TryGetProperty("type", out var type) && type.ValueEquals(hold.Type)) await hold.Gate.Task.WaitAsync(ct);
+        }
         public async Task<JsonElement> SentAsync(string type) { JsonElement frame; do { frame = await sent.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)); } while (frame.GetProperty("type").GetString() != type); return frame; }
         public async Task<JsonElement> ReceiveAsync(CancellationToken ct) => await incoming.Reader.ReadAsync(ct);
         public ValueTask DisposeAsync() { Disposed = true; return ValueTask.CompletedTask; }

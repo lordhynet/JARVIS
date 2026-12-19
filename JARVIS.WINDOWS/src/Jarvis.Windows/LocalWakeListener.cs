@@ -37,7 +37,7 @@ internal sealed class LocalWakeListener : IWakeListener
                     .FirstOrDefault(l => l.LanguageTag.StartsWith("en-", StringComparison.OrdinalIgnoreCase))
                     ?? throw new InvalidOperationException("Install an English on-device Windows speech language first.");
                 recognizer = new SpeechRecognizer(language);
-                recognizer.Constraints.Add(new SpeechRecognitionListConstraint([WakeMatcher.Phrase], "jarvis-wake"));
+                recognizer.Constraints.Add(new SpeechRecognitionListConstraint(WakeMatcher.Phrases, "jarvis-wake"));
                 var compilation = await recognizer.CompileConstraintsAsync().AsTask(start.Token);
                 if (compilation.Status != SpeechRecognitionResultStatus.Success) throw new InvalidOperationException("Local speech grammar is unavailable.");
                 recognizer.ContinuousRecognitionSession.ResultGenerated += (_, result) => {

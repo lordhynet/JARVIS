@@ -77,6 +77,25 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
     private Session? session;
     public event Action<CompanionState, string>? Changed;
     public event Action<ModeOffer>? Quote;
+    /// <summary>One line saying why the last call ended, for the local log. Core's codes, the app's own wording and error type names only.</summary>
+    public event Action<string>? CallEnded;
+
+    /// <summary>A reason code from Core, kept only if it looks like one (lower-case letters, digits and underscores, at most 60).</summary>
+    public static string ReasonCode(string? text) =>
+        text is { Length: > 0 and <= 60 } && text.All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '_') ? text : "unknown";
+
+    /// <summary>An error's type, with its message only for the kinds whose wording is the app's own or a system description.</summary>
+    public static string Describe(Exception error)
+    {
+        var text = error.GetType().Name;
+        if (error is IOException or InvalidOperationException or CoreRejectedException or HttpRequestException or TimeoutException) text += ": " + error.Message;
+        if (error is HttpRequestException { StatusCode: { } status }) text += " (HTTP " + (int)status + ")";
+        if (error is System.Net.WebSockets.WebSocketException socket) text += ": " + socket.WebSocketErrorCode;
+        if (error is System.Runtime.InteropServices.ExternalException) text += " (0x" + error.HResult.ToString("X8") + ")";
+        if (error.InnerException is { } inner && inner is not OperationCanceledException) text += " <- " + inner.GetType().Name +
+            (inner is System.Runtime.InteropServices.ExternalException or IOException ? ": " + inner.Message : "");
+        return text;
+    }
 
     public void Attach()
     {
@@ -87,7 +106,7 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
         if (enableHandoffs && connection.AllowCloudProcessing) handoffLoop = Task.Run(WatchHandoffsAsync);
     }
     private void Detected(string text, bool high) { if (WakeMatcher.Accept(text, high)) Begin(false); }
-    private void WakeUnavailable(string _) { lock (gate) wanted = false; Changed?.Invoke(CompanionState.Unavailable, "Local speech is unavailable. Check the English speech resources and microphone privacy."); }
+    private void WakeUnavailable(string _) { lock (gate) wanted = false; Changed?.Invoke(CompanionState.Unavailable, WakeProblem.Generic); }
     private void Captured(byte[] pcm) => Volatile.Read(ref session)?.Capture(pcm);
     private void AudioFailed() { lock (gate) { Volatile.Write(ref audioFailed, 1); active?.Cancel(); } }
 
@@ -107,7 +126,7 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
             if (keep) Changed?.Invoke(CompanionState.ListeningLocally, "Listening locally for Hey JARVIS");
             else await wake.StopAsync();
         }
-        catch { lock (gate) wanted = false; Changed?.Invoke(CompanionState.Unavailable, "Local speech is unavailable. Check the English speech resources and microphone privacy."); }
+        catch (Exception error) { lock (gate) wanted = false; Changed?.Invoke(CompanionState.Unavailable, WakeProblem.Explain(error)); }
         finally { localLifecycle.Release(); }
     }
     public void PushToTalk() { if (Volatile.Read(ref session) is { } live) _ = live.InterruptAsync(); else Begin(true); }
@@ -127,8 +146,8 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
     private async Task RunAsync(CancellationTokenSource lifetime, Guid? expectedSession)
     {
         WakeCandidateResponse? claimed = null;
-        Task? greeting = null;
-        var failed = false;
+        Task? greeting = null; Session? live = null; Exception? caught = null;
+        var failed = false; string? stopped = null;
         try {
             await localLifecycle.WaitAsync(lifetime.Token);
             try { await wake.StopAsync(); } finally { localLifecycle.Release(); }
@@ -136,23 +155,33 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
             claimed = await core.ClaimAsync(locks.IsLocked, lifetime.Token);
             if (expectedSession is not null && (locks.IsLocked || claimed.SessionId != expectedSession)) throw new InvalidOperationException("The incoming conversation or lock state changed.");
             greeting = audio.SpeakAsync(core.OwnerDisplayName.Length == 0 ? "Hi." : "Hi, " + core.OwnerDisplayName + ".", lifetime.Token);
-            var live = new Session(connection, claimed, core, audio, locks, socketFactory?.Invoke() ?? new VoiceSocket(), greeting, lifetime.Token);
+            live = new Session(connection, claimed, core, audio, locks, socketFactory?.Invoke() ?? new VoiceSocket(), greeting, lifetime.Token);
             Volatile.Write(ref session, live);
-            live.Changed += detail => Changed?.Invoke(CompanionState.Live, detail);
+            // Live only while this window is actually capturing; a connected but paused window is shown as not hearing (E402-1).
+            live.Changed += (detail, capturing) => Changed?.Invoke(capturing ? CompanionState.Live : CompanionState.Connecting, detail);
             live.Quote += offer => Quote?.Invoke(offer);
             await live.RunAsync();
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (CoreRejectedException error) when (error.Status == HttpStatusCode.Conflict) {
+            caught = error;
             Changed?.Invoke(CompanionState.Connecting, "Another device owns audio. This companion stays silent.");
         }
-        catch {
-            failed = true;
+        catch (Exception error) {
+            failed = true; caught = error;
+            // Core answered and then ended the call. That is not a connection fault, so say so and keep Core's own reason for the window.
+            var refused = error as CoreStoppedVoiceException; stopped = refused?.Shown;
             if (greeting is not null && !lifetime.IsCancellationRequested) {
-                try { await greeting; await audio.SpeakAsync("Sorry, I can't reach Core right now.", lifetime.Token); } catch { }
+                try { await greeting; await audio.SpeakAsync(refused is null ? "Sorry, I can't reach Core right now." : "Sorry, Core stopped the voice call.", lifetime.Token); } catch { }
             }
         }
         finally {
+            var why = caught is CoreStoppedVoiceException refusedBy ? "Core stopped the call. " + (refusedBy.Shown ?? "No reason given.")
+                : caught is CoreRejectedException { Status: HttpStatusCode.Conflict } ? "Another device owns audio."
+                : caught is not null ? "Call failed. " + Describe(caught)
+                : Volatile.Read(ref audioFailed) != 0 ? "Audio failed. " + (audio.LastFailure ?? "Windows gave no detail.")
+                : live?.EndReason ?? (lifetime.IsCancellationRequested ? "Stopped on this computer." : "Call ended.");
+            try { CallEnded?.Invoke(why); } catch { /* The log never stops the companion. */ }
             await lifetime.CancelAsync();
             if (greeting is not null) try { await greeting; } catch { }
             Volatile.Write(ref session, null); audio.Stop();
@@ -163,10 +192,10 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
             bool resume;
             lock (gate) { active = null; lifetime.Dispose(); resume = wanted; }
             if (resume) {
-                if (failed) Changed?.Invoke(CompanionState.Unavailable, "Voice start failed. Check Core connectivity, device confirmation and budgets.");
+                if (failed) Changed?.Invoke(CompanionState.Unavailable, stopped ?? "Voice start failed. Check Core connectivity, device confirmation and budgets.");
                 await StartLocalAsync();
             }
-            else if (failed || Volatile.Read(ref audioFailed) != 0) Changed?.Invoke(CompanionState.Unavailable, "Voice stopped. Check Core connectivity, device confirmation, microphone and budgets.");
+            else if (failed || Volatile.Read(ref audioFailed) != 0) Changed?.Invoke(CompanionState.Unavailable, stopped ?? "Voice stopped. Check Core connectivity, device confirmation, microphone and budgets.");
             else Changed?.Invoke(CompanionState.Off, "Off");
         }
     }
@@ -186,6 +215,9 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
         await wake.DisposeAsync(); await audio.DisposeAsync(); core.Dispose(); localLifecycle.Dispose();
     }
 
+    private static string? Text(JsonElement message, string name) =>
+        message.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
     private sealed class Session(Connection connection, WakeCandidateResponse claim, CoreClient core, ICompanionAudio audio,
         ILockState locks, IVoiceSocket socket, Task greeting, CancellationToken cancelled)
     {
@@ -203,7 +235,13 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
         private Guid? quote;
         private readonly CancellationTokenSource lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancelled);
         private void Cancel() { try { lifetime.Cancel(); } catch (ObjectDisposedException) { } }
-        public event Action<string>? Changed;
+        private string? ended;
+        /// <summary>Why this call ended, the first reason only; nothing when it was stopped from this computer.</summary>
+        public string? EndReason => Volatile.Read(ref ended);
+        private void End(string why) { if (!lifetime.IsCancellationRequested) Interlocked.CompareExchange(ref ended, why, null); Cancel(); }
+        /// <summary>A detail for the owner, and whether this window is capturing the microphone right now.</summary>
+        public event Action<string, bool>? Changed;
+        private void Report(string detail) => Changed?.Invoke(detail, Volatile.Read(ref ready) == 1);
         public event Action<ModeOffer>? Quote;
         private bool Current => Stopwatch.GetTimestamp() < Interlocked.Read(ref deadline);
         public void Capture(byte[] pcm)
@@ -212,7 +250,7 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
                 Volatile.Write(ref lockInterrupted, 1); Volatile.Write(ref ready, 0); return;
             }
             if (Volatile.Read(ref ready) == 0 || !Current || pcm.Length is <= 0 or > 24000 || pcm.Length % 2 != 0) return;
-            if (!capture.Writer.TryWrite(new(pcm, Volatile.Read(ref window), Volatile.Read(ref fallbackCapture)))) Cancel();
+            if (!capture.Writer.TryWrite(new(pcm, Volatile.Read(ref window), Volatile.Read(ref fallbackCapture)))) End("Microphone frames backed up.");
         }
         public async Task RunAsync()
         {
@@ -236,9 +274,9 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
                 using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(100));
                 while (await timer.WaitForNextTickAsync(lifetime.Token)) {
                     if (Current) continue;
-                    Volatile.Write(ref ready, 0); audio.Stop(); Cancel(); return;
+                    Volatile.Write(ref ready, 0); audio.Stop(); End("The audio lease ran out."); return;
                 }
-            } catch { Cancel(); }
+            } catch (Exception error) { End("Lease watch failed. " + Describe(error)); }
         }
         private async Task HeartbeatsAsync()
         {
@@ -249,7 +287,7 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
                     await PingAsync();
                     await core.HeartbeatAsync(claim.Voice.Lease.DeviceId, lifetime.Token);
                 }
-            } catch { Cancel(); }
+            } catch (Exception error) { End("Heartbeat failed. " + Describe(error)); }
         }
         private async Task PingAsync()
         {
@@ -261,10 +299,11 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
             try {
                 if (Volatile.Read(ref lockInterrupted) != 0 || locks.IsLocked && Volatile.Read(ref lockedWindow) == 0) {
                     Volatile.Write(ref lockInterrupted, 1); Volatile.Write(ref ready, 0); audio.Stop();
+                    Report("Paused because this computer is locked");
                 }
                 else if (locks.IsLocked) audio.Interrupt();
                 await PingAsync();
-            } catch { Cancel(); }
+            } catch (Exception error) { End("Lock change failed. " + Describe(error)); }
         }
         private async Task UploadAsync()
         {
@@ -279,7 +318,7 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
                     await socket.SendAsync(fallback is null ? (object)new { type = "audio", window = frame.Window, audio = Convert.ToBase64String(frame.Pcm) }
                         : new { type = "voice_fallback_audio", captureId = fallback, audio = Convert.ToBase64String(frame.Pcm) }, lifetime.Token);
                 }
-            } catch { Cancel(); }
+            } catch (Exception error) { End("Sending audio failed. " + Describe(error)); }
         }
         public async Task InterruptAsync()
         {
@@ -287,17 +326,17 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
                 var position = audio.Interrupt();
                 if (position is { } played && window > 0 && Current)
                     await socket.SendAsync(new { type = "interrupt", window, itemId = played.ItemId, playedMs = played.Milliseconds }, lifetime.Token);
-            } catch { Cancel(); }
+            } catch (Exception error) { End("Interrupt failed. " + Describe(error)); }
         }
         public async Task ModeAsync(VoiceMode mode)
         {
             try { if (window > 0 && Current) await socket.SendAsync(new { type = "voice_mode", window, mode = mode.ToString() }, lifetime.Token); }
-            catch { Cancel(); }
+            catch (Exception error) { End("Voice change failed. " + Describe(error)); }
         }
         public async Task ConfirmAsync(Guid id)
         {
             try { if (quote == id && window > 0 && Current) { quote = null; await socket.SendAsync(new { type = "confirm_voice_mode", window, offerId = id }, lifetime.Token); } }
-            catch { Cancel(); }
+            catch (Exception error) { End("Confirming the voice change failed. " + Describe(error)); }
         }
         private async Task HandleAsync(JsonElement message)
         {
@@ -316,11 +355,11 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
                         Volatile.Write(ref lockInterrupted, 1); await LockChangedAsync(); break;
                     }
                     Volatile.Write(ref ready, 1);
-                    Changed?.Invoke(message.GetProperty("mode").GetString() + " voice connected to Core"); break;
+                    Report(message.GetProperty("mode").GetString() + " voice connected to Core"); break;
                 case "window_renewing":
                     Volatile.Write(ref ready, 0); audio.Stop(); quote = null;
                     while (capture.Reader.TryRead(out _)) { }
-                    Changed?.Invoke("Renewing the voice window"); break;
+                    Report("Renewing the voice window"); break;
                 case "lease":
                     var seconds = message.GetProperty("leaseSeconds").GetInt32();
                     if (seconds is <= 0 or > 15 || message.GetProperty("fence").GetInt64() != claim.Voice.Lease.Fence) throw new IOException("Invalid lease duration or fence.");
@@ -342,11 +381,12 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
                     if (maximum <= 0 || !Current || message.GetProperty("window").GetInt32() != window || window <= 0) throw new IOException("Invalid voice estimate.");
                     quote = message.GetProperty("offerId").GetGuid();
                     Quote?.Invoke(new(quote.Value, maximum)); break;
-                case "voice_mode_queued": Changed?.Invoke("Voice change queued for the next window"); break;
-                case "voice_mode_rejected": Changed?.Invoke("Core declined the voice change"); break;
+                case "voice_mode_queued": Report("Voice change queued for the next window"); break;
+                case "voice_mode_rejected": Report("Core declined the voice change"); break;
                 case "voice_fallback_offer":
                     Volatile.Write(ref ready, 0); audio.Stop(); fallbackCapture = null;
                     while (capture.Reader.TryRead(out _)) { }
+                    Report("Serious voice is unavailable; asking about Everyday voice");
                     var id = message.GetProperty("captureId").GetString()!;
                     if (id.Length is < 1 or > 80 || !Current) throw new IOException("Invalid consent offer.");
                     offeredFallback = id;
@@ -358,13 +398,16 @@ public sealed class CompanionController(Connection connection, CoreClient core, 
                     if (captureId is null || captureId != offeredFallback || !Current) throw new IOException("Invalid consent capture.");
                     fallbackCapture = captureId;
                     await audio.StartAsync(lifetime.Token); Volatile.Write(ref ready, 1);
-                    Changed?.Invoke("Listening for Everyday voice consent"); break;
+                    Report("Listening for Everyday voice consent"); break;
                 case "voice_fallback_verifying":
-                    Volatile.Write(ref ready, 0); audio.Stop(); fallbackCapture = offeredFallback = null; break;
+                    Volatile.Write(ref ready, 0); audio.Stop(); fallbackCapture = offeredFallback = null;
+                    Report("Checking your answer"); break;
                 case "window_limit":
-                    Volatile.Write(ref ready, 0); await socket.SendAsync(new { type = "stop" }, lifetime.Token); break;
-                case "error": throw new IOException("Core stopped voice. Check the device, privacy and budget status.");
-                case "ended": Cancel(); break;
+                    // The microphone stops before the window says it is paused (E402-1 R2), the same order as the other pause paths.
+                    Volatile.Write(ref ready, 0); audio.Stop(); fallbackCapture = offeredFallback = null; Report("Ending this voice window");
+                    await socket.SendAsync(new { type = "stop" }, lifetime.Token); break;
+                case "error": throw new CoreStoppedVoiceException(Text(message, "detail"), Text(message, "code"));
+                case "ended": End("Core ended the call (" + ReasonCode(Text(message, "reason")) + ")."); break;
                 case "transcript": break; // Audio-only companion; Core owns the transcript.
                 default: throw new IOException("Unsupported voice event.");
             }

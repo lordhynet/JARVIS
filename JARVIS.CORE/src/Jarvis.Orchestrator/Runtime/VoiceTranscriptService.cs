@@ -53,6 +53,7 @@ public sealed class VoiceTranscriptService(ICoreTransaction transaction, TimePro
                     !state.AgentControls.EffectivePaidAiPaused, 409, "Audio ownership changed before confirming Everyday voice.");
                 Guard.Require(!state.VoiceTurns.ContainsKey(id), 409, "This spoken confirmation was already used.");
             }
+            var added = false;
             var session = await writes.UpdateSessionAsync(sessionId, current =>
             {
                 if (fallbackLease is not null)
@@ -70,6 +71,7 @@ public sealed class VoiceTranscriptService(ICoreTransaction transaction, TimePro
                     });
                 }
                 Guard.Require((current.Messages?.Count ?? 0) < 2000, 409, "Session transcript is full.");
+                added = true;
                 return VoiceConversationMemory.RefreshSummary(current with
                 {
                     UpdatedAt = current.UpdatedAt > at ? current.UpdatedAt : at,
@@ -78,6 +80,10 @@ public sealed class VoiceTranscriptService(ICoreTransaction transaction, TimePro
             });
             Guard.Require(session is not null, 404, "Session not found.");
             var canonical = VoiceTranscriptRules.Turn(sessionId, session.Messages!.Single(m => m.RequestId == id));
+            // ADR 0089 §7: the owner's recipe change number as it is now, in this transaction. Only for speech captured here for the first
+            // time: recording it again later must not make an old request look new.
+            if (added && role == ChatRoles.User)
+                canonical = canonical with { RecipeChangeNumber = await writes.ReadRecipeChangeNumberAsync(Household.Recipes.OwnerScope) };
             VoiceTranscriptRules.Publish(writes.Runtime, canonical);
             return true;
         }, ct);

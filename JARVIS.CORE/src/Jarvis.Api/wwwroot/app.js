@@ -11,6 +11,7 @@ import { initTimers } from './timers.js';
 import { initRoutines } from './routines.js';
 import { initShifts } from './shifts.js';
 import { initTraining } from './training.js';
+import { initRecipes } from './recipes.js';
 import { initRecordings } from './recordings.js';
 import { initSources } from './sources.js';
 import { initRecall } from './recall.js';
@@ -147,6 +148,7 @@ const timers = initTimers({ api, node, button });
 const routines = initRoutines({ api, node, button, notice });
 const shifts = initShifts({ api, node, button, notice });
 const training = initTraining({ api, node, button, notice });
+const recipes = initRecipes({ api, node, button, notice, timerSet: () => timers.load() });
 const sources = initSources({ api, node, button, notice });
 const recall = initRecall({ api, node, button, notice });
 // ADR 0061: Practise next in a worked explanation opens Technical practice with that question selected, as a ?question= link does.
@@ -163,7 +165,7 @@ const recordings = initRecordings({ api, node, button, notice, openPractice });
 const privacy = initPrivacy({ api, node, button, notice, onErased: () => {
   connectionGeneration++;
   clearBrowserAccess(true);
-  stopAudio(); liveVoice.clear(); intelligence.clear(); extraModules.clear(); planning.clear(); travel.clear(); forgeToday.clear(); timers.clear(); routines.clear(); shifts.clear(); training.clear(); sources.clear(); recall.clear(); labs.clear(); careers.clear(); interviews.clear(); recordings.clear(); imports.clear(); notifications.clear(); state.session = null; state.devices = []; state.registered = false;
+  stopAudio(); liveVoice.clear(); intelligence.clear(); extraModules.clear(); planning.clear(); travel.clear(); forgeToday.clear(); timers.clear(); routines.clear(); shifts.clear(); training.clear(); recipes.clear(); sources.clear(); recall.clear(); labs.clear(); careers.clear(); interviews.clear(); recordings.clear(); imports.clear(); notifications.clear(); state.session = null; state.devices = []; state.registered = false;
   for (const id of ['session-list', 'device-list', 'learning-list', 'learning-overview', 'tool-list', 'device-command-list', 'messages', 'checkpoints', 'briefing-content', 'integration-list']) $(id)?.replaceChildren();
   for (const field of document.querySelectorAll('[data-panel] input,[data-panel] textarea')) { if (field.type === 'checkbox' || field.type === 'radio') field.checked = false; else field.value = ''; }
   for (const id of ['selected-title', 'owner', 'handoff-state']) $(id).textContent = '';
@@ -176,7 +178,7 @@ document.querySelectorAll('[data-tab]').forEach(tab => tab.addEventListener('cli
   document.querySelectorAll('[data-panel]').forEach(p => p.hidden = p.dataset.panel !== tab.dataset.tab);
   $('page-title').textContent = tab.textContent;
   if (!state.key) return;
-  try { if (tab.dataset.tab === 'sessions') { await loadSessions(); await loadDevices(); } if (tab.dataset.tab === 'devices') await loadDevices(); if (tab.dataset.tab === 'learning') await loadLearning(); if (tab.dataset.tab === 'tools') await loadTools(); if (tab.dataset.tab === 'agents') await intelligence.load(); if (tab.dataset.tab === 'privacy') await privacy.load(); if (tab.dataset.tab === 'planning') await planning.load(); if (tab.dataset.tab === 'imports') await imports.load(); if (tab.dataset.tab === 'briefing') await Promise.all([travel.load(), forgeToday.load(), timers.load(), routines.load(), shifts.load(), training.load()]); if (tab.dataset.tab === 'recordings') await recordings.load(); if (tab.dataset.tab === 'sources') await sources.load(); if (tab.dataset.tab === 'recall') await recall.load(); if (tab.dataset.tab === 'labs') await labs.load(); if (tab.dataset.tab === 'careers') await careers.load(); if (tab.dataset.tab === 'interviews') await interviews.load(); await extraModules.load(tab.dataset.tab); } catch (e) { notice(e.message, true); }
+  try { if (tab.dataset.tab === 'sessions') { await loadSessions(); await loadDevices(); } if (tab.dataset.tab === 'devices') await loadDevices(); if (tab.dataset.tab === 'learning') await loadLearning(); if (tab.dataset.tab === 'tools') await loadTools(); if (tab.dataset.tab === 'agents') await intelligence.load(); if (tab.dataset.tab === 'privacy') await privacy.load(); if (tab.dataset.tab === 'planning') await planning.load(); if (tab.dataset.tab === 'imports') await imports.load(); if (tab.dataset.tab === 'briefing') await Promise.all([travel.load(), forgeToday.load(), timers.load(), routines.load(), shifts.load(), training.load(), recipes.load()]); if (tab.dataset.tab === 'recordings') await recordings.load(); if (tab.dataset.tab === 'sources') await sources.load(); if (tab.dataset.tab === 'recall') await recall.load(); if (tab.dataset.tab === 'labs') await labs.load(); if (tab.dataset.tab === 'careers') await careers.load(); if (tab.dataset.tab === 'interviews') await interviews.load(); await extraModules.load(tab.dataset.tab); } catch (e) { notice(e.message, true); }
 }));
 on('connect-form', 'submit', async () => {
   connectionGeneration++;
@@ -208,7 +210,7 @@ function openLinkedQuestion() {
   extraModules.preselectQuestion(id.toLowerCase());
   document.querySelector('[data-tab="training"]')?.click();
 }
-on('disconnect', 'click', () => { connectionGeneration++; learningLoadEpoch++; $('learning-overview')?.replaceChildren(); $('learning-list').replaceChildren(); stopAudio(); clearBrowserAccess(true); document.getElementById('verify-device')?.remove(); liveVoice.clear(); intelligence.clear(); extraModules.clear(); planning.clear(); travel.clear(); forgeToday.clear(); timers.clear(); routines.clear(); shifts.clear(); training.clear(); sources.clear(); recall.clear(); labs.clear(); careers.clear(); interviews.clear(); recordings.clear(); imports.clear(); notifications.clear(); privacy.clear(); state.key = ''; $('owner-key').value = ''; state.session = null; state.registered = false; $('workspace').hidden = true; $('login').hidden = false; $('connection').textContent = 'Disconnected'; $('notice').hidden = true; });
+on('disconnect', 'click', () => { connectionGeneration++; learningLoadEpoch++; $('learning-overview')?.replaceChildren(); $('learning-list').replaceChildren(); stopAudio(); clearBrowserAccess(true); document.getElementById('verify-device')?.remove(); liveVoice.clear(); intelligence.clear(); extraModules.clear(); planning.clear(); travel.clear(); forgeToday.clear(); timers.clear(); routines.clear(); shifts.clear(); training.clear(); recipes.clear(); sources.clear(); recall.clear(); labs.clear(); careers.clear(); interviews.clear(); recordings.clear(); imports.clear(); notifications.clear(); privacy.clear(); state.key = ''; $('owner-key').value = ''; state.session = null; state.registered = false; $('workspace').hidden = true; $('login').hidden = false; $('connection').textContent = 'Disconnected'; $('notice').hidden = true; });
 function renderBrowserAccess() {
   if (!$('browser-access-status')) return;
   $('browser-access-status').textContent = browserAccess?.enrolled
