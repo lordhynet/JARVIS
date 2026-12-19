@@ -63,3 +63,11 @@ public sealed record WorkoutItem(string Kind, string Activity, DateTime LocalSta
 public sealed record WorkoutDay(DateOnly Date, DateTime Wake, DateTime Bedtime, bool Rest, string? Note, IReadOnlyList<WorkoutItem> Items);
 
 public sealed record WorkoutPlan(string TimeZone, DateTimeOffset MadeAt, IReadOnlyList<WorkoutDay> Days);
+
+/// <summary>The owner's stored training preferences. One per owner; every change names the revision it was made from.</summary>
+public sealed record StoredWorkoutPreferences(string OwnerScope, WorkoutPreferences Preferences, int Revision, DateTimeOffset UpdatedAt);
+
+/// <summary>The preferences as the page sees them. Revision 0 means nothing is stored yet and these are the owner's answered defaults.</summary>
+public sealed record WorkoutPreferencesView(WorkoutPreferences Preferences, int Revision, DateTimeOffset? UpdatedAt);
+
+public sealed record SaveWorkoutPreferencesRequest(int ExpectedRevision, WorkoutPreferences Preferences);
