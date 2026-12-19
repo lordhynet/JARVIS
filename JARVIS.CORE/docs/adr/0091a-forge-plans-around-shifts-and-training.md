@@ -1,9 +1,9 @@
 # ADR 0091a: Forge day plans around shifts and training (ADR 0091 slice 5)
 
-Status: **proposed, revision 2** (18 December 2026). R2 answers review E413-1 (fences and freshness for the new inputs) and
-E413-2 (the buffer and the no-room case). This is the addendum that ADR 0091 §3a, §6 and slice 5 require before any code. It depends
+Status: **proposed, revision 3** (19 December 2026). R2 answered review E413-1 (fences and freshness for the new inputs) and
+E413-2 (the buffer and the no-room case). R3 answers E413-3 (the dependency range covers the whole training week) and E413-4. This is the addendum that ADR 0091 §3a, §6 and slice 5 require before any code. It depends
 on ADR 0091 (shifts and training) and on ADR 0065 (Forge saved day plans) being built. It changes no ADR 0065 decision except the
-two narrow points marked **Amendment**.
+narrow points marked **Amendment**.
 
 ## Owner request
 
@@ -63,14 +63,18 @@ two narrow points marked **Amendment**.
   reasons only.
 - Nothing new goes to logs, events, push, providers, agents or unattended snapshots.
 
-### 4. Which owner facts a day depends on, fences and freshness (R2, E413-1)
+### 4. Which owner facts a day depends on, fences and freshness (R2, E413-1; R3, E413-3)
 
 - **Dependency range of local day D.** The training plan for D reads the night before (sleep and cross-midnight shifts), the next
-  morning (sleep before the next shift) and the week's targets. So D depends on:
-  - every shift, live or deleted, whose widened interval (travel and buffer) touches local days D−1 to D+1;
+  morning (sleep before the next shift) and the whole Monday-to-Sunday training week: the rest day is the week's day with the most
+  shift minutes, and the weekly targets count every session done that week. Which waking day a late session belongs to depends on
+  the shifts of the night before. So, with W the Monday of D's week, D depends on:
+  - every shift, live or deleted, whose widened interval (travel and buffer) touches local days W−1 through W+7 (the Sunday before
+    the week to the Monday after it, which always includes D−1 to D+1);
   - the owner's training preferences;
-  - every training report (done or skipped) and tired mark from the Monday of D's training week, or D−1 if that is earlier,
-    through D+1.
+  - every training report (done or skipped) and tired mark in the same days, W−1 through W+7.
+  That is at most nine local days, bounded by the existing 60-future-shift cap. A wider range only makes the stamp change more
+  often (a needless stale notice); a narrower one would let a stale plan through, so the range errs wide.
 - **Facts stamp.** Every one of those facts already has an id and a revision (shifts: id, revision, deletion; preferences: their
   revision; reports and tired marks: id and revision). The stamp is a SHA-256 over the canonical, sorted list of (kind, id,
   revision) for the facts in D's range. It holds no times, places or names.
@@ -112,6 +116,10 @@ two narrow points marked **Amendment**.
 - Barrier tests: a shift, preference, report or tired mark changes between preparing and saving, and the save refuses, then retries
   once. Include a previous-day cross-midnight shift, a next-day early shift, an earlier report in the same week and a preference
   change.
+- Week-range tests (E413-3): planning Monday, adding a longer shift on Friday of the same week changes Monday's stamp, so the save
+  fence refuses and a saved plan shows the stale notice (the rest day moves off Monday). Planning Wednesday, adding a late shift on
+  the Sunday before the week changes Wednesday's stamp (it decides which week a Monday 00:20 session counts in). A shift in the
+  following week, after its Monday, leaves D's stamp unchanged.
 - A change after saving shows the stale notice, also at the three-replan limit and after a restart, with no write on read. The stamp
   never reaches a generic DTO, log, provider context or unattended snapshot.
 - No Forge item overlaps a shift (travel and buffer included) or a training item. Overlapping and cross-midnight shifts are
