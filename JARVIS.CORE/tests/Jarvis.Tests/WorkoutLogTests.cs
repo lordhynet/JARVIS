@@ -94,7 +94,7 @@ public sealed class WorkoutLogTests
         Assert.Equal(404, await Status(() => service.RemoveEntryAsync(Guid.NewGuid(), default)));
         Assert.Equal(409, await Status(() => service.RecordAsync(tiredRequest, default)));   // a removed entry stays removed
 
-        // "I'm doing a set now", resent after a lost reply a few minutes later, is still the one entry.
+        // "I've just done a set", resent after a lost reply a few minutes later, is still the one entry.
         var now = new RecordWorkoutRequest(Guid.NewGuid(), "done", "Calisthenics");
         var set = await service.RecordAsync(now, default);
         Assert.Equal(("calisthenics", 10, "easy", Now), (set.Activity, set.Minutes, set.Intensity, set.StartsAt!.Value));
@@ -117,6 +117,38 @@ public sealed class WorkoutLogTests
         var status = await privacy.StatusAsync();
         await privacy.EraseAsync(new(Guid.NewGuid(), status.Revision, PrivacyData.ErasePhrase), new string('a', 64), DateTimeOffset.UtcNow);
         Assert.Null((await privacy.ExportAsync(DateTimeOffset.UtcNow)).WorkoutEntries);
+    }
+
+    // Review E410-1: a session that hasn't started can't be done; it can be skipped ahead of time.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(5)]
+    [InlineData(25)]
+    public void A_session_is_not_done_before_it_starts(int minutes)
+    {
+        var p = WorkoutPlanner.Defaults("Europe/London", Monday);
+        var at = new DateTimeOffset(2027, 1, 4, 12, 0, 0, TimeSpan.Zero);
+        var ahead = new DateTime(2027, 1, 4, 12, 0, 0).AddMinutes(minutes);
+        Assert.Equal("A session can be marked done once it starts.",
+            Assert.Throws<DomainException>(() => WorkoutLog.Create(new(Guid.NewGuid(), "done", "Gym", ahead), p, Guid.NewGuid(), at)).Message);
+        Assert.Equal("skipped", WorkoutLog.Create(new(Guid.NewGuid(), "skipped", "Gym", ahead), p, Guid.NewGuid(), at).Kind);
+        Assert.Equal("done", WorkoutLog.Create(new(Guid.NewGuid(), "done", "Gym", new DateTime(2027, 1, 4, 12, 0, 0)), p, Guid.NewGuid(), at).Kind);
+    }
+
+    // Review E410-2: an entry on the pruning cutoff's date is refused, so it can't vanish on the next read with its request id.
+    [Fact]
+    public async Task An_entry_on_the_cutoff_date_is_refused_and_the_next_day_is_kept()
+    {
+        var at = new DateTimeOffset(2027, 1, 18, 12, 0, 0, TimeSpan.Zero);
+        var p = WorkoutPlanner.Defaults("Europe/London", Monday);
+        Assert.Equal(new DateOnly(2027, 1, 4), WorkoutLog.Cutoff(at));
+        Assert.Equal(400, Assert.Throws<DomainException>(() =>
+            WorkoutLog.Create(new(Guid.NewGuid(), "done", "Gym", new DateTime(2027, 1, 4, 18, 0, 0)), p, Guid.NewGuid(), at)).StatusCode);
+
+        using var host = new JarvisApiFactory();
+        var service = new WorkoutService(host.Services.GetRequiredService<ICoreTransaction>(), new ForgeClock { Now = at });
+        var kept = await service.RecordAsync(new(Guid.NewGuid(), "done", "Gym", new DateTime(2027, 1, 5, 0, 0, 0)), default);
+        Assert.Equal([kept.Id], (await service.ListEntriesAsync(default)).Select(e => e.Id));
     }
 
     [Fact]

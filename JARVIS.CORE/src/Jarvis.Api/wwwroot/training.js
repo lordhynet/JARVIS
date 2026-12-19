@@ -21,20 +21,24 @@ const NUMBERS = [
 export function initTraining({ api, node, button, notice }) {
   const card = node('div', '', 'card'); card.id = 'training';
   document.querySelector('[data-panel=briefing]').append(card);
-  let generation = 0, view = null;
+  // Review E409-1: generation ends a signed-in view; reads counts every read so only the newest is shown; changes counts saves, so a
+  // read that started before a save never brings older preferences back; draft counts edits, so a late reply never overwrites typing.
+  let generation = 0, view = null, reads = 0, changes = 0, draft = 0;
   const status = node('p', '', 'muted'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   const week = node('div', '', 'list');
   const form = node('form', '', 'stack');
 
   const inputs = new Map();
-  for (const [key, label, min, max] of NUMBERS) {
-    const input = node('input'); input.type = 'number'; input.min = String(min); input.max = String(max); input.step = '1'; input.required = true;
+  for (const [key, label, min, max, scale] of NUMBERS) {
+    // Review E409-2: hours may hold half hours (6.5 h of sleep), so scaled fields take any step; Core checks the range.
+    const input = node('input'); input.type = 'number'; input.min = String(min); input.max = String(max); input.step = scale === 1 ? '1' : 'any'; input.required = true;
     const wrapper = node('label', label); wrapper.append(input); inputs.set(key, { input, wrapper }); form.append(wrapper);
   }
   const wake = node('input'); wake.type = 'time'; wake.required = true; const wakeLabel = node('label', 'Wake at'); wakeLabel.append(wake);
   const slot = node('input'); slot.type = 'datetime-local'; const slotLabel = node('label', 'Court or partner free at (optional)'); slotLabel.append(slot);
   const save = node('button', 'Save training preferences', 'primary'); save.type = 'submit';
   form.prepend(node('h3', 'Training preferences'), wakeLabel); form.append(slotLabel, save);
+  form.addEventListener('input', () => { draft++; });
 
   function fill() {
     const p = view.preferences;
@@ -60,29 +64,32 @@ export function initTraining({ api, node, button, notice }) {
   }
 
   async function load() {
-    const token = generation;
+    const token = generation, id = ++reads, saves = changes, typed = draft;
+    const current = () => token === generation && id === reads && saves === changes;
     card.replaceChildren(node('h2', 'Training week'), node('p', 'Worked out from your shifts and the preferences below. JARVIS never books a court or moves a shift.', 'muted'), status, week, form);
     try {
       const [preferences, plan] = await Promise.all([api('/workouts/preferences'), api('/workouts/plan')]);
-      if (token !== generation) return;
-      view = preferences; fill(); draw(plan);
-    } catch { if (token === generation) week.replaceChildren(node('p', 'The training week is unavailable. Open this tab again to retry.', 'muted')); }
+      if (!current()) return;
+      view = preferences; if (draft === typed) fill(); draw(plan);
+    } catch { if (current()) week.replaceChildren(node('p', 'The training week is unavailable. Open this tab again to retry.', 'muted')); }
   }
 
   form.addEventListener('submit', async event => {
     event.preventDefault(); if (!view) return;
-    const token = generation, base = view; save.disabled = true;
+    const token = generation, base = view, mine = draft; save.disabled = true;
     const preferences = { ...base.preferences, wakeAt: `${wake.value}:00` };
-    for (const [key, , , , scale] of NUMBERS) preferences[key] = Number(inputs.get(key).input.value) * scale;
+    for (const [key, , , , scale] of NUMBERS) preferences[key] = Math.round(Number(inputs.get(key).input.value) * scale);
     const partner = base.preferences.activities.find(a => a.needsArrangement);
     if (slot.value && partner) preferences.arrangedSlots = [...base.preferences.arrangedSlots, { activity: partner.name, localStart: `${slot.value.slice(0, 16)}:00` }];
     try {
       const saved = await api('/workouts/preferences', { expectedRevision: base.revision, preferences }, 'PUT');
       if (token !== generation) return;
-      view = saved; fill(); status.textContent = 'Training preferences saved.';
-      const plan = await api('/workouts/plan'); if (token === generation) draw(plan);
+      // The saved revision is always kept, so the next save is current; newer typing stays on screen.
+      changes++; view = saved; if (draft === mine) { fill(); status.textContent = 'Training preferences saved.'; }
+      const id = ++reads, saves = changes;
+      const plan = await api('/workouts/plan'); if (token === generation && id === reads && saves === changes) draw(plan);
     } catch (error) {
-      if (token !== generation) return;
+      if (token !== generation || draft !== mine) return;
       // What is typed stays. A change made elsewhere is reported for the owner to reload; Core's own wording explains a refused value.
       if (error.status === 409) status.textContent = 'The preferences changed somewhere else. Open this tab again to see them.';
       else if (error.status === 400) status.textContent = error.message;
