@@ -341,7 +341,7 @@ public sealed class CoreVoiceTools(IRuntimeReader runtime, VoicePracticeService 
                     Guard.Require(workoutAction == "read" || source != Guid.Empty && source == latestUtterance, 409, "Use the latest captured spoken request.");
                     static string? Text(JsonElement value) => value.ValueKind == JsonValueKind.Null ? null : value.GetString();
                     result = await workouts.VoiceAsync(workoutAction, sessionId, source, Text(args.GetProperty("day")), Text(args.GetProperty("activity")),
-                        Text(args.GetProperty("time")), currentAudio, ct); break;
+                        Text(args.GetProperty("time")), currentAudio, audioLease, ct); break;
                 case Jarvis.Orchestrator.Household.RecipeService.VoiceToolName:
                     Guard.Require(recipes is not null, 503, "Recipes by voice are unavailable.");
                     var recipeAction = args.GetProperty("action").GetString()!;

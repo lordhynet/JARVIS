@@ -87,7 +87,7 @@ public sealed class WorkoutService(ICoreTransaction transaction, TimeProvider cl
     /// changes a shift; the plan never names a place.
     /// </summary>
     public async Task<object> VoiceAsync(string action, Guid session, Guid source, string? day, string? activity, string? time,
-        Func<CancellationToken, Task<bool>>? audio, CancellationToken ct)
+        Func<CancellationToken, Task<bool>>? audio, AudioLease? window, CancellationToken ct)
     {
         Guard.Require(action is "read" or "done" or "skipped" or "tired", 400, "Unsupported training action.");
         Guard.Require(CoreInvocationContext.Origin == InvocationOrigin.Voice && audio is not null && await audio(ct), 403, "A live audio window is required.");
@@ -104,7 +104,10 @@ public sealed class WorkoutService(ICoreTransaction transaction, TimeProvider cl
         return await transaction.ExecuteAsync<object>(async w =>
         {
             var at = clock.GetUtcNow();
-            Guard.Require(!VoiceAccessRules.ToolRestricted(w.Runtime, session) && w.Runtime.AudioLease is { } lease && lease.ExpiresAt > at &&
+            // Review E411-1: the audio must still be this window's (device and fence), not only this conversation's, as for recipes: after a
+            // handoff the old window reads and commits nothing.
+            Guard.Require(!VoiceAccessRules.ToolRestricted(w.Runtime, session) && w.Runtime.AudioLease is { } lease && window is not null &&
+                AudioFenceChanges.Matches(window, lease) && lease.ExpiresAt > at &&
                 !w.Runtime.RetiredSessions.Contains(session), 403, "Training by voice needs current unlocked audio.");
             var preferences = View(await w.ReadWorkoutPreferencesAsync(Owner), at).Preferences;
             var zone = TrainingProjection.Zone(preferences.TimeZone);
