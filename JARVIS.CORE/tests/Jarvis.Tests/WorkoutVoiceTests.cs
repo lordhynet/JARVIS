@@ -36,16 +36,37 @@ public sealed class WorkoutVoiceTests
             return id;
         }
 
+        // The calling window's own lease: the fixture's device and fence unless a test says otherwise.
+        public AudioLease Window(string device = "voice-fixture", long fence = 1) => new(Session, device, fence, Now.AddMinutes(5));
+
         public async Task<JsonElement> Voice(string action, Guid source, string? day = null, string? activity = null, string? time = null, bool audio = true,
-            InvocationOrigin origin = InvocationOrigin.Voice)
+            InvocationOrigin origin = InvocationOrigin.Voice, AudioLease? window = null, Func<CancellationToken, Task<bool>>? check = null)
         {
             using var voice = CoreInvocationContext.Enter(origin);
-            return JsonSerializer.SerializeToElement(await Workouts.VoiceAsync(action, Session, source, day, activity, time, _ => Task.FromResult(audio), default), Web);
+            return JsonSerializer.SerializeToElement(await Workouts.VoiceAsync(action, Session, source, day, activity, time,
+                check ?? (_ => Task.FromResult(audio)), window ?? Window(), default), Web);
         }
 
         public async Task<int> Refused(string action, Guid source, string? day = null, string? activity = null, string? time = null, bool audio = true,
             InvocationOrigin origin = InvocationOrigin.Voice) =>
             (await Assert.ThrowsAsync<DomainException>(() => Voice(action, source, day, activity, time, audio, origin))).StatusCode;
+    }
+
+    // Review E411-1: the conversation moves to another device between the audio check and the write. The old window writes nothing,
+    // and a window with no lease, or another device's, is refused too.
+    [Fact]
+    public async Task A_window_handed_off_to_another_device_records_nothing()
+    {
+        using var f = await Fixture.Create();
+        var said = await f.Say("I've done the gym");
+        var laptop = new AudioLease(f.Session, "laptop-new", 2, f.Now.AddMinutes(5));
+        async Task<bool> PassesThenMoves(CancellationToken ct) { await f.Store.UpdateAsync(s => { s.AudioLease = laptop; return true; }, ct); return true; }
+        var moved = await Assert.ThrowsAsync<DomainException>(() => f.Voice("done", said, activity: "gym", check: PassesThenMoves));
+        Assert.Equal(403, moved.StatusCode);
+        Assert.Empty(await f.Workouts.ListEntriesAsync(default));
+        Assert.Equal(403, (await Assert.ThrowsAsync<DomainException>(() => f.Voice("read", Guid.Empty, "today"))).StatusCode);   // the phone's window, laptop's audio
+        var onLaptop = await f.Voice("read", Guid.Empty, "today", window: laptop);
+        Assert.True(onLaptop.TryGetProperty("date", out _));
     }
 
     [Fact]
@@ -121,7 +142,7 @@ public sealed class WorkoutVoiceTests
         {
             using var voice = CoreInvocationContext.Enter(InvocationOrigin.Voice);
             var json = await tools.ExecuteAsync(WorkoutService.VoiceToolName, JsonSerializer.Serialize(args), f.Session, new HashSet<Guid>([latest, .. window]),
-                default, latest, _ => Task.FromResult(true));
+                default, latest, _ => Task.FromResult(true), audioLease: f.Window());
             using var document = JsonDocument.Parse(json); return document.RootElement.Clone();
         }
         var read = await Run(new { action = "read", utterance_id = "", day = "today", activity = (string?)null, time = (string?)null }, Guid.NewGuid());

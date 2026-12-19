@@ -7,8 +7,6 @@ namespace Jarvis.Orchestrator.Shifts;
 public static class WorkoutLog
 {
     public static readonly TimeSpan Kept = TimeSpan.FromDays(WorkoutEntryLimits.KeptDays);
-    /// <summary>A session said to be done may start at most this far ahead: "I'm going to the gym now".</summary>
-    public static readonly TimeSpan DoneAhead = TimeSpan.FromMinutes(30);
 
     /// <summary>The entry the request asks for, resolved against the owner's preferences and zone, or a 400 that names the problem.</summary>
     public static WorkoutEntry Create(RecordWorkoutRequest? request, WorkoutPreferences preferences, Guid id, DateTimeOffset at)
@@ -36,8 +34,11 @@ public static class WorkoutLog
         local = DateTime.SpecifyKind(new DateTime(local.Ticks - local.Ticks % TimeSpan.TicksPerMinute), DateTimeKind.Unspecified);
         Guard.Require(!zone.IsInvalidTime(local), 400, "That time doesn't exist that day, because the clocks go forward.");
         var startsAt = new DateTimeOffset(local, zone.IsAmbiguousTime(local) ? zone.GetAmbiguousTimeOffsets(local).Max() : zone.GetUtcOffset(local)).ToUniversalTime();
-        Guard.Require(kind != "done" || startsAt <= at + DoneAhead, 400, "A session can be marked done once it starts.");
-        Guard.Require(startsAt > at - Kept && startsAt < at + Kept, 400, $"Record sessions within {WorkoutEntryLimits.KeptDays} days.");
+        // Review E410-1 (ADR 0091 R2 §4, intent is not completion): a session is done only once it has started.
+        Guard.Require(kind != "done" || startsAt <= at, 400, "A session can be marked done once it starts.");
+        // Review E410-2: the same date rule as the pruning, so nothing accepted is deleted on the next read.
+        Guard.Require(startsAt > at - Kept && startsAt < at + Kept && DateOnly.FromDateTime(local) > Cutoff(at), 400,
+            $"Record sessions within {WorkoutEntryLimits.KeptDays} days.");
         return calisthenics
             ? new(WorkShifts.OwnerScope, id, request.RequestId, kind, DateOnly.FromDateTime(local), WorkoutPlanner.Calisthenics, startsAt, preferences.SetMinutes, "easy", at)
             : new(WorkShifts.OwnerScope, id, request.RequestId, kind, DateOnly.FromDateTime(local), activity!.Name, startsAt, activity.Minutes, activity.Intensity, at);
@@ -45,7 +46,7 @@ public static class WorkoutLog
 
     /// <summary>
     /// The same request again is the same entry: same kind and activity, and the same start or date where the request named one. A repeat
-    /// that left the time out ("I'm going to the gym now", resent after a lost reply) matches whenever it arrives.
+    /// that left the time out ("I've just done a set", resent after a lost reply) matches whenever it arrives.
     /// </summary>
     public static bool Holds(WorkoutEntry entry, WorkoutEntry asked, RecordWorkoutRequest request) => entry.Kind == asked.Kind &&
         entry.Activity == asked.Activity && (request.LocalStart is null || entry.StartsAt == asked.StartsAt) && (request.Date is null || entry.Date == asked.Date);
