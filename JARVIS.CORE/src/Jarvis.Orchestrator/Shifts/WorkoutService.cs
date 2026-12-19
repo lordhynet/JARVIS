@@ -2,6 +2,7 @@ using System.Text.Json;
 using Jarvis.Contracts;
 using Jarvis.Orchestrator.Runtime;
 using Jarvis.Orchestrator.Training;
+using Jarvis.Orchestrator.Workflows;
 
 namespace Jarvis.Orchestrator.Shifts;
 
@@ -60,9 +61,10 @@ public sealed class WorkoutService(ICoreTransaction transaction, TimeProvider cl
     /// Records "done", "skipped" or "tired". A repeat of the same request returns the entry while it still says the same; anything else is a
     /// 409. The next plan read works the day out again with it.
     /// </summary>
-    public Task<WorkoutEntry> RecordAsync(RecordWorkoutRequest request, CancellationToken ct) => transaction.ExecuteAsync(async w =>
+    public Task<WorkoutEntry> RecordAsync(RecordWorkoutRequest request, CancellationToken ct) => transaction.ExecuteAsync(w => RecordIn(w, request, clock.GetUtcNow()), ct);
+
+    private static async Task<WorkoutEntry> RecordIn(ICoreTransactionWrites w, RecordWorkoutRequest request, DateTimeOffset at)
     {
-        var at = clock.GetUtcNow();
         await w.PruneWorkoutEntriesAsync(Owner, WorkoutLog.Cutoff(at));
         var preferences = View(await w.ReadWorkoutPreferencesAsync(Owner), at).Preferences;
         var asked = WorkoutLog.Create(request, preferences, Guid.NewGuid(), at);
@@ -73,7 +75,66 @@ public sealed class WorkoutService(ICoreTransaction transaction, TimeProvider cl
         }
         await w.SaveWorkoutEntryAsync(asked);
         return asked;
-    }, ct);
+    }
+
+    public const string VoiceToolName = "core_shift_plan";
+    public static readonly TimeSpan TurnLifetime = TimeSpan.FromSeconds(90);
+
+    /// <summary>
+    /// ADR 0091 §4: the voice tool. "read" gives today's or tomorrow's plan. "done", "skipped" and "tired" record what the owner just said,
+    /// only from their own latest captured speech in this unlocked window, with a request id made from that utterance so a retry can't
+    /// record it twice. A session's time is today's local time the owner said ("HH:mm"), or now when they gave none. Nothing books, sends or
+    /// changes a shift; the plan never names a place.
+    /// </summary>
+    public async Task<object> VoiceAsync(string action, Guid session, Guid source, string? day, string? activity, string? time,
+        Func<CancellationToken, Task<bool>>? audio, AudioLease? window, CancellationToken ct)
+    {
+        Guard.Require(action is "read" or "done" or "skipped" or "tired", 400, "Unsupported training action.");
+        Guard.Require(CoreInvocationContext.Origin == InvocationOrigin.Voice && audio is not null && await audio(ct), 403, "A live audio window is required.");
+        Guard.Require(day is null or "today" or "tomorrow", 400, "The day is today or tomorrow.");
+        if (action is "read" or "tired") Guard.Require(day is not null && activity is null && time is null, 400, "Read and tired take a day and nothing else.");
+        else Guard.Require(day is null && !string.IsNullOrWhiteSpace(activity), 400, "Done and skipped take the activity, and a time or null.");
+        TimeOnly? said = null;
+        if (time is not null)
+        {
+            Guard.Require(TimeOnly.TryParseExact(time, "HH:mm", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var parsed),
+                400, "A time is HH:mm.");
+            said = parsed;
+        }
+        return await transaction.ExecuteAsync<object>(async w =>
+        {
+            var at = clock.GetUtcNow();
+            // Review E411-1: the audio must still be this window's (device and fence), not only this conversation's, as for recipes: after a
+            // handoff the old window reads and commits nothing.
+            Guard.Require(!VoiceAccessRules.ToolRestricted(w.Runtime, session) && w.Runtime.AudioLease is { } lease && window is not null &&
+                AudioFenceChanges.Matches(window, lease) && lease.ExpiresAt > at &&
+                !w.Runtime.RetiredSessions.Contains(session), 403, "Training by voice needs current unlocked audio.");
+            var preferences = View(await w.ReadWorkoutPreferencesAsync(Owner), at).Preferences;
+            var zone = TrainingProjection.Zone(preferences.TimeZone);
+            var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(at, zone).DateTime);
+            var date = day == "tomorrow" ? today.AddDays(1) : today;
+            if (action == "read")
+            {
+                await w.PruneShiftsAsync(Owner, at - WorkShifts.Kept);
+                await w.PruneWorkoutEntriesAsync(Owner, WorkoutLog.Cutoff(at));
+                var entries = await w.ListWorkoutEntriesAsync(Owner);
+                var plan = WorkoutPlanner.Plan(preferences, await w.ListShiftsAsync(Owner), WorkoutLog.Records(entries), WorkoutLog.Tired(entries), date, 1, at).Days[0];
+                return new
+                {
+                    date = plan.Date.ToString("yyyy-MM-dd"), wake = plan.Wake.ToString("HH:mm"), rest = plan.Rest, note = plan.Note,
+                    items = plan.Items.Select(i => new { time = i.LocalStart.ToString("HH:mm"), kind = i.Kind, activity = i.Activity, minutes = i.Minutes, status = i.Status, reason = i.Reason, detail = i.Detail }).ToArray(),
+                };
+            }
+            Guard.Require(source != Guid.Empty && w.Runtime.VoiceTurns.TryGetValue(source, out var turn) && turn.SessionId == session && turn.Role == ChatRoles.User &&
+                !turn.Restricted && turn.At >= at - TurnLifetime, 409, "Use the latest captured spoken request.");
+            var request = new RecordWorkoutRequest(AgentRuntime.StableId($"workout-voice-v1:{session}:{source}"), action,
+                action == "tired" ? null : activity!.Trim(), said is null ? null : today.ToDateTime(said.Value), action == "tired" ? date : null);
+            var entry = await RecordIn(w, request, at);
+            return new { recorded = entry.Kind, activity = entry.Activity, date = entry.Date.ToString("yyyy-MM-dd"),
+                time = entry.StartsAt is { } start ? TimeZoneInfo.ConvertTime(start, zone).ToString("HH:mm") : null,
+                next = "Read the plan again to hear the updated day." };
+        }, ct);
+    }
 
     /// <summary>Removes an entry ("I didn't go after all"). Removing it again does nothing.</summary>
     public Task RemoveEntryAsync(Guid id, CancellationToken ct) => transaction.ExecuteAsync(async w =>
