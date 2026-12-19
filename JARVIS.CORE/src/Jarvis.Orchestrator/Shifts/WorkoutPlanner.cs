@@ -124,11 +124,13 @@ public static class WorkoutPlanner
         // Review E408-1: one rule says which waking day an instant belongs to, for what was done and what is placed alike. A waking day
         // runs from the end of the night before (the previous day's limit) to its own limit, so a session after a late shift stays with
         // the shift's day for its recovery, its daily count, its week and the rest-day choice. Limits depend only on the shifts and the
-        // owner's rules, so the answer is the same however many days a plan covers.
+        // owner's rules, so the answer is the same however many days a plan covers. Review E408-3: an instant is never moved forward
+        // to tomorrow. A session done on the evening of day d after its bedtime (8 hours' sleep, an early shift tomorrow, the spring
+        // clock change) is still day d's: it happened before that night's sleep.
         DateOnly WakingDay(DateTimeOffset at)
         {
             var d = DateOf(at);
-            return at < Limit(d.AddDays(-1)) ? d.AddDays(-1) : at >= Limit(d) ? d.AddDays(1) : d;
+            return at < Limit(d.AddDays(-1)) ? d.AddDays(-1) : d;
         }
         TimeSpan TravelFor(WorkoutRecord r) => r.Activity == Calisthenics ? TimeSpan.Zero : gymTravel;
 
@@ -230,7 +232,10 @@ public static class WorkoutPlanner
             foreach (var s in today)
                 items.Add(new("shift", "Shift", Local(s.StartsAt, zone), s.Minutes, "", s.StartsAt, "planned",
                     $"Shift from {Clock(Local(s.StartsAt, zone))} to {Clock(Local(s.EndsAt, zone))}."));
-            var lastBusy = busy.Where(b => b.Start < Max(limit, wake)).Select(b => b.End).DefaultIfEmpty(wake).Max();
+            // Review E408-3: everything done this waking day ends the night, even a session started after bedtime, as the seed for a
+            // one-day plan does above, so a plan for today alone and one that also covers yesterday wake at the same time.
+            var lastBusy = busy.Where(b => b.Start < Max(limit, wake)).Select(b => b.End)
+                .Concat(dayRecords.Select(r => r.StartsAt.AddMinutes(r.Minutes) + TravelFor(r))).DefaultIfEmpty(wake).Max();
             previousEnd = Max(lastBusy, today.Select(s => Prep(s).End).DefaultIfEmpty(DateTimeOffset.MinValue).Max());
             plan.Add(new(d, Local(wake, zone), Local(Max(limit, lastBusy), zone), rest, note,
                 items.OrderBy(x => x.StartsAt).ThenBy(x => x.Kind, StringComparer.Ordinal).ToList()));
