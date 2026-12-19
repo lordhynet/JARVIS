@@ -201,6 +201,9 @@ on('connect-form', 'submit', async () => {
   await liveVoice.refresh();
   // TQP-M1: only for the connection this submit made; a disconnect or newer connect in between applies nothing.
   if (generation === connectionGeneration && state.key) openLinkedQuestion();
+  // Load the page already on screen (for example Connections and its Gmail card): before, its data appeared only after clicking the tab again.
+  const shown = document.querySelector('[data-tab].active');
+  if (generation === connectionGeneration && state.key && shown && !['sessions', 'devices'].includes(shown.dataset.tab)) shown.click();
 });
 // ADR 0060: a link from a worked explanation (?question=<id>) opens Technical practice with that question selected. It is used once
 // and removed from the address, and it only selects: nothing is started or saved.

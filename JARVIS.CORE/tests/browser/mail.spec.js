@@ -67,3 +67,24 @@ test('the return page ignores a visit that is not a sign-in and still clears its
   await expect(page.locator('#status')).toContainText('This page only finishes a Gmail sign-in started in JARVIS.');
   expect(new URL(page.url()).search).toBe('');
 });
+
+test('connecting while Connections is already open loads the Gmail card', async ({ page }) => {
+  await page.route('**/api/mail/status', route => route.fulfill({ json: { configured: true, problem: null, maxAccounts: 3, accounts: [] } }));
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Connections', exact: true }).click();
+  await page.getByLabel('API key', { exact: true }).fill('browser-test-only-key');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  const card = page.locator('#gmail');
+  await expect(card).toContainText('No Gmail accounts connected.');
+  await expect(card.getByRole('button', { name: 'Connect Gmail', exact: true })).toBeVisible();
+});
+
+test('a refused Connect Gmail explains why inside the Gmail card', async ({ page }) => {
+  await page.route('**/api/mail/status', route => route.fulfill({ json: { configured: true, problem: null, maxAccounts: 3, accounts: [] } }));
+  await page.route('**/api/mail/google/sign-in', route => route.fulfill({ status: 403,
+    json: { error: 'Connect Gmail from an enrolled owner browser. Enroll this browser under Connections first.' } }));
+  const card = await connect(page);
+  await card.getByLabel('Label for the account').fill('personal');
+  await card.getByRole('button', { name: 'Connect Gmail', exact: true }).click();
+  await expect(card).toContainText('Connect Gmail from an enrolled owner browser.');
+});

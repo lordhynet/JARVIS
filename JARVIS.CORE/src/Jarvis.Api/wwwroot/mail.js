@@ -89,7 +89,7 @@ export function initMail({ api, node, button, notice }) {
       const connect = node('button', 'Connect Gmail', 'primary'); connect.type = 'submit'; form.append(label, connect);
       form.addEventListener('submit', async event => {
         event.preventDefault(); connect.disabled = true;
-        try { await start(input.value.trim()); } catch (error) { notice(error.message, true); } finally { connect.disabled = false; }
+        try { await start(input.value.trim()); } catch (error) { message.textContent = error.message; notice(error.message, true); } finally { connect.disabled = false; }
       });
       card.append(form);
     } else card.append(node('p', `You have ${status.maxAccounts} Gmail accounts connected, the most JARVIS keeps.`, 'muted'));
